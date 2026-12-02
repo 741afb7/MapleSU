@@ -771,7 +771,8 @@ def verify_explicit_legacy_abi(public, build, root, build_root, tools, archive, 
                 Path(command[command.index('-c') + 1]).resolve() == selected and
                 Path(command[command.index('-o') + 1]).resolve() == obj), 'SOURCE_SDK_EXPLICIT_ABI_PROBE_COMMAND'
         include = sdk_root / keyless.EXPLICIT_LEGACY_INCLUDE if kind == 'original' else sdk_root / 'include'
-        assert any(command[index:index + 2] == ['-I', str(include)] for index in range(len(command))), 'SOURCE_SDK_EXPLICIT_ABI_PROBE_INCLUDE'
+        assert any(command[index] == '-I' and Path(command[index + 1]).resolve() == include.resolve()
+                   for index in range(len(command) - 1)), 'SOURCE_SDK_EXPLICIT_ABI_PROBE_INCLUDE'
         rows = [dict(symbol=parts[0], kind=parts[1]) for line in nm_capture(probe['nm'], obj,
                 ['--extern-only', '--format=posix']).splitlines() if (parts := line.split())]
         actual_rows = external_elf_rows(obj.read_bytes(), 'EM_AARCH64' if abi == 'arm64' else 'EM_ARM')

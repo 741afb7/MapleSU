@@ -109,6 +109,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/sync-ultra-sdk-identity.py --check --manifest "$env:MAPLESU_RELEASE_SDK/SDK-RELEASE.json" --output "$env:MAPLESU_RELEASE_SDK/SDK-IDENTITY.cmake"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/tests/test-sdk-receipt-paths.py --manifest "$env:MAPLESU_RELEASE_SDK/SDK-RELEASE.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/build_module_policy.py --prepare-only --offline
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Fetch locked extractor dependencies
