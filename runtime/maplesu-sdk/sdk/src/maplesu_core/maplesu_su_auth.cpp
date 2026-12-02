@@ -109,8 +109,6 @@ static KModErr unsafe_get_su_auth_list(std::vector<su_auth_item>& out) {
 // Runs the fork/pipe exchange and fills the record vector.
 template<class Item, class Reader> static KModErr read_su_auth_over_pipe(
     std::vector<Item>& items, Reader read_items) {
-    const auto admission = kernel_module::maplesu_request_worker_admission();
-    if (is_failed(admission)) return admission;
     fork_pipe_info pipe;
     maplesu::process::ChildOwner child;
     if (!child.prepare()) return KModErr::ERR_READ_CHILD_ERRCODE;
@@ -182,8 +180,6 @@ KModErr mutate(const char* package, Operation operation, ResultV1& result,
         return fail(result, KModErr::ERR_MODULE_PARAM, Phase::EntryValidate);
     if (full_uid && (!package || !*package))
         return fail(result, KModErr::ERR_MODULE_PARAM, Phase::EntryValidate);
-    const auto admission = kernel_module::maplesu_request_worker_admission();
-    if (is_failed(admission)) return fail(result, admission, Phase::EntryRoot);
     maplesu::sdk::fork_pipe_info pipe;
     maplesu::process::ChildOwner child;
     if (!child.prepare()) {
@@ -319,8 +315,6 @@ KModErr get_uid_profiles_with_cb(void (*callback)(const UidProfileV1*), ReadResu
         return read_failure(result, KModErr::ERR_MODULE_PARAM, ReadPhase::Validate, errno);
     }
     errno = 0;
-    const auto admission = kernel_module::maplesu_request_worker_admission();
-    if (is_failed(admission)) return read_failure(result, admission, ReadPhase::Admission, errno);
     maplesu::sdk::fork_pipe_info pipe;
     maplesu::process::ChildOwner child;
     if (!child.prepare()) {

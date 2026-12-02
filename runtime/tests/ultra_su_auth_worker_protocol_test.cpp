@@ -11,7 +11,7 @@
 #include <sys/wait.h>
 
 namespace fixture {
-struct Shared { unsigned roots, transactions, reads, closes, selects; pid_t worker; };
+struct Shared { unsigned roots, transactions, reads, closes, selects, admissions; pid_t worker; };
 Shared* shared;
 thread_local uint64_t auth=1;
 uint64_t expected=1;
@@ -32,7 +32,7 @@ void check(bool value,const char* message) {++checks;if(!value){++failures;std::
 namespace kernel_module {
 uint64_t maplesu_request_auth_state(){return fixture::auth;}
 KModErr maplesu_request_set_auth_mode(RequestAuthMode mode){++fixture::shared->selects;fixture::auth=((fixture::auth>>2)+1)*4+uint64_t(mode);return KModErr::OK;}
-KModErr maplesu_request_worker_admission(){const auto e=maplesu_request_auth_usable(fixture::auth)?fixture::admission_error:KModErr::ERR_MODULE_ROOT_KEY;if(is_failed(e))errno=EPERM;return e;}
+KModErr maplesu_request_worker_admission(){++fixture::shared->admissions;const auto e=maplesu_request_auth_usable(fixture::auth)?fixture::admission_error:KModErr::ERR_MODULE_ROOT_KEY;if(is_failed(e))errno=EPERM;return e;}
 RequestManagementReply maplesu_request_management_reply(){return fixture::readback.reply;}
 RequestUidReadbackDiagnostic maplesu_request_uid_readback_diagnostic(){return fixture::readback;}
 bool maplesu_request_owner_lifetime_capture(RequestOwnerLifetimeToken&){return fixture::session==getpid();}
@@ -106,21 +106,25 @@ static void run(uint64_t source,unsigned operation,unsigned fault){
  default:error=maplesu::su_auth::set_uid_profile(1012345,"fixture.package",true,receipt);break;
  }
  KModErr want=KModErr::OK;
- if(fault==4||!kernel_module::maplesu_request_auth_usable(source))want=KModErr::ERR_MODULE_ROOT_KEY;
+ if(!kernel_module::maplesu_request_auth_usable(source))want=operation==1&&kernel_module::maplesu_request_auth_mode(source)==static_cast<kernel_module::RequestAuthMode>(2)?KModErr::ERR_READ_CHILD_ERRCODE:KModErr::ERR_MODULE_ROOT_KEY;
  else if(fault==1)want=root_error;else if(fault==2||fault==5)want=body_error;
  else if(fault==3&&kernel_module::maplesu_request_auth_authenticated(source))want=close_error;
  check(error==want,"selected protocol and first error retained");
  check(auth==source,"parent protocol generation unchanged");
+ check(shared->admissions==0,"parent channel cache is not a worker prerequisite");
  check(shared->selects==0,"worker does not replace selected protocol");
- if(fault==4||!kernel_module::maplesu_request_auth_usable(source))check(shared->roots==0&&shared->transactions==0&&shared->reads==0,"admission failure never executes worker");
+ if(!kernel_module::maplesu_request_auth_usable(source))check(shared->roots==0&&shared->transactions==0&&shared->reads==0,"invalid selected protocol never executes worker");
  else {check(shared->roots==1,"exactly one worker roots");if(fault==1)check(shared->transactions==0&&shared->reads==0,"failed root/session close never executes transaction");}
  if(operation<2)check(callbacks==(is_ok(want)?1u:0u),"failed read publishes zero callbacks");
- else if(fault!=4&&kernel_module::maplesu_request_auth_usable(source))check(receipt.childWaitStatusValid&&receipt.transportStatus==uint32_t(maplesu::su_auth::Transport::Complete),"real child transaction frame completed");
+ else if(kernel_module::maplesu_request_auth_usable(source))check(receipt.childWaitStatusValid&&receipt.transportStatus==uint32_t(maplesu::su_auth::Transport::Complete),"real child transaction frame completed");
  if(operation==1){
   using namespace maplesu::su_auth;
   check(read_receipt.resultCode==to_num(want),"typed read returns original result code");
-  if(fault==4||!kernel_module::maplesu_request_auth_usable(source))
-   check(!read_receipt.flags&&read_receipt.primaryPhase==uint32_t(ReadPhase::Admission)&&!read_receipt.root.completed,"admission retains local error without inventing child facts");
+  if(!kernel_module::maplesu_request_auth_usable(source)) {
+   if(kernel_module::maplesu_request_auth_mode(source)==static_cast<kernel_module::RequestAuthMode>(2))
+    check(!read_receipt.flags&&read_receipt.primaryPhase==uint32_t(ReadPhase::Transfer)&&!read_receipt.root.completed,"invalid protocol frame preserves unknown child facts");
+   else check(read_receipt.flags==kReadResultAvailable&&read_receipt.primaryPhase==uint32_t(ReadPhase::Root)&&read_receipt.root.completed&&read_receipt.root.code==to_num(KModErr::ERR_MODULE_ROOT_KEY)&&!read_receipt.read.completed,"worker rejects invalid selected lifetime before reading records");
+  }
   else {
    check(read_receipt.flags==kReadResultAvailable&&read_receipt.transportStatus==uint32_t(Transport::Complete)&&read_receipt.childWaitStatusValid,"read receipt belongs to completed real child exchange");
    check(read_receipt.root.completed&&read_receipt.root.code==to_num(root_error)&&read_receipt.root.systemErrno==(is_failed(root_error)?EACCES:0),"exact child Root result and errno retained");

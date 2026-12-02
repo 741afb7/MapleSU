@@ -734,11 +734,6 @@ KModErr run_root_cmd(const char* cmd, std::string& out_result) {
         result.error = KModErr::ERR_MODULE_PARAM;
         return finish_command(result, original_errno);
     }
-    result.error = kernel_module::maplesu_request_worker_admission();
-    if (is_failed(result.error)) {
-        result.system_error = errno;
-        return finish_command(result, original_errno);
-    }
     std::string shell_cmd;
     std::string cmd_output;
     try {
