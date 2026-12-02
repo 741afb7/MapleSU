@@ -27,7 +27,7 @@ protobuf {
 }
 
 // The selected source delivery supplies both Kotlin and native build identities.
-// Configuration supports source-only checks; preBuild verifies the complete delivery.
+// Configuration supports source-only checks; preBuild checks the selected archive identity.
 data class UltraSdkIdentity(
     val buildId: String = "unknown",
     val sdkVersion: String = "unknown",
