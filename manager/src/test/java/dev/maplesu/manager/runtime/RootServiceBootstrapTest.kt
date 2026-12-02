@@ -6,6 +6,61 @@ import org.junit.Test
 class RootServiceBootstrapTest {
     private val ready = RootServiceBootstrap.Result(0, "MAPLESU_ROOT_SERVICE_READY\n")
 
+    @Test fun explicitSuConnectsDirectlyWithoutAReadinessProbe() {
+        var launched = 0
+        var awaited = 0
+        val value = RootServiceBootstrap.connect(listOf(RootServiceBootstrap.Candidate("external-su") { command ->
+            launched++
+            assertTrue(command.contains("start-service"))
+            assertFalse(command.contains("MAPLESU_ROOT_SERVICE_READY"))
+            RootServiceBootstrap.Result(0, "")
+        }), {
+            RootServiceBootstrap.Binding(script = { "start-service" },
+                await = { awaited++; "connected" }, close = { error("Live connection was closed") })
+        })
+        assertEquals("connected", value)
+        assertEquals(1, launched)
+        assertEquals(1, awaited)
+    }
+
+    @Test fun aFailedServiceConnectionReleasesItsBindingBeforeTryingTheNextSu() {
+        var bound = 0
+        val events = mutableListOf<String>()
+        val sources = listOf("first-su", "second-su").map { name ->
+            RootServiceBootstrap.Candidate(name) { events += name; RootServiceBootstrap.Result(0, "") }
+        }
+        val value = RootServiceBootstrap.connect(sources, {
+            val attempt = ++bound
+            RootServiceBootstrap.Binding(script = { "start-service" }, await = {
+                if (attempt == 1) throw java.util.concurrent.TimeoutException("No Binder reply")
+                "connected"
+            }, close = { events += "close-$attempt" })
+        })
+        assertEquals("connected", value)
+        assertEquals(listOf("first-su", "close-1", "second-su"), events)
+    }
+
+    @Test fun aConnectedServiceDoesNotLaunchAnotherSu() {
+        var launched = 0
+        assertEquals("existing", RootServiceBootstrap.connect(
+            listOf(RootServiceBootstrap.Candidate("external-su") { launched++; error("Unexpected launch") }),
+            { RootServiceBootstrap.Binding(script = { null }, await = { "existing" }, close = {}) }))
+        assertEquals(0, launched)
+    }
+
+    @Test fun cancelledConnectionDoesNotContinueThroughOtherSources() {
+        val cancelled = java.util.concurrent.CancellationException("cancelled")
+        var closed = 0
+        assertSame(cancelled, assertThrows(java.util.concurrent.CancellationException::class.java) {
+            RootServiceBootstrap.connect<String>(listOf(
+                RootServiceBootstrap.Candidate("external-su") { throw cancelled },
+                RootServiceBootstrap.Candidate("next-su") { error("Unexpected retry") }), {
+                RootServiceBootstrap.Binding(script = { "start-service" }, await = { "connected" }, close = { closed++ })
+            })
+        })
+        assertEquals(1, closed)
+    }
+
     @Test fun failedStaleAndNonrootSourcesDoNotSuppressTheLaterWorkingSu() {
         val events = mutableListOf<String>()
         val candidates = listOf(

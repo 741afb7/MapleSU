@@ -9,6 +9,26 @@ import org.junit.Test
 /** 探针 unknown 语义：native 不可用/版本不可读时不得造数据（02 §3.9、01 §2.7）。 */
 class KsuProbeMappingTest {
     @Test
+    fun foreignDynamicManagerPermissionDoesNotIdentifyNormalKernel() {
+        for (uapi in listOf(6, 8)) {
+            val receipt = KsuNativeSnapshot.fromCurrentInfo(intArrayOf(0, 40000, 3, uapi))
+            assertEquals(false, KsuProbeMapping.normalStatus(receipt))
+        }
+    }
+
+    @Test
+    fun foreignDynamicManagerIsClassifiedAsExternalKernel() {
+        val receipt = KsuNativeSnapshot.fromCurrentInfo(intArrayOf(0, 40000, 3, 6))
+        val decision = dev.maplesu.manager.workmode.detect.DetectionRules.decide(
+            dev.maplesu.manager.workmode.detect.DetectionFacts(
+                local = dev.maplesu.manager.workmode.detect.LocalFacts(bootId = "foreign-dynamic-manager", managerFirstInstallAgeMs = 0),
+                ksu = KsuProbeMapping.from(receipt),
+            ),
+        )
+        assertEquals(dev.maplesu.manager.workmode.detect.ModeState.FOREIGN_SU, decision.state)
+    }
+
+    @Test
     fun aCompleteNativeAbsenceReplySettlesWithoutInventingKernelFacts() {
         val absent = KsuNativeSnapshot.fromCurrentInfo(intArrayOf(-0x4B530001, 0, 0, 0))
         assertEquals(false, KsuProbeMapping.normalStatus(absent))

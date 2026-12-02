@@ -221,7 +221,8 @@ object UltraEnvironmentProbe {
                 val rootUid = root?.takeIf { it.succeeded }?.let {
                     legacyClient.decodeText(it.string("result"))?.trim()?.toIntOrNull()
                 }
-                val measured = legacyHealthSnapshot(receipt, root, rootUid, legacy.fingerprint, activation)
+                val measured = legacyHealthSnapshot(receipt, root, rootUid, legacy.fingerprint, activation,
+                    installationKnown = UltraEnvironmentUpgrade.installedKernelKnown(app) || UltraEnvironmentUpgrade.inProgress)
                     .copy(observedBootId = boot)
                 return synchronized(lock) {
                     if (expectedRevision != revision || !current() || !legacy.isCurrent(app))
@@ -241,7 +242,9 @@ object UltraEnvironmentProbe {
             val receipt = client.environmentState()
             val root = if (current()) client.probeManagerOwnerRoot() else null
             val confirmed = if (current()) client.queryManagerOwnerIdentity().identity else null
-            val measured = healthSnapshot(receipt, root, owner, confirmed, activation).copy(observedBootId = boot)
+            val measured = healthSnapshot(receipt, root, owner, confirmed, activation,
+                installationKnown = UltraEnvironmentUpgrade.installedKernelKnown(app) || UltraEnvironmentUpgrade.inProgress)
+                .copy(observedBootId = boot)
             return synchronized(lock) {
                 if (expectedRevision != revision || !current()) return@synchronized unknown("ULTRA_PROBE_SCOPE_CHANGED")
                 snapshotBootId = boot
@@ -270,15 +273,20 @@ object UltraEnvironmentProbe {
         "operation=${receipt.operation};sdkError=${receipt.sdkError};sdkErrorCode=${receipt.sdkErrorCode}" +
             if (invalidIdentity) ";identity=invalid_reply" else ""
 
+    private fun isKernelChannelAbsent(receipt: NativeReceipt?): Boolean = receipt != null &&
+        !receipt.succeeded && receipt.sdkError == "ERR_MODULE_NO_BOOT" && receipt.sdkErrorCode == -19998
+
     internal fun legacyHealthSnapshot(
         receipt: NativeReceipt,
         root: NativeReceipt?,
         rootUid: Int?,
         credentialFingerprint: String,
         activation: ModeActivation = ModeRuntime.activation,
+        installationKnown: Boolean = false,
     ): Snapshot {
         val rootVerified = root?.succeeded == true && rootUid == 0
-        val state = if (!receipt.succeeded) State.Unknown else when (receipt.string("state")) {
+        val absent = !rootVerified && isKernelChannelAbsent(receipt) && isKernelChannelAbsent(root) && !installationKnown
+        val state = if (absent) State.NotInstalled else if (!receipt.succeeded) State.Unknown else when (receipt.string("state")) {
             "Running" -> State.Running
             "NotInstalled" -> State.NotInstalled
             "Fault" -> State.Fault
@@ -290,7 +298,7 @@ object UltraEnvironmentProbe {
             observedAtWallClockMs = System.currentTimeMillis(),
             detail = observationDetail(receipt),
             kernelRootVerified = rootVerified,
-            kernelChannelAbsent = receipt.sdkError == "ERR_MODULE_NO_BOOT",
+            kernelChannelAbsent = isKernelChannelAbsent(receipt) || isKernelChannelAbsent(root),
             modeActivation = activation,
             sdkChannelAvailable = receipt.succeeded || rootVerified,
             legacyCredentialFingerprint = credentialFingerprint,
@@ -304,11 +312,16 @@ object UltraEnvironmentProbe {
         owner: UltraRuntimeClient.ManagerOwnerIdentity?,
         confirmed: UltraRuntimeClient.ManagerOwnerIdentity?,
         activation: ModeActivation = ModeRuntime.activation,
+        installationKnown: Boolean = false,
     ): Snapshot {
         val retained = confirmed ?: owner
         val sameOwner = owner != null && owner == confirmed
         val rootVerified = sameOwner && root?.proof?.owner == retained
-        val state = if (!sameOwner || !receipt.succeeded) State.Unknown else when (receipt.string("state")) {
+        // Interpret the actual environment and Root replies together; retained local
+        // credentials alone do not turn an absent kernel channel into pending work.
+        val absent = owner == null && confirmed == null && isKernelChannelAbsent(receipt) &&
+            isKernelChannelAbsent(root?.receipt) && !installationKnown
+        val state = if (absent) State.NotInstalled else if (!sameOwner || !receipt.succeeded) State.Unknown else when (receipt.string("state")) {
             "Running" -> State.Running
             "NotInstalled" -> State.NotInstalled
             "Fault" -> State.Fault
@@ -320,7 +333,7 @@ object UltraEnvironmentProbe {
             observedAtWallClockMs = System.currentTimeMillis(),
             detail = (if (confirmed != null && !sameOwner) "ULTRA_PROBE_OWNER_CHANGED:" else "") + observationDetail(receipt),
             kernelRootVerified = rootVerified,
-            kernelChannelAbsent = receipt.sdkError == "ERR_MODULE_NO_BOOT" || root?.receipt?.sdkError == "ERR_MODULE_NO_BOOT",
+            kernelChannelAbsent = isKernelChannelAbsent(receipt) || isKernelChannelAbsent(root?.receipt),
             managerOwnerIdentity = retained,
             modeActivation = activation,
             sdkChannelAvailable = sameOwner && (receipt.succeeded || rootVerified),

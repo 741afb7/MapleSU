@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ForeignKsuProbeTest {
+    @Test fun foreignDynamicManagerPermissionDoesNotChangeTheKernelBranch() {
+        for (flags in listOf("0x2", "0x3")) {
+            assertEquals(true, ForeignKsuProbe.parseResponse("version: 40000\nflags: $flags\nuapi_version: 6\n"))
+        }
+        assertNull(ForeignKsuProbe.parseResponse("version: 32650\nflags: 0x3\nuapi_version: 7\n"))
+    }
     @Test fun aDistinctCurrentKernelBranchAndNonManagerFlagConfirmAForeignKernel() {
         assertEquals(true, ForeignKsuProbe.parseResponse("version: 10940\nflags: 0x1\nuapi_version: 6\n"))
         assertEquals(true, ForeignKsuProbe.parseResponse("version: 32650\nflags: 0x0\nuapi_version: 8\n"))

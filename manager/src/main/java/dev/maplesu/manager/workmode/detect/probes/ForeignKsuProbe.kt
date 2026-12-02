@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
  *
  * 为什么需要它：环境检查的 [dev.maplesu.manager.workmode.detect.EnvironmentProbes.ksuNormal]
  * 走 JNI 快照，只有「内核认本管理器为主」时才会答 true，JNI 读不到时答 null。于是
- * 只有正版本、未认主及明确不同的内核 UAPI 才能补充外来分支证据。
+ * 正版本与明确不同的内核 UAPI 构成外来分支证据；动态管理器权限不改变内核归属。
  *
  * 同分支未认主、缺失 UAPI 与 Ultra 自身的 UAPI 0 兼容接口均保持未知；
  * 版本响应本身不排除本项目，userspace UAPI 也不代表当前内核。
@@ -134,11 +134,11 @@ internal class ForeignKsuProbe(
         internal fun parseResponse(output: String): Boolean? {
             val version = VERSION_LINE.find(output)?.groupValues?.get(1)?.toLongOrNull() ?: return null
             if (version <= 0L) return null
-            val flags = FLAGS_LINE.find(output)?.groupValues?.get(1)?.toLongOrNull(16) ?: return null
+            FLAGS_LINE.find(output)?.groupValues?.get(1)?.toLongOrNull(16) ?: return null
             val uapi = UAPI_LINE.find(output)?.groupValues?.get(1)?.toLongOrNull() ?: return null
-            // Fixed KernelSU UAPI: KSU_GET_INFO_FLAG_MANAGER = (1U << 1).
-            // A version alone does not exclude this app being the recognized manager.
-            return if (flags and 2L == 0L && uapi > 0L && uapi != 7L) true else null
+            // Dynamic managers also receive the MANAGER flag on external kernels.
+            // Keep the complete reply, but identify the branch by its current UAPI.
+            return if (uapi > 0L && uapi != 7L) true else null
         }
     }
 }

@@ -48,6 +48,10 @@ jobs:
           printf 'GRADLE_USER_HOME=%s\n' "$GRADLE_USER_HOME" >> "$GITHUB_ENV"
       - name: Verify native module archive compatibility
         run: python scripts/tests/test-normal-module-archive.py --out "${{ runner.temp }}/module-archive-tests"
+      - name: Verify foreign manager detection and direct Root service startup
+        run: python scripts/tests/test-foreign-manager-detection.py --out "${{ runner.temp }}/foreign-manager-tests"
+      - name: Verify direct Ultra observation and fresh home absence detection
+        run: python scripts/tests/test-ultra-probe-direct-observation.py --out "${{ runner.temp }}/ultra-observation-tests"
       - name: Verify WIP SDK source checkpoint contract
         run: python tools/check_sdk_source_contract.py
       - name: Test SDK source distribution contracts

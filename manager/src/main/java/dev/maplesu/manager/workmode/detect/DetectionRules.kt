@@ -51,7 +51,7 @@ object DetectionRules {
 
         // §2.3 必要条件：B 态要求 version>0（responded 且版本可读）。
         val ksuKernelPresent = ksu.responded && ksu.version > 0
-        val ksuOwner = ksuKernelPresent && ksu.isManager
+        val ksuOwner = ksuKernelPresent && ksu.uapi == facts.ksuBranchUapi && ksu.isManager
         val ksuBranchUntrusted =
             ksu.responded && !ksu.isManager && ksu.uapi == facts.ksuBranchUapi
 
@@ -78,7 +78,7 @@ object DetectionRules {
                 reasons = listOf(Reason.KSU_BRANCH_UNTRUSTED)
             }
 
-            ksu.responded && !ksu.isManager && ksu.uapi > 0 -> {
+            ksuKernelPresent && ksu.uapi > 0 && ksu.uapi != facts.ksuBranchUapi -> {
                 state = ModeState.FOREIGN_SU
                 rule = Rule.R4_FOREIGN_KSU
                 reasons = listOf(Reason.FOREIGN_KSU_KERNEL)

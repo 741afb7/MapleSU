@@ -76,9 +76,11 @@ object KsuProbeMapping {
         if (snapshot.available && snapshot.status == NORMAL_ABSENT_STATUS && snapshot.version == 0 &&
             snapshot.kernelUapi == 0 && snapshot.rawFlags == 0 && !snapshot.isManager && !snapshot.isLkm) return false
         if (!snapshot.available || snapshot.status != 0 || snapshot.version <= 0) return null
-        if (snapshot.isManager) return true
-        if (snapshot.kernelUapi <= 0 || snapshot.kernelUapi == 7) return null
-        return false
+        // Other kernels can grant this app dynamic manager permission. The flag
+        // describes caller authority; the current UAPI identifies the Normal branch.
+        if (snapshot.kernelUapi <= 0) return null
+        if (snapshot.kernelUapi != 7) return false
+        return true.takeIf { snapshot.isManager }
     }
 
     fun from(snapshot: KsuNativeSnapshot): KsuFacts {

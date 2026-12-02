@@ -65,7 +65,7 @@ class DefaultModeDetector(
         val ultraStarted = clock.nowMillis()
         // Ultra's read-only KSU compatibility FD also reports a positive version
         // with uapi=0. That receipt permits a current owner query, never a Root attempt.
-        val legacyKsuIdentityUnknown = ksu.responded && !ksu.isManager && ksu.uapi <= 0
+        val legacyKsuIdentityUnknown = ksu.responded && ksu.uapi <= 0
         val ultra = runCatching { ultraPort.observe(
             allowRefresh = request.allowLiteExecutor && !ksu.responded,
             allowOwnerQuery = !ksu.responded || legacyKsuIdentityUnknown,
@@ -184,7 +184,7 @@ class DefaultModeDetector(
      * KSU 内核已响应但未认主 → 不选任何 Lite/Ultra 通道（那会把 B 设备误判为 A）。
      */
     private fun selectChannel(ksu: KsuFacts, lite: LiteFacts): RootChannelKind? = when {
-        ksu.responded && ksu.isManager -> RootChannelKind.KSU_NATIVE
+        ksu.responded && ksu.uapi == ksuBranchUapi && ksu.isManager -> RootChannelKind.KSU_NATIVE
         ksu.responded -> null
         lite.ultraState == UltraState.RUNNING -> RootChannelKind.LITE_ULTRA
         lite.ultraState == UltraState.FAULT -> null

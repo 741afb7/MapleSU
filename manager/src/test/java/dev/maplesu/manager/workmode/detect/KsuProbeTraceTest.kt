@@ -3,8 +3,8 @@ package dev.maplesu.manager.workmode.detect
 import dev.maplesu.manager.runtime.ultra.UltraStartupWarmup
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class KsuProbeTraceTest {
@@ -31,7 +31,7 @@ class KsuProbeTraceTest {
         assertEquals(true, result.trace.single { it.id == "S2" }.ok)
     }
 
-    @Test fun failedProbeDoesNotUnlockPendingInstallWarmup() {
+    @Test fun failedProbeDoesNotBlockAnExplicitPendingInstall() {
         val result = detect(KsuKernelProbe { error("probe failed") })
         var called = false
         val warmup = UltraStartupWarmup.run(
@@ -44,7 +44,7 @@ class KsuProbeTraceTest {
             setupEnvironment = { called = true }, pairEnvironment = { called = true; true },
             retryDetection = { called = true },
         )
-        assertFalse(warmup.ran)
-        assertFalse(called)
+        assertTrue(warmup.ran)
+        assertTrue(called)
     }
 }

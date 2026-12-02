@@ -137,7 +137,14 @@ class EnvironmentProbesAdapter(
             return UltraIdentityObservation("hook:ready")
         }
         check(current()) { "ULTRA_PROBE_SCOPE_CHANGED" }
-        val observed = UltraEnvironmentProbe.observeFreshIdentity(app)
+        val identity = UltraEnvironmentProbe.observeFreshIdentity(app)
+        check(current()) { "ULTRA_PROBE_SCOPE_CHANGED" }
+        // A retained legacy credential needs its own actual channel reply. It is
+        // historical input, so a missing modern Owner alone cannot settle this read.
+        val observed = if (identity.state == UltraEnvironmentProbe.State.Unknown &&
+            identity.kernelChannelAbsent && identity.managerOwnerIdentity == null) {
+            UltraEnvironmentProbe.observeFresh(app)
+        } else identity
         check(current()) { "ULTRA_PROBE_SCOPE_CHANGED" }
         return UltraIdentityObservation(UltraEnvironmentProbe.recoveryFingerprint(observed.state,
             observed.state == UltraEnvironmentProbe.State.Fault, observed.kernelRootVerified,
