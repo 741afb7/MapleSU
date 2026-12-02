@@ -219,4 +219,19 @@ class BoundedPageReadTest {
         catch (_: IllegalStateException) { }
         assertEquals("retried", queue.read(null) { "retried" })
     }
+
+    @Test fun aCompositeReadCanSubmitItsSecondStageWithinTheOriginalPageBudget() = runBlocking {
+        val queue = BoundedPageRead<String>(1_500)
+        var calls = 0
+        assertEquals("current-uid-profiles", queue.read("current-installation") {
+            calls++
+            // Authority snapshot, provider handoff and installed identity reads precede SDK UID lookup.
+            kotlinx.coroutines.delay(600)
+            check(requireNotNull(PageReadDeadline.currentNanos()) - System.nanoTime() > 0) {
+                "MAPLESU_SDK_DEADLINE_EXCEEDED"
+            }
+            "current-uid-profiles"
+        })
+        assertEquals(1, calls)
+    }
 }

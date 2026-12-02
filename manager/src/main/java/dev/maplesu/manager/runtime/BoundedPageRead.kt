@@ -69,7 +69,6 @@ internal class BoundedPageRead<T>(private val timeoutMillis: Long = 5_000L) {
 
     private suspend fun queryWithRetry(flight: Flight<T>, retryIf: (T) -> Boolean, query: suspend () -> T): T {
         val retryDelayMillis = minOf(100L, (timeoutMillis / 10).coerceAtLeast(1L))
-        val attemptMillis = (timeoutMillis / 3).coerceAtLeast(1L)
         fun canRetry() = synchronized(lock) { flight.readers > 0 && flight.generation == generation } &&
             requireNotNull(PageReadDeadline.currentNanos()) - System.nanoTime() >
                 TimeUnit.MILLISECONDS.toNanos(retryDelayMillis + 1L)
@@ -81,13 +80,13 @@ internal class BoundedPageRead<T>(private val timeoutMillis: Long = 5_000L) {
         repeat(3) { attempt ->
             currentCoroutineContext().ensureActive()
             try {
-                // The worker keeps ownership until JNI really exits. Native/HTTP reads
-                // consume this attempt's deadline; a late worker never overlaps a retry.
-                val result = withContext(PageReadDeadline.context(attemptMillis)) { query() }
+                // Composite reads share the original page deadline across SDK stages.
+                // The worker keeps ownership until JNI exits, so retries never overlap.
+                val result = query()
                 if (!retryIf(result) || attempt == 2 || !awaitRetry()) return result
             } catch (timeout: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
-                val error = TimeoutException("PAGE_QUERY_TIMEOUT:${attemptMillis}ms").apply { initCause(timeout) }
+                val error = TimeoutException("PAGE_QUERY_TIMEOUT:${timeoutMillis}ms").apply { initCause(timeout) }
                 if (attempt == 2 || !awaitRetry()) throw error
             } catch (cancelled: CancellationException) {
                 throw cancelled
