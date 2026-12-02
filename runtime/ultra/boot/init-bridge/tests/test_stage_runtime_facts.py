@@ -138,6 +138,163 @@ class RuntimeFactsBuildInputChecks(unittest.TestCase):
         self.assertEqual(set(selected), {self.receipt_file, self.layout,
                                         *(self.source / "host" / name for name in self.names)})
 
+    def domain_headers(self):
+        config = self.kdir / ".config"
+        config.write_text(config.read_text() + "CONFIG_SECURITY_SELINUX=y\n")
+        self.receipt["targetBinding"]["buildConfig"] = builder.identity(config)
+        self.domain_line = ("CFLAGS_host/manager_credential_domain.o += "
+                            "-DMSU_MANAGEMENT_PROFILE_DOMAIN_VERIFIED=1 -I$(src)/native-private/selinux\n")
+        flags = self.source / "selected-core.mk"
+        flags.write_text(flags.read_text() + self.domain_line)
+        kernel = self.repo / "kernel-source"
+        headers = []
+        self.receipt["selectedNativePrivateHeaders"] = []
+        for name in ("objsec.h", "avc.h", "security.h", "policycap.h", "flask.h", "av_permissions.h"):
+            generated = name in ("flask.h", "av_permissions.h")
+            relative = "security/selinux/" + ("" if generated else "include/") + name
+            origin = (self.kdir if generated else kernel) / relative
+            origin.parent.mkdir(parents=True, exist_ok=True)
+            origin.write_text("actual selected native header:" + name)
+            staged = "native-private/selinux/" + name
+            path = self.source / staged
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(origin.read_bytes())
+            selected = builder.identity(origin)
+            self.receipt["inputs"].append(dict(repositoryPath=relative, staged=staged,
+                selection="native-kernel-private-header", selected=selected))
+            self.receipt["selectedNativePrivateHeaders"].append(dict(repositoryPath=relative,
+                source=selected, staged=staged, kernelSource=str(kernel), kernelBuild=str(self.kdir),
+                config=builder.identity(config), pageBytes=4096))
+            headers.append(path)
+        self.write_receipt()
+        return headers
+
+    def test_domain_headers_and_object_flags_enter_build_before_after_inputs(self):
+        headers = self.domain_headers()
+        selected = self.inputs()
+        for path in [*headers, self.source / "selected-core.mk"]:
+            self.assertEqual(selected.count(path), 1)
+
+    def windows_domain_headers(self):
+        headers = self.domain_headers()
+        config = dict(self.receipt["targetBinding"]["buildConfig"], path="D:/kernel/build/.config")
+        self.receipt["targetBinding"]["buildConfig"] = config
+        for header in self.receipt["selectedNativePrivateHeaders"]:
+            header.update(kernelSource=r"C:\kernel\source", kernelBuild=r"D:\kernel\build", config=config)
+            root = header["kernelBuild"] if header["staged"].endswith(("/flask.h", "/av_permissions.h")) else header["kernelSource"]
+            header["source"]["path"] = root + "/" + header["repositoryPath"]
+            selected = next(row for row in self.receipt["inputs"] if row["staged"] == header["staged"])
+            selected["selected"] = dict(header["source"])
+        self.write_receipt()
+        return headers
+
+    def test_windows_domain_origin_paths_allow_different_live_kernel_build_root(self):
+        headers = self.windows_domain_headers()
+        selected = self.inputs()
+        for path in [*headers, self.source / "selected-core.mk"]:
+            self.assertEqual(selected.count(path), 1)
+
+    def test_windows_domain_origin_escape_or_configuration_drift_is_rejected(self):
+        self.windows_domain_headers()
+        original = json.dumps(self.receipt)
+        for mutation in ("origin_escape", "build_root", "header_config"):
+            with self.subTest(mutation=mutation):
+                self.receipt = json.loads(original)
+                header = self.receipt["selectedNativePrivateHeaders"][0]
+                selected = next(row for row in self.receipt["inputs"] if row["staged"] == header["staged"])
+                if mutation == "origin_escape":
+                    header["source"]["path"] = r"C:\unrelated\objsec.h"
+                    selected["selected"] = dict(header["source"])
+                elif mutation == "build_root":
+                    header["kernelBuild"] = r"D:\unrelated\build"
+                else:
+                    header["config"]["sha256"] = "0" * 64
+                self.write_receipt()
+                with self.assertRaisesRegex(ValueError, "RUNTIME_DOMAIN_HEADER_IDENTITY:objsec.h"):
+                    self.inputs()
+        self.receipt = json.loads(original)
+        self.write_receipt()
+        config = self.kdir / ".config"
+        config.write_bytes(config.read_bytes() + b"# changed live config\n")
+        with self.assertRaisesRegex(ValueError, "RUNTIME_FACTS_BUILD_CONFIG"):
+            self.inputs()
+
+    def test_domain_staged_header_drift_or_missing_file_stops_before_build(self):
+        headers = self.domain_headers()
+        for path in headers:
+            data = path.read_bytes()
+            for missing in (False, True):
+                with self.subTest(header=path.name, missing=missing):
+                    if missing:
+                        path.unlink()
+                    else:
+                        path.write_bytes(data + b"changed after stage")
+                    try:
+                        with self.assertRaisesRegex(ValueError, "RUNTIME_DOMAIN_HEADER_IDENTITY:" + path.name):
+                            self.inputs()
+                    finally:
+                        path.write_bytes(data)
+
+    def test_domain_missing_duplicate_or_inconsistent_receipt_row_stops_before_build(self):
+        self.domain_headers()
+        original = json.dumps(self.receipt)
+        for mutation in ("missing_metadata", "missing_input", "duplicate_metadata", "duplicate_input",
+                         "source_identity", "source_path", "bad_source", "repository_path",
+                         "empty_kernel_source", "empty_kernel_build", "empty_config_path", "config_basename"):
+            with self.subTest(mutation=mutation):
+                self.receipt = json.loads(original)
+                metadata = self.receipt["selectedNativePrivateHeaders"]
+                selected = next(row for row in self.receipt["inputs"] if row["staged"].endswith("/objsec.h"))
+                if mutation == "missing_metadata":
+                    metadata.pop(0)
+                elif mutation == "missing_input":
+                    self.receipt["inputs"].remove(selected)
+                elif mutation == "duplicate_metadata":
+                    metadata.append(metadata[0])
+                elif mutation == "duplicate_input":
+                    self.receipt["inputs"].append(selected)
+                elif mutation == "source_identity":
+                    metadata[0]["source"]["sha256"] = "0" * 64
+                elif mutation == "source_path":
+                    metadata[0]["source"]["path"] = str(self.repo / "unrelated.h")
+                elif mutation == "bad_source":
+                    metadata[0]["source"] = None
+                elif mutation == "empty_kernel_source":
+                    metadata[0]["kernelSource"] = ""
+                    metadata[0]["source"]["path"] = "/" + metadata[0]["repositoryPath"]
+                    selected["selected"] = dict(metadata[0]["source"])
+                elif mutation == "empty_kernel_build":
+                    metadata[0]["kernelBuild"] = ""
+                elif mutation in ("empty_config_path", "config_basename"):
+                    config = self.receipt["targetBinding"]["buildConfig"]
+                    config["path"] = "" if mutation == "empty_config_path" else str(self.kdir / "other.config")
+                    for header in metadata:
+                        header["config"] = dict(config)
+                else:
+                    metadata[0]["repositoryPath"] = "security/selinux/include/unrelated.h"
+                self.write_receipt()
+                with self.assertRaisesRegex(ValueError, "RUNTIME_DOMAIN_(HEADERS|HEADER_IDENTITY)"):
+                    self.inputs()
+
+    def test_domain_requires_narrow_object_flags_and_selinux_config(self):
+        self.domain_headers()
+        flags = self.source / "selected-core.mk"
+        original = flags.read_text()
+        for line in ("", self.domain_line.replace("CFLAGS_host/manager_credential_domain.o", "ccflags-y"),
+                     self.domain_line.replace(" -I$(src)/native-private/selinux", ""),
+                     self.domain_line + "ccflags-y += -DMSU_MANAGEMENT_PROFILE_DOMAIN_VERIFIED=0\n"):
+            with self.subTest(line=line):
+                flags.write_text(original.replace(self.domain_line, line))
+                with self.assertRaisesRegex(ValueError, "RUNTIME_DOMAIN_KBUILD"):
+                    self.inputs()
+        flags.write_text(original)
+        config = self.kdir / ".config"
+        config.write_text("CONFIG_ARM64_4K_PAGES=y\n")
+        self.receipt["targetBinding"]["buildConfig"] = builder.identity(config)
+        self.write_receipt()
+        with self.assertRaisesRegex(ValueError, "RUNTIME_DOMAIN_KBUILD"):
+            self.inputs()
+
     def test_missing_or_changed_selected_producer_stops_before_build(self):
         for name in self.names:
             with self.subTest(name=name):

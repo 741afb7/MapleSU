@@ -14,6 +14,7 @@ using namespace maplesu::module_policy;
 namespace {
 const std::string BOOT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 const std::string NEXT_BOOT = "11111111-2222-3333-4444-555555555555";
+const std::string THIRD_BOOT = "22222222-3333-4444-5555-666666666666";
 unsigned prepares = 0;
 unsigned prepared_capabilities = 1;
 Mode prepared_mode = Mode::Hide;
@@ -101,7 +102,8 @@ int main() {
         prepares = 0; prepared_capabilities = 1;
         auto ready = s.prepare_boot(BOOT, prepare);
         assert(ready.mode == Mode::Load && prepares == 1 && prepared_mode == Mode::Load);
-        assert(s.read(BOOT).hide_failed && !s.blocks_transactions(BOOT, true));
+        assert(s.read(BOOT).hide_failed && s.read(BOOT).requested == Mode::Hide);
+        assert(!s.blocks_transactions(BOOT, true));
         ++tests;
     }
     {
@@ -272,7 +274,7 @@ int main() {
         c.file("experimental", "v1:1\n");
         auto ready = s.prepare_hook(BOOT);
         assert(ready.mode == Mode::Load && ready.capabilities == 1);
-        assert(s.read(BOOT).hide_failed && s.read(BOOT).requested == Mode::Load);
+        assert(s.read(BOOT).hide_failed && s.read(BOOT).requested == Mode::Hide);
         assert(!s.read(BOOT).unverified_hide && !s.blocks_transactions(BOOT, true));
         assert(c.text("compatibility.log").find("MODULE_POLICY_HOOK_HIDE_UNSUPPORTED") != std::string::npos);
         s.prepare_hook(BOOT, Mode::Block);
@@ -329,8 +331,10 @@ int main() {
         assert(!state.can_try_unverified && !state.unverified_hide);
         assert(s.blocks_transactions(BOOT, true));
         assert(!s.blocks_transactions(BOOT)); // Preserve the untouched legacy boot.
-        assert(fails([&] { s.request(Mode::Hide, BOOT); }, "BACKEND_NOT_READY"));
-        assert(s.read(BOOT).requested == Mode::Load);
+        s.request(Mode::Hide, BOOT);
+        assert(s.read(BOOT).requested == Mode::Hide && !s.read(BOOT).effective);
+        assert(!s.read(BOOT).can_try_unverified && !s.read(BOOT).unverified_hide);
+        assert(c.text("requested") == "v1:3\n");
         s.request(Mode::Block, BOOT);
         assert(s.read(BOOT).requested == Mode::Block && !s.read(BOOT).effective);
         assert(access((c.directory + "/effective").c_str(), F_OK) != 0);
@@ -359,8 +363,14 @@ int main() {
     {
         Case c; auto s = c.store();
         s.publish({Mode::Load, 1, BOOT}); s.request(Mode::Load, BOOT);
-        assert(fails([&] { s.request(Mode::Hide, BOOT); }, "HIDE_UNSUPPORTED"));
-        assert(s.read(BOOT).requested == Mode::Load);
+        struct stat before{}, after{};
+        assert(stat((c.directory + "/effective").c_str(), &before) == 0);
+        const auto effective = c.text("effective");
+        s.request(Mode::Hide, BOOT);
+        const auto state = s.read(BOOT);
+        assert(state.requested == Mode::Hide && state.effective->mode == Mode::Load);
+        assert(state.effective->capabilities == 1 && c.text("effective") == effective);
+        assert(stat((c.directory + "/effective").c_str(), &after) == 0 && before.st_ino == after.st_ino);
         ++tests;
     }
     {
@@ -406,8 +416,16 @@ int main() {
     {
         Case c; auto s = c.store();
         s.publish({Mode::Load, 1, BOOT});
-        assert(fails([&] { s.request(Mode::Hide, BOOT, true); }, "EXPERIMENTAL_UNSUPPORTED"));
-        assert(s.read(BOOT).requested == Mode::Block && !s.read(BOOT).unverified_hide);
+        s.request(Mode::Hide, BOOT, true);
+        auto state = s.read(BOOT);
+        assert(state.requested == Mode::Hide && state.unverified_hide && !state.can_try_unverified);
+        assert(state.effective->mode == Mode::Load && state.effective->capabilities == 1);
+        assert(c.text("experimental") == "v1:1\n");
+        assert(access((c.directory + "/experimental-support").c_str(), F_OK) != 0);
+        s.request(Mode::Hide, BOOT);
+        state = s.read(BOOT);
+        assert(state.requested == Mode::Hide && !state.unverified_hide && !state.can_try_unverified);
+        assert(c.text("experimental") == "v1:0\n");
         ++tests;
     }
     {
@@ -446,7 +464,10 @@ int main() {
         Case c; auto s = c.store(); s.publish({Mode::Load, 3, BOOT});
         auto state = s.read(NEXT_BOOT);
         assert(!state.effective);
-        assert(fails([&] { s.request(Mode::Hide, NEXT_BOOT); }, "BACKEND_NOT_READY"));
+        const auto effective = c.text("effective");
+        s.request(Mode::Hide, NEXT_BOOT);
+        assert(s.read(NEXT_BOOT).requested == Mode::Hide && !s.read(NEXT_BOOT).effective);
+        assert(c.text("effective") == effective && s.read(BOOT).effective->mode == Mode::Load);
         ++tests;
     }
     {
@@ -495,7 +516,7 @@ int main() {
         assert(ready.mode == Mode::Load && ready.capabilities == 1);
         assert(hide_attempts == 2 && !s.blocks_transactions(BOOT, true));
         auto state = s.read(BOOT);
-        assert(state.requested == Mode::Load && state.effective->mode == Mode::Load);
+        assert(state.requested == Mode::Hide && state.effective->mode == Mode::Load);
         assert(!state.unverified_hide && state.hide_failed && state.can_try_unverified);
         assert(c.text("fallback") == "v1:" + BOOT + "\n");
         assert(c.text("compatibility.log").find("HOOK_INSTALL_FAILED") != std::string::npos);
@@ -788,7 +809,7 @@ int main() {
         assert(ready.mode == Mode::Load && ready.capabilities == 1 && prepares == 1);
         assert(prepared_mode == Mode::Load && !prepared_unverified);
         const auto observed = s.read(NEXT_BOOT);
-        assert(observed.hide_failed && observed.requested == Mode::Load);
+        assert(observed.hide_failed && observed.requested == Mode::Hide);
         assert(!s.blocks_transactions(NEXT_BOOT, true));
         assert(c.text("compatibility.log").find("PREVIOUS_BOOT_INTERRUPTED") != std::string::npos);
         ++tests;
@@ -816,9 +837,120 @@ int main() {
         const auto ready = hook ? s.prepare_hook(NEXT_BOOT, {}, prepare) : s.prepare_boot(NEXT_BOOT, prepare);
         assert(ready.mode == Mode::Load && ready.capabilities == 1);
         assert(prepares == 1 && prepared_mode == Mode::Load && !prepared_unverified);
-        assert(s.read(NEXT_BOOT).hide_failed && s.read(NEXT_BOOT).requested == Mode::Load);
+        assert(s.read(NEXT_BOOT).hide_failed && s.read(NEXT_BOOT).requested == Mode::Hide);
         assert(!s.blocks_transactions(NEXT_BOOT, true));
         assert(c.text("compatibility.log").find("PREVIOUS_BOOT_INTERRUPTED") != std::string::npos);
+        ++tests;
+    }
+    for (const bool hook : {false, true}) {
+        // A failed Hide keeps the user's saved intent, publishes only Load for
+        // this boot, and retries Hide exactly once in the next boot.
+        Case c; auto s = c.store(); hide_attempts = 0;
+        s.request(Mode::Hide, BOOT);
+        const auto ready = hook ? s.prepare_hook(BOOT, {}, broken_hide) : s.prepare_boot(BOOT, broken_hide);
+        assert(ready.mode == Mode::Load && ready.capabilities == 1 && hide_attempts == 2);
+        auto observed = s.read(BOOT);
+        assert(observed.requested == Mode::Hide && observed.hide_failed && observed.effective->mode == Mode::Load);
+        assert(c.text("requested") == "v1:3\n");
+        const auto repeated = hook ? s.prepare_hook(BOOT, {}, broken_hide) : s.prepare_boot(BOOT, broken_hide);
+        assert(repeated.mode == Mode::Load && hide_attempts == 2);
+        prepares = 0; prepared_capabilities = 3;
+        const auto retried = hook ? s.prepare_hook(NEXT_BOOT, {}, prepare) : s.prepare_boot(NEXT_BOOT, prepare);
+        assert(retried.mode == Mode::Hide && prepared_mode == Mode::Hide && prepares == 1);
+        observed = s.read(NEXT_BOOT);
+        assert(observed.requested == Mode::Hide && !observed.hide_failed && observed.effective->mode == Mode::Hide);
+        ++tests;
+    }
+    for (const bool hook : {false, true}) {
+        // Recovery of an older interrupted boot completes in the new boot;
+        // preserving intent must not trap every future boot in recovery.
+        Case c; auto s = c.store();
+        s.request(Mode::Hide, BOOT);
+        c.file("attempt", "v1:" + BOOT + "\n");
+        if (hook) c.file("hook-pending", "v1:" + BOOT + "\n");
+        prepares = 0; prepared_capabilities = 3;
+        const auto recovered = hook ? s.prepare_hook(NEXT_BOOT, {}, prepare) : s.prepare_boot(NEXT_BOOT, prepare);
+        assert(recovered.mode == Mode::Load && prepared_mode == Mode::Load && prepares == 1);
+        assert(s.read(NEXT_BOOT).requested == Mode::Hide && s.read(NEXT_BOOT).hide_failed);
+        const auto repeated = hook ? s.prepare_hook(NEXT_BOOT, {}, prepare) : s.prepare_boot(NEXT_BOOT, prepare);
+        assert(repeated.mode == Mode::Load && prepares == 1);
+        const auto retried = hook ? s.prepare_hook(THIRD_BOOT, {}, prepare) : s.prepare_boot(THIRD_BOOT, prepare);
+        assert(retried.mode == Mode::Hide && prepared_mode == Mode::Hide && prepares == 2);
+        assert(s.read(THIRD_BOOT).requested == Mode::Hide && !s.read(THIRD_BOOT).hide_failed);
+        ++tests;
+    }
+    for (const bool hook : {false, true}) {
+        for (const Mode target : {Mode::Load, Mode::Block}) {
+            // A subsequent explicit preference supersedes failed Hide normally.
+            Case c; auto s = c.store(); hide_attempts = 0;
+            s.request(Mode::Hide, BOOT);
+            if (hook) s.prepare_hook(BOOT, {}, broken_hide); else s.prepare_boot(BOOT, broken_hide);
+            s.request(target, BOOT);
+            prepares = 0; prepared_capabilities = 1;
+            const auto ready = hook ? s.prepare_hook(NEXT_BOOT, {}, prepare) : s.prepare_boot(NEXT_BOOT, prepare);
+            assert(ready.mode == target && prepared_mode == target && prepares == 1);
+            assert(s.read(NEXT_BOOT).requested == target && !s.read(NEXT_BOOT).hide_failed);
+            ++tests;
+        }
+    }
+    {
+        // Saving a preference must leave unknown resident work pending for reconciliation.
+        Case c; auto s = c.store(); prepares = 0;
+        s.publish({Mode::Load, 1, BOOT});
+        c.file("hook-pending", "v1:" + BOOT + "\n");
+        c.file("attempt", "v1:" + BOOT + "\n");
+        c.file("hook", "v1:" + BOOT + "\n");
+        s.remember_activation(BOOT, 0xffff800040010000ULL);
+        const char* names[] = {"effective", "hook-pending", "attempt", "hook", "activation"};
+        struct stat before[5]{};
+        std::string records[5];
+        for (unsigned i = 0; i < 5; ++i) {
+            assert(stat((c.directory + "/" + names[i]).c_str(), &before[i]) == 0);
+            records[i] = c.text(names[i]);
+        }
+        for (bool consent : {false, true, false}) {
+            s.request(Mode::Hide, BOOT, consent);
+            const auto state = s.read(BOOT);
+            assert(state.requested == Mode::Hide && state.unverified_hide == consent);
+            assert(!state.effective && !state.can_try_unverified && s.blocks_transactions(BOOT, true));
+            assert(prepares == 0);
+            for (unsigned i = 0; i < 5; ++i) {
+                struct stat after{};
+                assert(c.text(names[i]) == records[i]);
+                assert(stat((c.directory + "/" + names[i]).c_str(), &after) == 0);
+                assert(before[i].st_ino == after.st_ino);
+            }
+        }
+        ++tests;
+    }
+    {
+        Case c; auto s = c.store();
+        s.request(Mode::Load, BOOT);
+        assert(fails([&] { s.request(static_cast<Mode>(2), BOOT); }, "MODE"));
+        assert(fails([&] { s.request(Mode::Load, BOOT, true); }, "EXPERIMENTAL_UNSUPPORTED"));
+        assert(fails([&] { s.request(Mode::Block, BOOT, true); }, "EXPERIMENTAL_UNSUPPORTED"));
+        assert(fails([&] { s.request(Mode::Hide, "wrong-boot"); }, "BOOT_ID"));
+        assert(c.text("requested") == "v1:1\n" && !s.read(BOOT).effective);
+        assert(access((c.directory + "/experimental").c_str(), F_OK) != 0);
+        ++tests;
+    }
+    {
+        Case c; auto s = c.store();
+        s.request(Mode::Load, BOOT);
+        int held = open((c.directory + "/.lock").c_str(), O_RDWR | O_CLOEXEC);
+        assert(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0);
+        assert(fails([&] { s.request(Mode::Hide, BOOT); }, "BUSY"));
+        assert(c.text("requested") == "v1:1\n" && !s.read(BOOT).effective);
+        close(held);
+        ++tests;
+    }
+    {
+        Case c; auto s = c.store();
+        s.request(Mode::Load, BOOT);
+        assert(mkdir((c.directory + "/.requested.tmp").c_str(), 0700) == 0);
+        assert(fails([&] { s.request(Mode::Hide, BOOT); }, "TEMP"));
+        assert(c.text("requested") == "v1:1\n" && !s.read(BOOT).effective);
+        assert(rmdir((c.directory + "/.requested.tmp").c_str()) == 0);
         ++tests;
     }
     printf("PASS %u module policy configuration cases\n", tests);

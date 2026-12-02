@@ -1,7 +1,9 @@
 package com.maplesu.core.data.repository
 
+import com.maplesu.core.Natives
 import dev.maplesu.manager.runtime.authorization.ApplicationIdentity
 import dev.maplesu.manager.runtime.authorization.AuthorizationSnapshot
+import dev.maplesu.manager.runtime.authorization.ManagerSuProfiles
 
 /** One read-only authority revision per Hook page, not a time-limited lookup per row. */
 internal class HookAppListSnapshot private constructor(
@@ -15,8 +17,22 @@ internal class HookAppListSnapshot private constructor(
     fun isGranted(packageName: String, uid: Int): Boolean =
         !authority.revoked(uid) && authority.grantOf(uid)?.members?.containsKey(packageName) == true
 
-    fun isStale(packageName: String, uid: Int): Boolean =
-        isGranted(packageName, uid) && authority.grantOf(uid)?.matches(identities[uid]) != true
+    fun profile(packageName: String, uid: Int): Natives.Profile {
+        val record = authority.profileOf(uid)
+        check((uid in authority.profileRev) == (record != null)) { "AUTH_STORE_PROFILE_MISSING" }
+        val recordedIdentity = record?.identity ?: authority.grantOf(uid)
+        if (recordedIdentity?.members?.containsKey(packageName) != true)
+            return Natives.Profile(packageName, currentUid = uid)
+        // Display the saved installation; live identity mismatch remains visible through isStale.
+        return ManagerSuProfiles.read(authority, packageName, recordedIdentity)
+    }
+
+    fun isStale(packageName: String, uid: Int): Boolean {
+        val record = authority.profileOf(uid)
+        val profileStale = record?.identity?.members?.containsKey(packageName) == true &&
+            !record.identity.matches(identities[uid])
+        return profileStale || (isGranted(packageName, uid) && authority.grantOf(uid)?.matches(identities[uid]) != true)
+    }
 
     companion object {
         fun read(
@@ -25,8 +41,8 @@ internal class HookAppListSnapshot private constructor(
         ): HookAppListSnapshot {
             val authority = checkNotNull(snapshot()) { "HOOK_AUTHORITY_UNAVAILABLE" }
             check(!authority.corrupt) { "HOOK_AUTHORITY_CORRUPT" }
-            val identities = authority.grants.keys.filterNot(authority::revoked)
-                .associateWith(identityOf)
+            val identities = (authority.grants.keys.filterNot(authority::revoked) + authority.profiles.keys)
+                .distinct().associateWith(identityOf)
             return HookAppListSnapshot(authority, identities)
         }
     }

@@ -287,36 +287,44 @@ noinline __used __visible int msu_task_profile_runtime_produce(unsigned long (*l
     struct msu_runtime_btf_field flags, info, stack, work, list;
     u32 member = IS_ENABLED(CONFIG_GENERIC_ENTRY);
     s64 explicit;
+    const char *phase = "layout";
     int error;
-    if (!lookup || !msu_runtime_layout_ready()) return -EINVAL;
+    if (!lookup || !msu_runtime_layout_ready()) { error = -EINVAL; goto fail; }
     if (smp_load_acquire(&msu_task_profile_target.bound) == MSU_TASK_PROFILE_TARGET_IMAGE) return 0;
-    if (READ_ONCE(msu_task_profile_target.bound))
-        return msu_task_profile_runtime_ready() ? 0 : -ESTALE;
+    if (READ_ONCE(msu_task_profile_target.bound)) {
+        if (msu_task_profile_runtime_ready()) return 0;
+        error = -ESTALE;
+        goto fail;
+    }
     if (msu_task_profile_target.magic != MSU_TASK_PROFILE_TARGET_MAGIC ||
         msu_task_profile_target.schema != MSU_TASK_PROFILE_TARGET_SCHEMA ||
         msu_task_profile_target.bytes != sizeof(target) || msu_task_profile_target.reserved ||
         msu_task_profile_marker_target.magic != MSU_TASK_PROFILE_MARKER_MAGIC ||
         msu_task_profile_marker_target.schema != 1 || msu_task_profile_marker_target.bytes != sizeof(marker) ||
-        READ_ONCE(msu_task_profile_marker_target.bound)) return -EPROTO;
+        READ_ONCE(msu_task_profile_marker_target.bound)) { error = -EPROTO; goto fail; }
+    phase = "native-config";
     if (!IS_ENABLED(CONFIG_ARM64) || !IS_ENABLED(CONFIG_64BIT) ||
         !IS_ENABLED(CONFIG_THREAD_INFO_IN_TASK) || !IS_ENABLED(CONFIG_HAVE_SYSCALL_TRACEPOINTS) ||
-        !IS_ENABLED(CONFIG_KRETPROBES)) return -EOPNOTSUPP;
+        !IS_ENABLED(CONFIG_KRETPROBES)) { error = -EOPNOTSUPP; goto fail; }
+    phase = "thread-layout";
     error = msu_runtime_facts_field("thread_info", "flags", &flags);
     if (!error) error = msu_runtime_facts_field("task_struct", "thread_info", &info);
     if (!error) error = msu_runtime_facts_field("task_struct", "stack", &stack);
     if (!error) error = msu_runtime_facts_field("thread_info", member ? "syscall_work" : "flags", &work);
-    if (error) return error;
+    if (error) goto fail;
     if (flags.bytes != sizeof(unsigned long) || flags.kind != 1 || flags.offset % sizeof(unsigned long) ||
         info.kind != 4 || info.bytes != flags.owner_bytes || info.offset % sizeof(unsigned long) ||
         stack.kind != 2 || stack.bytes != sizeof(void *) || stack.offset % sizeof(void *) ||
         work.kind != 1 || work.bytes != sizeof(unsigned long) || work.offset % sizeof(unsigned long) ||
-        work.owner_bytes != flags.owner_bytes) return -EPROTO;
+        work.owner_bytes != flags.owner_bytes) { error = -EPROTO; goto fail; }
+    phase = "disable-root-bit";
     error = msu_runtime_btf_enum("TIF_KSU_DISABLE_ESCAPE_WITH_ROOT", &explicit);
-    if (error && error != -ENOENT) return error;
-    if (!error && explicit != MSU_TASK_PROFILE_DISABLE_ROOT_BIT) return -EPROTO;
+    if (error && error != -ENOENT) goto fail;
+    if (!error && explicit != MSU_TASK_PROFILE_DISABLE_ROOT_BIT) { error = -EPROTO; goto fail; }
 #define MSU_PROFILE_DYNAMIC(owner, field) do { \
+    phase = #owner "." #field; \
     error = msu_profile_dynamic_field(#owner, #field, MSU_DYN_##owner##_##field); \
-    if (error) return error; \
+    if (error) goto fail; \
 } while (0)
     MSU_PROFILE_DYNAMIC(task_struct, thread_info);
     MSU_PROFILE_DYNAMIC(thread_info, flags);
@@ -325,21 +333,30 @@ noinline __used __visible int msu_task_profile_runtime_produce(unsigned long (*l
     MSU_PROFILE_DYNAMIC(signal_struct, thread_head);
     if (member) { MSU_PROFILE_DYNAMIC(thread_info, syscall_work); }
 #undef MSU_PROFILE_DYNAMIC
+    phase = "task-thread-list";
     error = msu_runtime_facts_field("task_struct", "thread_node", &list);
     if (!error && list.type_id) error = msu_profile_value(list.type_id, 4, sizeof(struct list_head), "list_head");
     if (!error && (list.bytes != sizeof(struct list_head) || list.offset % sizeof(void *))) error = -EPROTO;
     if (!error) error = msu_runtime_facts_field("signal_struct", "thread_head", &list);
     if (!error && list.type_id) error = msu_profile_value(list.type_id, 4, sizeof(struct list_head), "list_head");
     if (!error && (list.bytes != sizeof(struct list_head) || list.offset % sizeof(void *))) error = -EPROTO;
-    if (error) return error;
+    if (error) goto fail;
+    phase = "marker-layout";
     error = msu_profile_marker(&marker);
-    if (!error) error = msu_profile_trace_callback(lookup);
-    if (!error) error = msu_profile_regs(lookup);
-    if (!error) error = msu_profile_workbit(lookup, member, &target.work_bit);
-    if (error) return error;
+    if (error) goto fail;
+    phase = "sys-enter-callback";
+    error = msu_profile_trace_callback(lookup);
+    if (error) goto fail;
+    phase = "syscall-regs";
+    error = msu_profile_regs(lookup);
+    if (error) goto fail;
+    phase = "syscall-work-bit";
+    error = msu_profile_workbit(lookup, member, &target.work_bit);
+    if (error) goto fail;
 #if MSU_INIT_BRIDGE_CFI_LEGACY && defined(MODULE)
+    phase = "legacy-module";
     error = msu_legacy_module_ready();
-    if (error) return error;
+    if (error) goto fail;
 #endif
     target.magic = MSU_TASK_PROFILE_TARGET_MAGIC;
     target.schema = MSU_TASK_PROFILE_TARGET_SCHEMA;
@@ -355,5 +372,8 @@ noinline __used __visible int msu_task_profile_runtime_produce(unsigned long (*l
     smp_store_release(&msu_task_profile_live_published, true);
     smp_store_release(&msu_task_profile_target.bound, MSU_TASK_PROFILE_TARGET_RUNTIME);
     return 0;
+fail:
+    pr_warn("MapleSU TaskProfile runtime binding failed: phase=%s error=%d\n", phase, error);
+    return error;
 }
 #endif

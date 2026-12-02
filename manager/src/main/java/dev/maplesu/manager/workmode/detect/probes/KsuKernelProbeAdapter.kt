@@ -39,6 +39,7 @@ data class KsuNativeSnapshot(
     val isManager: Boolean,
     val isLkm: Boolean,
     val status: Int = 0,
+    val rawFlags: Int = 0,
 ) {
     companion object {
         /** All fields belong to one current native GET_INFO operation. */
@@ -46,7 +47,7 @@ data class KsuNativeSnapshot(
             if (info == null || info.size != 4) return UNAVAILABLE
             return KsuNativeSnapshot(true, info[1], info[3],
                 info[0] == 0 && info[2] and 2 != 0,
-                info[0] == 0 && info[2] and 1 != 0, info[0])
+                info[0] == 0 && info[2] and 1 != 0, info[0], info[2])
         }
 
         val UNAVAILABLE = KsuNativeSnapshot(
@@ -66,8 +67,14 @@ data class KsuNativeSnapshot(
  * - 可用且版本 > 0 → `responded=true`，uapi/isManager/isLkm 原样透传。
  */
 object KsuProbeMapping {
+    private const val NORMAL_ABSENT_STATUS = -0x4B530001
+
     /** A hidden/unclaimed build branch or the legacy compatibility ABI is still unknown. */
     fun normalStatus(snapshot: KsuNativeSnapshot): Boolean? {
+        // This status is emitted only after complete driver discovery and an unchanged,
+        // unsupported legacy reply. Other failed or partially populated reads stay unknown.
+        if (snapshot.available && snapshot.status == NORMAL_ABSENT_STATUS && snapshot.version == 0 &&
+            snapshot.kernelUapi == 0 && snapshot.rawFlags == 0 && !snapshot.isManager && !snapshot.isLkm) return false
         if (!snapshot.available || snapshot.status != 0 || snapshot.version <= 0) return null
         if (snapshot.isManager) return true
         if (snapshot.kernelUapi <= 0 || snapshot.kernelUapi == 7) return null

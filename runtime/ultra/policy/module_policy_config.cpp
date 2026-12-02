@@ -248,11 +248,9 @@ void Store::request(Mode mode, const std::string& boot_id, bool allow_unverified
     std::string record = mode_record(mode);
     Lock lock(directory_);
     auto state = read(boot_id);
-    // Block/Load only persist a next-boot preference, including during a legacy
-    // environment upgrade. They never publish an effective backend or touch policy.
-    if (mode == Mode::Hide && (!state.effective || !(state.effective->capabilities & 1))) failure("BACKEND_NOT_READY");
-    if (allow_unverified && (mode != Mode::Hide || !state.can_try_unverified)) failure("EXPERIMENTAL_UNSUPPORTED");
-    if (mode == Mode::Hide && !(state.effective->capabilities & 2) && !allow_unverified) failure("HIDE_UNSUPPORTED");
+    // Saving any mode only persists a next-boot preference. Preparation verifies
+    // the actual backend before publishing effective state.
+    if (allow_unverified && mode != Mode::Hide) failure("EXPERIMENTAL_UNSUPPORTED");
     // Clear even an orphaned approval from an interrupted older request, so a
     // later verified request can never inherit experimental consent silently.
     if (allow_unverified || read_file("experimental"))
@@ -303,7 +301,7 @@ BootState Store::prepare_hook(const std::string& boot_id, std::optional<Mode> re
         // Persist intent before touching a resident kernel backend. Recovery
         // invokes its query/resume path, never a second snapshot installation.
         const bool consent = !hide_fallback && (requested ? allow_unverified : state.unverified_hide);
-        replace("requested", mode_record(target));
+        replace("requested", mode_record(requested.value_or(state.requested)));
         replace("experimental", mode_record(consent ? Mode::Load : Mode::Block));
         replace("hook-pending", "v1:" + boot_id + "\n");
         try {
@@ -332,7 +330,8 @@ BootState Store::prepare_hook(const std::string& boot_id, std::optional<Mode> re
     }
     if (read_file("experimental") && (!prepare || hide_fallback || ready.mode != Mode::Hide))
         replace("experimental", mode_record(Mode::Block));
-    replace("requested", mode_record(ready.mode));
+    // A fallback changes this boot's effective mode, not the saved user intent.
+    if (!hide_fallback) replace("requested", mode_record(ready.mode));
     replace("effective", "v1:" + std::to_string(static_cast<unsigned>(ready.mode)) + ":" +
         std::to_string(ready.capabilities) + ":" + boot_id + "\n");
     if (hide_fallback) {
@@ -378,13 +377,15 @@ BootState Store::prepare_boot(const std::string& boot_id, unsigned (*prepare)(Mo
                 "\ncancelReason=" + error.what() + "\nEND\n");
             throw;
         }
+        // A completed recovery belongs to this boot, so the next boot does
+        // not mistake the old interrupted attempt for unfinished work again.
+        replace("attempt", "v1:" + boot_id + "\n");
         evidence += "result=load-fallback reason=" + reason + "\n";
         const BootState ready{Mode::Load, 1, boot_id};
         replace("fallback", "v1:" + boot_id + "\n");
-        // The marker already publishes ordinary loading. A later filesystem
-        // error must not turn a hide failure into another module-start barrier.
-        try { replace("requested", mode_record(Mode::Load)); }
-        catch (const std::exception& error) { evidence += std::string("requestReason=") + error.what() + "\n"; }
+        // The marker already publishes ordinary loading. Keep a saved Hide
+        // request intact; it is the next boot's retry intent. A later
+        // filesystem error must not turn a hide failure into another barrier.
         try { replace("experimental", mode_record(Mode::Block)); }
         catch (const std::exception& error) { evidence += std::string("consentReason=") + error.what() + "\n"; }
         try { publish_ready(ready); }

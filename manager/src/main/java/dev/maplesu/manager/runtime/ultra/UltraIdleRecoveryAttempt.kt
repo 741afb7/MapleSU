@@ -11,16 +11,20 @@ internal object UltraIdleRecoveryAttempt {
         fun helperVerified(): Boolean
         fun channelVerified(): Boolean
         fun markSubmitted(): Boolean
+        fun clearUnsubmitted()
         fun prepare(): String?
         fun submit(): Boolean
         fun running(): Boolean
         fun functionalityVerified(): Boolean
+        fun completeSubmitted(): Boolean = true
     }
 
     fun run(port: Port): UltraEnvironmentAutoSetup.Result? {
         var submitted = false
+        var guardCleanupFailure: Exception? = null
         fun result(reason: String, ready: Boolean = false) =
-            UltraEnvironmentAutoSetup.Result(submitted, ready, reason)
+            UltraEnvironmentAutoSetup.Result(submitted, ready, reason +
+                (guardCleanupFailure?.let { ";cleanup=IDLE_GUARD_CLEAR_FAILED:${it.javaClass.simpleName}" } ?: ""))
         fun blocked() = port.blockedReason() != null
         try {
             if (blocked()) return null
@@ -32,15 +36,42 @@ internal object UltraIdleRecoveryAttempt {
             if (!port.idleVerified() || blocked()) return null
             port.prepare()?.let { return result("IDLE_PREPARATION_FAILED:$it") }
             if (blocked() || !port.idleVerified() || blocked()) return result("IDLE_SCOPE_CHANGED")
-            if (!port.markSubmitted()) return result("IDLE_GUARD_STORE_FAILED")
-            submitted = true
-            if (blocked()) return result("IDLE_SCOPE_CHANGED")
-            // Keep the durable guard on failure/timeout/process death. Never replay it.
-            if (!port.submit()) return result("IDLE_START_FAILED")
-            if (blocked() || !port.running()) return result("IDLE_START_UNCONFIRMED")
-            if (blocked() || !port.functionalityVerified() || blocked())
-                return result("IDLE_FUNCTIONALITY_UNCONFIRMED")
-            return result("IDLE_RECOVERED", ready = true)
+            var unsubmittedResult: UltraEnvironmentAutoSetup.Result? = null
+            var submissionEntered = false
+            var submissionFailure: Throwable? = null
+            try {
+                if (!port.markSubmitted()) return result("IDLE_GUARD_STORE_FAILED")
+                    .also { unsubmittedResult = it }
+                if (blocked()) return result("IDLE_SCOPE_CHANGED")
+                    .also { unsubmittedResult = it }
+                // Keep the durable guard on failure/timeout/process death. Never replay it.
+                submissionEntered = true
+                submitted = true
+                if (!port.submit()) return result("IDLE_START_FAILED")
+                if (blocked() || !port.running()) return result("IDLE_START_UNCONFIRMED")
+                if (blocked() || !port.functionalityVerified() || blocked())
+                    return result("IDLE_FUNCTIONALITY_UNCONFIRMED")
+                if (!port.completeSubmitted()) return result("IDLE_RECOVERED;cleanup=IDLE_GUARD_COMPLETE_FAILED", ready = true)
+                return result("IDLE_RECOVERED", ready = true)
+            } catch (error: Throwable) {
+                submissionFailure = error
+                throw error
+            } finally {
+                if (!submissionEntered) {
+                    try {
+                        port.clearUnsubmitted()
+                    } catch (cleanup: Exception) {
+                        if (submissionFailure != null) {
+                            guardCleanupFailure = cleanup
+                            submissionFailure.addSuppressed(cleanup)
+                        } else {
+                            if (cleanup is CancellationException || cleanup is InterruptedException) throw cleanup
+                            guardCleanupFailure = cleanup
+                            return result(checkNotNull(unsubmittedResult).reason)
+                        }
+                    }
+                }
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {

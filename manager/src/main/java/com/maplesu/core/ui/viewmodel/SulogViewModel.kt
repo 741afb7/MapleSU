@@ -26,6 +26,9 @@ import com.maplesu.core.ui.util.listSulogFiles
 import com.maplesu.core.ui.util.parseSulogLines
 import com.maplesu.core.ui.util.readSulogFile
 import com.maplesu.core.ui.util.resolveSulogFileCleanAction
+import dev.maplesu.manager.runtime.BoundedPageRead
+import dev.maplesu.manager.runtime.isTransientPageReadCode
+import dev.maplesu.manager.workmode.ModeRuntime
 
 data class SulogUiState(
     val isLoading: Boolean = true,
@@ -51,6 +54,16 @@ class SulogViewModel(
     private val selectedFiltersFlow = MutableStateFlow(defaultSulogEventFilters())
 
     private var refreshJob: Job? = null
+    @Volatile private var refreshRequest: Any = Any()
+    private val pageReads = BoundedPageRead<SulogReadSnapshot>()
+
+    private data class SulogReadSnapshot(
+        val status: String,
+        val enabled: Boolean,
+        val files: List<SulogFile>,
+        val selectedFile: SulogFile?,
+        val lines: List<String>,
+    )
 
     init {
         val savedFilters = repo.suLogFilters
@@ -71,45 +84,54 @@ class SulogViewModel(
     }
 
     fun refresh(preferredFilePath: String? = _uiState.value.selectedFilePath) {
+        val activation = ModeRuntime.activation
+        val request = Any().also { refreshRequest = it }
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             runCatching {
-                val sulogStatus = repo.getSulogStatus()
-                val isSulogEnabled = if (sulogStatus == "forced") {
-                    repo.getSulogValue() == 1L
-                } else {
-                    repo.getSulogPersistValue() == 1L
+                val snapshot = pageReads.read(listOf(activation, request, preferredFilePath),
+                    retryIf = { isTransientPageReadCode(it.status) }) {
+                    check(ModeRuntime.activation === activation && refreshRequest === request) { "PAGE_QUERY_CONTEXT_CHANGED" }
+                    val sulogStatus = repo.getSulogStatus()
+                    val isSulogEnabled = if (sulogStatus == "forced") {
+                        repo.getSulogValue() == 1L
+                    } else {
+                        repo.getSulogPersistValue() == 1L
+                    }
+                    val files = listSulogFiles()
+                    check(ModeRuntime.activation === activation && refreshRequest === request) { "PAGE_QUERY_CONTEXT_CHANGED" }
+                    val selectedFile = when {
+                        files.isEmpty() -> null
+                        preferredFilePath != null -> files.firstOrNull { it.path == preferredFilePath } ?: files.first()
+                        else -> files.first()
+                    }
+                    SulogReadSnapshot(sulogStatus, isSulogEnabled, files, selectedFile,
+                        selectedFile?.let { readSulogFile(it.path) }.orEmpty())
                 }
-                val files = listSulogFiles()
-                currentCoroutineContext().ensureActive()
-                val selectedFile = when {
-                    files.isEmpty() -> null
-                    preferredFilePath != null -> files.firstOrNull { it.path == preferredFilePath } ?: files.first()
-                    else -> files.first()
-                }
-                val logLines = selectedFile?.let { readSulogFile(it.path) }.orEmpty()
-                val entries = parseSulogLines(logLines)
+                if (ModeRuntime.activation !== activation || refreshRequest !== request) return@launch
+                val entries = parseSulogLines(snapshot.lines)
                 val currentState = _uiState.value
                 currentCoroutineContext().ensureActive()
                 entriesFlow.value = entries
                 SulogUiState(
                     isLoading = false,
-                    sulogStatus = sulogStatus,
-                    isSulogEnabled = isSulogEnabled,
+                    sulogStatus = snapshot.status,
+                    isSulogEnabled = snapshot.enabled,
                     searchText = currentState.searchText,
                     selectedFilters = currentState.selectedFilters,
-                    files = files,
-                    selectedFilePath = selectedFile?.path,
+                    files = snapshot.files,
+                    selectedFilePath = snapshot.selectedFile?.path,
                     entries = entries,
                     visibleEntries = currentState.visibleEntries,
                 )
             }.onSuccess { state ->
-                _uiState.value = state
+                if (ModeRuntime.activation === activation && refreshRequest === request) _uiState.value = state
             }.onFailure { error ->
                 if (error is kotlinx.coroutines.CancellationException) {
                     throw error
                 }
+                if (ModeRuntime.activation !== activation || refreshRequest !== request) return@launch
                 _uiState.update {
                     it.copy(
                         isLoading = false,

@@ -7,6 +7,8 @@
 #include <string.h>
 #include "request_protocol.h"
 #include "manager_resident_abi.h"
+#include "manager_claim_entry.h"
+#include "legacy_module_credential.h"
 
 typedef uint32_t u32;
 typedef uint64_t u64;
@@ -34,7 +36,7 @@ struct msu_management_session {
     void *legacy_gateway;
     int operation;
     u32 epoch, principal_uid;
-    bool attached, legacy_active, root;
+    bool attached, legacy_active, root, legacy_packet, legacy_compat_enabled;
 };
 enum { MSU_RUNTIME_SERVICE_EARLY_HELPER = 2 };
 static struct task_struct task, other_task, *current = &task;

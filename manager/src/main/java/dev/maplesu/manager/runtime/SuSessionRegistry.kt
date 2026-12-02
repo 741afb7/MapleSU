@@ -93,7 +93,15 @@ class SuSessionRegistry(
         for (session in victims) {
             runCatching { session.terminate() }
         }
-        if (graceMillis > 0) runCatching { sleep(graceMillis) }
+        // Provider queueing and TERM callbacks consume the same action deadline.
+        val remainingGrace = PageReadDeadline.currentNanos()?.let {
+            minOf(graceMillis, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis((it - System.nanoTime()).coerceAtLeast(0)))
+        } ?: graceMillis
+        if (remainingGrace > 0 && !Thread.currentThread().isInterrupted) {
+            runCatching { sleep(remainingGrace) }.onFailure {
+                if (it is InterruptedException) Thread.currentThread().interrupt()
+            }
+        }
         for (session in victims) {
             runCatching { session.kill() }
             if (!session.retainUntilExit) release(session.id)

@@ -33,16 +33,20 @@ def function(text, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--cpp", type=Path, default=CPP)
     parser.add_argument("--cxx", default=os.environ.get("CXX") or shutil.which("g++") or shutil.which("clang++"))
     args = parser.parse_args()
     if not args.cxx:
         parser.error("Set CXX or pass --cxx for the host C++ compiler")
+    global_cpp = args.cpp.resolve()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    source = (CPP / "ksu.cc").read_text(encoding="utf-8")
-    uapi = (CPP / "uapi/supercall.h").read_text(encoding="utf-8")
+    source = (global_cpp / "ksu.cc").read_text(encoding="utf-8")
+    uapi = (global_cpp / "uapi/supercall.h").read_text(encoding="utf-8")
     declaration = re.search(r"struct ksu_get_info_cmd \{.*?\n\};", uapi, re.S).group().replace("__u32", "uint32_t")
     constants = "\n".join(re.findall(r"^static const __u32 KSU_GET_INFO_FLAG_.*;$", uapi, re.M)).replace("__u32", "uint32_t")
+    constants += "\n" + "\n".join(re.findall(r"^constexpr int KSU_CURRENT_INFO_ABSENT = .*;$",
+        (global_cpp / "ksu.h").read_text(encoding="utf-8"), re.M))
     names = ["get_current_info", "get_info", "get_kernel_uapi_version", "get_version", "is_lkm_mode", "is_lkm_bundled", "is_late_load_mode", "is_manager", "is_pr_build"]
     cache = "static struct ksu_get_info_cmd g_version {};\n" if "static struct ksu_get_info_cmd g_version" in source else ""
     harness = r'''
@@ -58,6 +62,14 @@ struct Reply { int error; ksu_get_info_cmd info; };
 static Reply modern, legacy;
 static int modern_calls, legacy_calls, prctl_calls, failures;
 static std::pair<int, int> prctl_info {-1, 0};
+static int fd = 0;
+[[maybe_unused]] static int scan_driver_fd() { return 0; }
+[[maybe_unused]] static int prctl(int, int, int32_t *version, int32_t *flags, int32_t *result) {
+    ++prctl_calls;
+    *version = prctl_info.first; *flags = prctl_info.second; *result = 0;
+    errno = prctl_info.first > 0 ? 0 : EINVAL;
+    return prctl_info.first > 0 ? 0 : -1;
+}
 static int ksuctl(unsigned long op, ksu_get_info_cmd *info) {
     const Reply &reply = op == KSU_IOCTL_GET_INFO ? modern : legacy;
     if (op == KSU_IOCTL_GET_INFO) ++modern_calls; else ++legacy_calls;
@@ -177,7 +189,7 @@ int main() {
 '''
     for key, value in {"DECLARATION": declaration, "CONSTANTS": constants, "CACHE": cache,
                        "FUNCTIONS": "\n".join(function(source, name) for name in names),
-                       "JNI_FUNCTION": function((CPP / "jni.cc").read_text(encoding="utf-8"),
+                       "JNI_FUNCTION": function((global_cpp / "jni.cc").read_text(encoding="utf-8"),
                            "Java_dev_maplesu_manager_ksu_KsuNatives_getCurrentInfo")}.items():
         harness = harness.replace(key, value)
     test_source = out / "normal-current-info.cpp"
@@ -192,10 +204,10 @@ int main() {
         result = subprocess.run([str(exe)], capture_output=True, text=True, env=env, timeout=10)
         (out / "tests.log").write_text(result.stdout + result.stderr, encoding="utf-8")
         print(result.stdout + result.stderr, end="")
-    inputs = [CPP / "ksu.cc", CPP / "ksu.h", CPP / "jni.cc", CPP / "uapi/supercall.h", Path(__file__)]
+    inputs = [global_cpp / "ksu.cc", global_cpp / "ksu.h", global_cpp / "jni.cc", global_cpp / "uapi/supercall.h", Path(__file__)]
     (out / "RESULT.json").write_text(json.dumps({"passed": result.returncode == 0,
         "returncode": result.returncode, "functions": names,
-        "sourceSha256": {str(p.relative_to(ROOT)).replace("\\", "/"): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
+        "sourceSha256": {str(p).replace("\\", "/"): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
         "boundary": "Host compiled exact production functions, controlled ioctl/prctl boundary",
         "fullNativeTranslationUnit": False, "deviceTested": False}, indent=2) + "\n", encoding="utf-8")
     raise SystemExit(result.returncode)

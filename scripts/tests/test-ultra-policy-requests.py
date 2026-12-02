@@ -17,11 +17,16 @@ sources = ['runtime/ultra/policy/module_policy_config.cpp', 'runtime/ultra/polic
            'runtime/tests/kernel_policy_gate_test.cpp', 'runtime/tests/kernel_policy_passthrough_test.cpp',
            'runtime/tests/environment_policy_test.cpp']
 sources += ['runtime/tests/policy_gate_fixture/kernel_module_kit_umbrella.h',
-            'runtime/tests/environment_policy_fallback_test.cpp', 'zygisk/native/module_policy_mode.cpp']
+            'runtime/tests/environment_policy_fallback_test.cpp',
+            'runtime/maplesu-sdk/sdk/tools/tests/p6_boot/worker_boundary.cpp',
+            'runtime/maplesu-sdk/sdk/tools/tests/p6_boot/worker_boundary.h',
+            'runtime/maplesu-sdk/sdk/include/maplesu_storage_worker_private.h']
 digests = {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in sources}
 flags = ('c++ -std=c++20 -UNDEBUG -Wall -Wextra -Werror -fsanitize=address,undefined '
          '-fno-omit-frame-pointer -I/source/runtime/tests/policy_gate_fixture '
-         '-I/source/runtime/ultra/policy -I/source/runtime/maplesu-sdk/include ')
+         '-I/source/runtime/ultra/policy -I/source/runtime/maplesu-sdk/include '
+         '-I/source/runtime/maplesu-sdk/sdk/include '
+         '-I/source/runtime/maplesu-sdk/sdk/tools/tests/p6_boot ')
 commands = [flags + '/source/runtime/ultra/policy/module_policy_config.cpp '
             '/source/module-policy/tests/module_policy_config_tests.cpp -o /output/config && /output/config']
 for enabled in (False, True):
@@ -29,12 +34,13 @@ for enabled in (False, True):
         commands.append(flags + ('-DMAPLESU_POLICY_HIDE_PAYLOAD=1 ' if enabled else '') +
             '/source/runtime/ultra/policy/kernel_policy_gate.cpp /source/runtime/tests/' + name +
             '.cpp /source/runtime/ultra/policy/module_policy_config.cpp -o /output/gate && /output/gate')
-commands.append(flags + '/source/runtime/ultra/policy/environment_policy.cpp '
+worker = '/source/runtime/maplesu-sdk/sdk/tools/tests/p6_boot/worker_boundary.cpp '
+commands.append(flags + worker + '/source/runtime/ultra/policy/environment_policy.cpp '
     '/source/runtime/tests/environment_policy_test.cpp -Wl,--wrap=getuid -Wl,--wrap=geteuid '
     '-o /output/entry && /output/entry')
-commands.append(flags + '-DMAPLESU_POLICY_HIDE_PAYLOAD=1 -I/source/zygisk/native '
+commands.append(flags + worker + '-DMAPLESU_POLICY_HIDE_PAYLOAD=1 '
     '/source/runtime/ultra/policy/environment_policy.cpp /source/runtime/ultra/policy/kernel_policy_gate.cpp '
-    '/source/runtime/ultra/policy/module_policy_config.cpp /source/zygisk/native/module_policy_mode.cpp '
+    '/source/runtime/ultra/policy/module_policy_config.cpp '
     '/source/runtime/tests/environment_policy_fallback_test.cpp -Wl,--wrap=open '
     '-o /output/fallback && /output/fallback')
 with tempfile.TemporaryDirectory(prefix='maplesu-policy-requests-') as output:

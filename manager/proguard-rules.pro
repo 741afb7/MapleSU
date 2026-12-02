@@ -9,6 +9,10 @@
     public static native <methods>;
 }
 
+-keep class dev.maplesu.manager.ksu.KsuNatives {
+    public native <methods>;
+}
+
 # app_process invokes this entry independently of Android component discovery.
 -keep class dev.maplesu.manager.runtime.NativeSuBootstrap { *; }
 -keep class dev.maplesu.manager.installer.BlockPartitionControl { *; }

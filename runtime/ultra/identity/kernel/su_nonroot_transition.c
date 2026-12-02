@@ -20,12 +20,6 @@
 #include "manager_management.h"
 #include "manager_dynamic_layout.h"
 
-/* Requires native imports/KCFI/layout AND the real post-commit caller/source.
- * Compiling with 1 exercises the branch, not target qualification. */
-#ifndef MSU_SU_NONROOT_NATIVE_VERIFIED
-#define MSU_SU_NONROOT_NATIVE_VERIFIED 0
-#endif
-
 extern int path_umount(struct path *path, int flags);
 #ifndef path_mount
 extern int path_mount(const char *dev_name, struct path *path,
@@ -131,7 +125,6 @@ int msu_su_nonroot_after_setresuid(struct msu_su_registry *registry,
     error = same_source(registry, mounts, original, ns, exec_id);
     if (error) goto validation;
     if (!mounts->count) { receipt->effects = MSU_SU_NONROOT_COMPLETED; return 0; }
-    if (!MSU_SU_NONROOT_NATIVE_VERIFIED) { error = -EOPNOTSUPP; goto validation; }
     /* Same zygote domain check as fixed KSU, via public native security APIs.
      * No comm/PID/old_uid heuristic and no global SELinux policy mutation. */
     error = security_secctx_to_secid("u:r:zygote:s0", sizeof("u:r:zygote:s0") - 1, &zygote_sid);

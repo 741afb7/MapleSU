@@ -40,6 +40,7 @@ class UltraIdleRecoveryAttemptTest {
             if (guardStored) persistedGuard = true
             guardStored
         }
+        override fun clearUnsubmitted() { step("clear") { persistedGuard = false } }
         override fun prepare() = step("prepare") { preparationFailure }
         override fun submit() = step("submit") { submitOk }
         override fun running() = step("running") { runningState }
@@ -180,15 +181,15 @@ class UltraIdleRecoveryAttemptTest {
         }
     }
 
-    @Test fun preSubmissionScopeChangesConsumeGuardOnlyAfterMark() {
+    @Test fun preSubmissionScopeChangesReleaseOnlyKnownUnsubmittedGuard() {
         for (boundary in listOf("mark", "prepare", "idle3")) {
             for (reason in scopeChanges) {
                 val port = Port().apply { after[boundary] = { blocked = reason } }
                 val marked = boundary == "mark"
-                assertEquals("$boundary/$reason", failed("IDLE_SCOPE_CHANGED", attempted = marked), port.run())
+                assertEquals("$boundary/$reason", failed("IDLE_SCOPE_CHANGED", attempted = false), port.run())
                 assertEquals(if (marked) 1 else 0, port.count("mark"))
                 assertNoSubmission(port)
-                if (marked) assertGuardPreventsReplay(port) else assertRetrySubmits(port)
+                assertRetrySubmits(port)
             }
         }
     }

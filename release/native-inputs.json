@@ -11680,8 +11680,8 @@
     },
     {
       "path": "runtime/CMakeLists.txt",
-      "bytes": 13107,
-      "sha256": "335439539919dbbadd9c8051296dde5ddef9b16797bfddac6e29330985f33af5"
+      "bytes": 13360,
+      "sha256": "56a619636f9746e391468791301fd1d54ae660bebf5a762730d8eedb7496fe24"
     },
     {
       "path": "runtime/maplesu-sdk/PROVENANCE.json",
@@ -13552,8 +13552,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/include/maplesu_request_private.h",
-      "bytes": 17982,
-      "sha256": "e16eadd3d350c210bc92576e796c82cef9fda463b6dc9b5cb5592547512d6265"
+      "bytes": 18395,
+      "sha256": "ff3394eebdfb87bf072a8349cf43efd91c55dcebdc5e6d06a7ff12ceabc042e9"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/include/maplesu_root_command_private.h",
@@ -13617,8 +13617,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/include/private_module_selinux.h",
-      "bytes": 14086,
-      "sha256": "542ebc0ef3729186b37ea198cf9f06d5932e4379b47dc5004dc4acd9757425d0"
+      "bytes": 14080,
+      "sha256": "a5d64e53890d71264ba9afdd9084a8b95de60698ce0d534ef6792c5373becbd4"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/include/private_module_su_patch.h",
@@ -15067,8 +15067,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/helper/bootstrap_runtime.cpp",
-      "bytes": 12427,
-      "sha256": "b7a563eba82dba2e8093ab56bc397c35b7f42ef214cd9ac3ad02baca5f9b74a3"
+      "bytes": 12986,
+      "sha256": "5bde68db0eb50483b8f2a67327e93d1030cee83c0290201c450ad186c04ffca5"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/helper/helper.dynlist",
@@ -15297,8 +15297,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/kernel_request/module_base_kernel_request.cpp",
-      "bytes": 144594,
-      "sha256": "66491ccc7c606bef6ad965943012fb9e67b654965f27b2813193ce0a66c916de"
+      "bytes": 147960,
+      "sha256": "4db8b9da8ad4530a1dc52011d5423a0e93a151e52e24cdb315240120164944b6"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/compat/fork_exports_legacy_abi.h",
@@ -15357,8 +15357,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/compat/installer_legacy.h",
-      "bytes": 7253,
-      "sha256": "08eb29ca0797ade53e659e7ecd160b5f3d7beff90c42f63fe0ede02c5ed3b006"
+      "bytes": 7548,
+      "sha256": "c4cd689167e0b1141a05338a7b2181a20c9b84f111a0b91962f56abe337b92d4"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/compat/module_api_exports_legacy_abi.h",
@@ -15492,8 +15492,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/install/bootstrap_state.cpp",
-      "bytes": 4537,
-      "sha256": "48d682786d05c5ecdcc464545aed7aa2c9d0ae6ed6ad3ddd731a481344c545cf"
+      "bytes": 4410,
+      "sha256": "be5f84c307319b10177ea49136c82d0ea5346f0a4e7b4c6544b433962d586b0f"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/install/core.h",
@@ -15522,8 +15522,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/install/installation_state.h",
-      "bytes": 22819,
-      "sha256": "f593eddcc7804f70d5a54f3f19409fc01e644f5f8a4bddc84383d1e04cb30655"
+      "bytes": 25335,
+      "sha256": "29d6b863a823ab08803be1409494b7cd094c376164d738c64a904e53321db333"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/install/launch_guard.c",
@@ -15532,8 +15532,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/install/lifecycle.cpp",
-      "bytes": 30821,
-      "sha256": "f76b8c233d712e4b4497703f8f0fc89cb182a648b3f259d6181fb47332249865"
+      "bytes": 29777,
+      "sha256": "6ee37d82ebc3898ef01591ccee2611b5a5852b27ec4397b3eea2dfa719a4af2e"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/install/lifecycle.h",
@@ -15597,13 +15597,13 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/module/callback.cpp",
-      "bytes": 12981,
-      "sha256": "c87b0624e25f9001124a4f7e14476993b75e4dae201d94296ea42d3bb6582038"
+      "bytes": 14563,
+      "sha256": "a6b840bfaaca1f3243b0200b1169ff97577d30e8da046dc85a3134641a573ff1"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/module/install.cpp",
-      "bytes": 53638,
-      "sha256": "87ff37fdca012a73e1aec8b3ae7fc28cdf093918ce7d05fbf092a445e31cba06"
+      "bytes": 52920,
+      "sha256": "847d6004117b698d385a21c457b9372cfd05f9d81f93f2fecb0de20bc70d13e7"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/module/lifecycle.h",
@@ -15637,8 +15637,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/module/runtime.cpp",
-      "bytes": 26110,
-      "sha256": "2435a615bc40b1a07767e2351f82ff1303580ca43e23c90ce624d790db0d442d"
+      "bytes": 27569,
+      "sha256": "1783d4bae1cc5a41f834039e4697d7e0a4fe3e56e300ef8d64f6b7e46d6b75d3"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/module/runtime.h",
@@ -15822,8 +15822,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu_core/maplesu_root.cpp",
-      "bytes": 30680,
-      "sha256": "5e7617feb1b66e67fcc9a0e62d6e31c3e7d10334d453d126df6ac355c5433939"
+      "bytes": 43086,
+      "sha256": "5326e9029b452cd816fea7b1c4a9c1aca885f947c53a1734b51f6c809d624d1e"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu_core/maplesu_root_private.h",
@@ -15832,8 +15832,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu_core/maplesu_su_auth.cpp",
-      "bytes": 19397,
-      "sha256": "7fb357a0e8a8a2776c6c6e3107f9150f6c3f5420786b5c6f8fd96dd39f57703f"
+      "bytes": 19919,
+      "sha256": "e32e56c6e85a5d9a22b097ba988ce9578576b9f529614f77cf96f7fb9ba3779a"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu_core/maplesu_test.cpp",
@@ -15957,8 +15957,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/module/module_selinux.cpp",
-      "bytes": 39787,
-      "sha256": "6bb4edfe72d8d7fbd854ea4b731eef8c7fc31b611968c04545ce75a1cb5cd08c"
+      "bytes": 40805,
+      "sha256": "d066d5179f23af8488862e712d35b4c087dceba98cb7085bb95aab963dddcede"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/module/module_su_redirect.cpp",
@@ -16002,8 +16002,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/module/su_redirect_tu/kernel/su_profile_apply.c",
-      "bytes": 4652,
-      "sha256": "8f21982f62a402339227c95a5d9d91d3e69dc36638297a28f91ed227d907bc46"
+      "bytes": 4892,
+      "sha256": "3ec9ee817fe0f046aa441e934ce27e3e633df40c4329955b91e77afacdf75380"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/module/su_redirect_tu/kernel/su_profile_apply.h",
@@ -16022,18 +16022,18 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/module/su_redirect_tu/kernel/su_profile_namespace.c",
-      "bytes": 9582,
-      "sha256": "b71314beed73a90141123f6f36a4f080eaf42c475a7fee82495169cce83a331b"
+      "bytes": 9444,
+      "sha256": "1f121a77ab0844e5321bf6001e3cb76246371b5e342d7c5c60f9815d47c0811d"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/module/su_redirect_tu/kernel/su_profile_namespace.h",
-      "bytes": 2170,
-      "sha256": "a6aad26cd4fa0f92f98ca7dfc22b25d7ed58edc854eff6606d283a5a1f9d3a8f"
+      "bytes": 2098,
+      "sha256": "f76a92ec8cf9fd44f0979e0099c2821bd9caa10e83e22e2fd949b8b22314d77d"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/module/su_redirect_tu/kernel/su_profile_resolve.c",
-      "bytes": 1343,
-      "sha256": "ee3697efb96b63246aac2178d7cffd522b7995899c26dabaa56e62417a19fdcd"
+      "bytes": 1266,
+      "sha256": "bf045c944654a6fd3a09540fa6c9c451c1f410d9a10dd91f1cfaecc0ea5391d0"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/module/su_redirect_tu/kernel/su_profile_resolve.h",
@@ -16087,8 +16087,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/module/su_redirect_tu/su_owner_runtime_private.h",
-      "bytes": 5014,
-      "sha256": "1a0d2d3184b7dcd37d33758bd5a551a3cb228fbc18edf76d9569cd58ee258977"
+      "bytes": 7862,
+      "sha256": "a8244e450def70ac0bced63dd848389feac310e40224e8f5c99463578d27ff3e"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/module/su_redirect_tu/su_retention_store.cpp",
@@ -16422,8 +16422,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/payload/webui_loader/program.json",
-      "bytes": 2307,
-      "sha256": "777198db2218ea9de31c9040db0ae77dafe3164214b9ee6c8f2bc1d35a87e357"
+      "bytes": 2328,
+      "sha256": "9341a535a60bf4e59987e1184244553a3f71678937f022048f7a3395f4407de5"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/payload/webui_loader/src/contract.h",
@@ -16432,8 +16432,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/payload/webui_loader/src/main.cpp",
-      "bytes": 11478,
-      "sha256": "420bd468f10c55fb484b33472afef89a64aa7fd17ced57b4778d6b794173b745"
+      "bytes": 12263,
+      "sha256": "cefb366dd7707e59f29e6e396f48963a7740db8273f3c0706a9459d86fb1ced8"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/payload/webui_loader/src/module_host.cpp",
@@ -16442,8 +16442,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/payload/webui_loader/src/module_host.h",
-      "bytes": 3150,
-      "sha256": "3e242bb025269dd640002742df774ed9fb74b86679d5ced26d8044eea50ea96b"
+      "bytes": 3317,
+      "sha256": "1ce7802a2475aea46b7fabbe10ee7f34cf8b74ce2da272785377aadf032968de"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/payload/webui_loader/src/parent_watch.cpp",
@@ -16457,13 +16457,13 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/payload/webui_loader/src/root_grant.cpp",
-      "bytes": 949,
-      "sha256": "685362ac0c3ef17a669925225a82b3d4f3e9a33a8e0158e20b8e6921760e8b0b"
+      "bytes": 1463,
+      "sha256": "063a8cde0aebbb18081580bc4e573aa589b3b9d6f1260c3a81fbf24040436370"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/payload/webui_loader/src/root_grant.h",
-      "bytes": 132,
-      "sha256": "4e7cd4d26299f61e31fae23e499ece7df10ec6f184818cb950df75b7f4d7aba1"
+      "bytes": 193,
+      "sha256": "e789c80bb43814828754579f829e10724ed66399f5ecaec5bc01bdd1399cafb7"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/payload/webui_loader/src/root_key.h",
@@ -18512,8 +18512,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/tools/source_backend.py",
-      "bytes": 25384,
-      "sha256": "a82939a7f07b6d008b3c351da2e203abbb2a341ca8a772ee9ffde7222ce3068f"
+      "bytes": 30507,
+      "sha256": "097e391d4691e1e26d1dd7b05cb4cc48d039effbe928b108d70b1149a7b32e0c"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/tools/source_provenance.py",
@@ -18787,13 +18787,13 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/tools/tests/p6_boot/worker_boundary.cpp",
-      "bytes": 5319,
-      "sha256": "b06aeec712620704bc82fe0ab7914c86bae560aaf8ebd9e09601e653e48cc80e"
+      "bytes": 5570,
+      "sha256": "23b6c082b68c0aab1a9b4d0a85ed7ba637e68f609ed2f949c4ae7fa395c3680d"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/tools/tests/p6_boot/worker_boundary.h",
-      "bytes": 191,
-      "sha256": "ca7c35d06b328def6115ab9222b095414c89f892da9cc4aad7ad1412c9ce58f6"
+      "bytes": 214,
+      "sha256": "15014ab5d91929e843cfa7d7d6e1166c0ae4b43c7c710bf8503697de0fee074b"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/tools/tests/p6_fixed_consumers/cases.cpp",
@@ -18802,13 +18802,13 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/tools/tests/p6_fixed_consumers/fixture.h",
-      "bytes": 10729,
-      "sha256": "cfd825abec6a315f16958a10bf1337b925785f4ea02ff063387439e52f4024e4"
+      "bytes": 10944,
+      "sha256": "b5e63bf99c0d0795a8a1fad0aedff74c1bc88027b933e9949a2ed81766cff128"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/tools/tests/p6_fixed_consumers/run.py",
-      "bytes": 5927,
-      "sha256": "c0dbec6f1d6e19b72fdfa3db81903232af495dae08d176f83b2f4a31f608ffa3"
+      "bytes": 5978,
+      "sha256": "64367acd1dba8858965ac09a33f66ca80b41879cc0cdaa3cac3ff7d0ada068e7"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/tools/tests/request_key_management/run.py",
@@ -19207,8 +19207,8 @@
     },
     {
       "path": "runtime/ultra/policy/environment_policy.cpp",
-      "bytes": 1574,
-      "sha256": "a98bde3dadf2f0cc4464a80dedf4986fb75e24da098d39114db289d7ee9a26e7"
+      "bytes": 2525,
+      "sha256": "39328f0f5364757f119468533a56a438d85acd4cc6c675f931e98a06e05591e1"
     },
     {
       "path": "runtime/ultra/policy/kernel/Makefile",
@@ -19322,13 +19322,13 @@
     },
     {
       "path": "runtime/ultra/policy/kernel_payload_loader.cpp",
-      "bytes": 25179,
-      "sha256": "718b6baa1091a090057084fb7a8b187a418125d11fd6955fbec4ee9b98f94d69"
+      "bytes": 26025,
+      "sha256": "d045c3b32dfdff127eabfcf879d57507107fe60479d2a80d3f23f0ca4bcf55e3"
     },
     {
       "path": "runtime/ultra/policy/kernel_payload_loader.h",
-      "bytes": 4111,
-      "sha256": "e7361156e0a49c18c09b1c643610025021cdab72267b75554d916a3a146023cd"
+      "bytes": 4420,
+      "sha256": "b77da8868ebddab503bf5b7118405ac405d48efbe54024e315c1cca1885a77d3"
     },
     {
       "path": "runtime/ultra/policy/kernel_payload_metadata.cpp",
@@ -19337,8 +19337,8 @@
     },
     {
       "path": "runtime/ultra/policy/kernel_payload_sdk.cpp",
-      "bytes": 9608,
-      "sha256": "05e2186ef672a828750212b15827d758bf425cd2c351f018c138641660162654"
+      "bytes": 11331,
+      "sha256": "d27d3222f98f105155cb136045b3d1027618e9ad0cd8d66dfa96d8a9f390b489"
     },
     {
       "path": "runtime/ultra/policy/kernel_policy_gate.cpp",
@@ -19352,8 +19352,8 @@
     },
     {
       "path": "runtime/ultra/policy/module_policy_config.cpp",
-      "bytes": 22391,
-      "sha256": "a390f5bfee294f55d96b8f77107abba4c131c1b8df84b6644aeb4229fef818c6"
+      "bytes": 22327,
+      "sha256": "7b436e11578ee81c81a6049d3d7c41976cf3eba7af40b3ffc02585df3a8f6b2d"
     },
     {
       "path": "runtime/ultra/policy/module_policy_config.h",

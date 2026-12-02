@@ -19,6 +19,7 @@ import dev.maplesu.manager.workmode.service.ModeSwitchRuntime
 import dev.maplesu.manager.workmode.service.ClientStatus
 import dev.maplesu.manager.workmode.service.SwitchOutcome
 import dev.maplesu.manager.workmode.ModeRuntime
+import dev.maplesu.manager.workmode.ModeActivation
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.runtime.RootExec
 import dev.maplesu.manager.runtime.HookRootExecutor
@@ -50,6 +51,23 @@ internal object InstallerServiceClient {
     /** 「这次安装的目标工作模式」事务记录（只保留当前任务，避免 prefs 无界增长）。 */
     private const val KEY_INSTALL_TARGET_MODE = "installTargetMode"
     private const val KEY_INSTALL_TARGET_TASK = "installTargetTaskId"
+
+    private class ServiceBindingKey(val context: Context, val activation: ModeActivation,
+                                    val persistent: Boolean, val rootTarget: InstallTargetMode?,
+                                    val route: InstallerServiceLaunchRoute) {
+        override fun equals(other: Any?): Boolean = other is ServiceBindingKey &&
+            context === other.context && activation === other.activation && persistent == other.persistent &&
+            rootTarget == other.rootTarget && route == other.route
+
+        override fun hashCode(): Int = System.identityHashCode(context) * 31 +
+            System.identityHashCode(activation) * 17 + persistent.hashCode() +
+            (rootTarget?.hashCode() ?: 0) + route.hashCode()
+    }
+
+    private val actionBindings = InstallerServiceActionScope<ServiceBindingKey, IBinder>()
+
+    /** Call only around one explicit action, without changing its synchronous worker. */
+    fun <T> withActionScope(action: () -> T): T = actionBindings.run(action)
 
     fun observeBootChain(context: Context): InstallerSnapshot =
         withService(context) { decode(observe(it)) }
@@ -523,10 +541,39 @@ internal object InstallerServiceClient {
     fun <T> withService(context: Context, persistent: Boolean = false,
                         rootTarget: InstallTargetMode? = null, action: (IInstallerService) -> T): T {
         check(Looper.myLooper() != Looper.getMainLooper()) { "INSTALLER_BACKGROUND_THREAD_REQUIRED" }
+        var phase = "BIND"
+        try {
+            installerServiceWaitNanos(20_000L, PageReadDeadline.currentNanos())
+            val route = installerServiceLaunchRoute(ModeRuntime.active, rootTarget,
+                rootTarget == InstallTargetMode.ULTRA && HookRootExecutor.production(context).available(),
+                dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.usesUltraBackend(context))
+            val key = ServiceBindingKey(context.applicationContext, ModeRuntime.activation, persistent, rootTarget, route)
+            return actionBindings.withBinding(key, { openService(context, persistent, route) }) { binder ->
+                phase = "IPC"
+                installerServiceWaitNanos(20_000L, PageReadDeadline.currentNanos())
+                check(binder.isBinderAlive) { "INSTALLER_SERVICE_DISCONNECTED" }
+                // Reuse establishment only; each requested operation is dispatched once.
+                action(IInstallerService.Stub.asInterface(binder))
+            }
+        } catch (error: Exception) {
+            rethrowInstallerCancellation(error)
+            if (error is AuthorizationFailure || error is RootServiceBootstrap.Failure || error is ServiceFailure) throw error
+            if (error is java.util.concurrent.ExecutionException || error is java.util.concurrent.TimeoutException ||
+                error is android.os.RemoteException || error.message.orEmpty().startsWith("INSTALLER_SERVICE_")) {
+                throw ServiceFailure(phase, error)
+            }
+            throw error
+        }
+    }
+
+    private fun openService(context: Context, persistent: Boolean,
+                            route: InstallerServiceLaunchRoute): InstallerServiceActionScope.Binding<IBinder> {
         val handler = Handler(Looper.getMainLooper())
         var phase = "BIND"
         var activeBinding: RootServiceBootstrap.Binding<IBinder>? = null
+        var retained = false
         fun bind(): RootServiceBootstrap.Binding<IBinder> {
+            installerServiceWaitNanos(5_000L, PageReadDeadline.currentNanos())
             val connected = CompletableFuture<IBinder>()
             val task = CompletableFuture<Shell.Task?>()
             val connection = object : ServiceConnection {
@@ -544,7 +591,7 @@ internal object InstallerServiceClient {
             var closed = false
             val binding = RootServiceBootstrap.Binding(script = {
                 phase = "BIND"
-                val launch = task.get(5, TimeUnit.SECONDS)
+                val launch = task.get(installerServiceWaitNanos(5_000L, PageReadDeadline.currentNanos()), TimeUnit.NANOSECONDS)
                 if (launch == null) null else {
                     val script = ByteArrayOutputStream()
                     launch.run(script, ByteArrayInputStream(ByteArray(0)), ByteArrayInputStream(ByteArray(0)))
@@ -552,7 +599,7 @@ internal object InstallerServiceClient {
                 }
             }, await = {
                 phase = "CONNECT"
-                connected.get(20, TimeUnit.SECONDS).also {
+                connected.get(installerServiceWaitNanos(20_000L, PageReadDeadline.currentNanos()), TimeUnit.NANOSECONDS).also {
                     check(it.isBinderAlive) { "INSTALLER_SERVICE_DISCONNECTED" }
                 }
             }, close = {
@@ -574,9 +621,6 @@ internal object InstallerServiceClient {
             return binding
         }
         try {
-            val route = installerServiceLaunchRoute(ModeRuntime.active, rootTarget,
-                rootTarget == InstallTargetMode.ULTRA && HookRootExecutor.production(context).available(),
-                dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.usesUltraBackend(context))
             val candidates = buildList {
                 if (route == InstallerServiceLaunchRoute.HOOK) {
                     add(RootServiceBootstrap.Candidate("hook") { script ->
@@ -632,9 +676,9 @@ internal object InstallerServiceClient {
                 }
                 throw installerServiceFailure(error)
             }
-            // Establishment retries end here; the actual service operation is dispatched once.
-            phase = "IPC"
-            return action(IInstallerService.Stub.asInterface(binder))
+            val established = requireNotNull(activeBinding)
+            retained = true
+            return InstallerServiceActionScope.Binding(binder, established.close)
         } catch (error: Exception) {
             rethrowInstallerCancellation(error)
             if (error is AuthorizationFailure || error is RootServiceBootstrap.Failure || error is ServiceFailure) throw error
@@ -644,7 +688,7 @@ internal object InstallerServiceClient {
             }
             throw error
         } finally {
-            activeBinding?.close()
+            if (!retained) activeBinding?.close()
         }
     }
 

@@ -1,5 +1,6 @@
 // Test the real C entry without linking any SDK OEM/root initializer.
 #include "kernel_policy_gate.h"
+#include "worker_boundary.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +15,7 @@ unsigned opened = 0, prepared = 0;
 unsigned failure = 0;
 const std::string boot = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 void reset(unsigned error = 0) {
+    boot_fixture::reset();
     real_uid = effective_uid = 0;
     opened = prepared = 0;
     failure = error;
@@ -27,6 +29,9 @@ Store::~Store() = default;
 Store Store::open(bool create) {
     if (!create) return Store(-1);
     ++opened;
+    const auto events = boot_fixture::events();
+    assert(events.find("root-open:") != std::string::npos);
+    assert(events.find("storage:") != std::string::npos);
     if (failure == 1) throw std::runtime_error("FIXTURE_OPEN");
     return Store(-1);
 }
@@ -53,7 +58,9 @@ BootState Store::prepare_boot(const std::string& id, unsigned (*prepare)(Mode, b
 int main() {
     unsigned tests = 0;
     reset();
-    assert(maplesu_environment_policy_start() == 0 && opened == 1 && prepared == 1); ++tests;
+    assert(maplesu_environment_policy_start() == 0 && opened == 1 && prepared == 1);
+    assert(boot_fixture::events().find("storage-end:") != std::string::npos);
+    assert(boot_fixture::events().find("close:") != std::string::npos); ++tests;
     reset(); real_uid = 2000;
     assert(maplesu_environment_policy_start() == 1 && opened == 0 && prepared == 0); ++tests;
     reset(); effective_uid = 2000;
@@ -62,6 +69,8 @@ int main() {
         reset(stage);
         assert(maplesu_environment_policy_start() == 3);
         assert(opened == 1 && prepared == unsigned(stage == 3));
+        assert(boot_fixture::events().find("storage-end:") != std::string::npos);
+        assert(boot_fixture::events().find("close:") != std::string::npos);
         ++tests;
     }
     printf("PASS %u environment policy root/entry cases\n", tests);

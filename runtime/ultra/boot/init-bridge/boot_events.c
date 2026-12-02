@@ -63,15 +63,6 @@ static typeof(&vfs_read) msu_boot_native_vfs_read __used = vfs_read;
 #define MSU_BOOT_HELPER_BYTES 28
 #define MSU_MODULE_RC_BYTES (1024U * 1024U)
 
-static long msu_init_bridge_file_count(const struct file *file)
-{
-#ifdef FILE_REF_ONEREF
-    return file_ref_read(&MSU_DYN_FIELD(file, file, f_ref));
-#else
-    return atomic_long_read(&MSU_DYN_FIELD(file, file, f_count));
-#endif
-}
-
 enum boot_event_state { EVENTS_OFF, EVENTS_ARMED, EVENTS_BINDING, EVENTS_BOUND, EVENTS_CLOSED, EVENTS_STOPPED };
 static int boot_read_pre(struct kprobe *probe, struct pt_regs *regs);
 static ssize_t boot_read(struct file *file, char __user *buffer, size_t count, loff_t *position);
@@ -252,6 +243,13 @@ static const char *append_source(size_t *bytes)
     return events.module_rc + (events.emitted - events.rc_bytes);
 }
 
+static void boot_report_base_copied(size_t before)
+{
+    if (before < events.rc_bytes && events.emitted >= events.rc_bytes)
+        pr_info("[MSU-BOOT] stage=base-copied copied=%zu required=%zu\n",
+            events.emitted, events.rc_bytes);
+}
+
 static void free_consumed_module_rc(void)
 {
     if (events.emitted == events.rc_bytes + events.module_rc_bytes) {
@@ -282,7 +280,7 @@ static ssize_t boot_read(struct file *file, char __user *buffer, size_t count, l
     loff_t before = *position;
     ssize_t result;
     bool eligible;
-    size_t amount, copied, available;
+    size_t amount, copied, available, before_copy;
     const char *source;
 
     if (current != events.owner || file != events.file) {
@@ -303,7 +301,9 @@ static ssize_t boot_read(struct file *file, char __user *buffer, size_t count, l
     source = append_source(&available);
     amount = min(count, available);
     copied = amount - copy_to_user(buffer, source, amount);
+    before_copy = events.emitted;
     events.emitted += copied;
+    boot_report_base_copied(before_copy);
     *position += (loff_t)copied;
     events.next = *position;
     result = copied ? (ssize_t)copied : -EFAULT;
@@ -318,7 +318,7 @@ static ssize_t boot_read_iter(struct kiocb *request, struct iov_iter *to)
     loff_t before = request->ki_pos;
     ssize_t result;
     bool eligible;
-    size_t copied, available;
+    size_t copied, available, before_copy;
     const char *source;
 
     if (!is_sync_kiocb(request) || (request->ki_flags & IOCB_NOWAIT) ||
@@ -339,7 +339,9 @@ static ssize_t boot_read_iter(struct kiocb *request, struct iov_iter *to)
     if (!append_at_eof(request->ki_filp, before, request->ki_pos, eligible)) goto out;
     source = append_source(&available);
     copied = copy_to_iter(source, available, to);
+    before_copy = events.emitted;
     events.emitted += copied;
+    boot_report_base_copied(before_copy);
     request->ki_pos += (loff_t)copied;
     events.next = request->ki_pos;
     result = copied ? (ssize_t)copied : -EFAULT;
@@ -359,6 +361,10 @@ static int boot_release(struct inode *inode, struct file *file)
      * proxy is backed by the permanent matching READY Image allocation. */
     mutex_lock(&event_io);
     if (events.original->release) result = events.original->release(inode, file);
+    if (events.emitted < events.rc_bytes)
+        pr_warn("[MSU-BOOT] stage=incomplete copied=%zu required=%zu linear=%u native_bytes=%lld next=%lld\n",
+            events.emitted, events.rc_bytes, events.linear ? 1U : 0U,
+            (long long)events.native_size, (long long)events.next);
     kvfree(events.module_rc);
     events.module_rc = NULL;
     fops_put(events.original);
@@ -389,7 +395,7 @@ static int boot_read_pre(struct kprobe *probe, struct pt_regs *regs)
 #endif
     file = (struct file *)regs_get_kernel_argument(regs, 0);
     position = (loff_t *)regs_get_kernel_argument(regs, 3);
-    if (!file || !position || *position || msu_init_bridge_file_count(file) != 1 ||
+    if (!file || !position || *position ||
         !(MSU_DYN_FIELD(file, file, f_mode) & FMODE_READ) || (MSU_DYN_FIELD(file, file, f_mode) & FMODE_WRITE)) return 0;
     inode = msu_dynamic_file_inode(file);
     if (!S_ISREG(MSU_DYN_FIELD(inode, inode, i_mode)) || !uid_eq(MSU_DYN_FIELD(inode, inode, i_uid), GLOBAL_ROOT_UID) ||
@@ -407,8 +413,9 @@ static int boot_read_pre(struct kprobe *probe, struct pt_regs *regs)
         (!original->read && !original->read_iter)) return 0;
     if (cmpxchg(&events.state, EVENTS_ARMED, EVENTS_BINDING) != EVENTS_ARMED) return 0;
 
-    /* No allocation/sleep in the probe. The native file's existing original
-     * fops reference is transferred to events.original until proxy release. */
+    /* fdget() may hold a transient file reference for init's shared fd table.
+     * The syscall owns that reference; proxy publication neither gets nor puts
+     * it. The file's original fops reference transfers until final release. */
     events.proxy = *original;
 #if MSU_BOOT_EVENTS_RAW_RESIDENT
     /* This is a raw Image allocation, not an LKM. The matching READY slot
@@ -436,6 +443,8 @@ static int boot_read_pre(struct kprobe *probe, struct pt_regs *regs)
      * Original owner refs and all copied native operations remain valid. */
     smp_store_release(&events.state, EVENTS_BOUND);
     WRITE_ONCE(MSU_DYN_FIELD(file, file, f_op), &events.proxy);
+    pr_info("[MSU-BOOT] stage=bound native_bytes=%lld rc_bytes=%zu reader=%s\n",
+        (long long)size, events.rc_bytes, original->read ? "read" : "read_iter");
     /* unregister_kprobe sleeps: retire this one-shot probe outside its handler.
      * The file's fops owner and registration_ref retain separate lifetimes. */
     schedule_work(&boot_remove_work);
@@ -463,11 +472,13 @@ int msu_boot_events_start(const struct msu_deployment_namespace_record *deployme
     if (events.started) { error = -EALREADY; goto out; }
     /* post-mount is already synchronous inside the real post-fs-data consumer,
      * after properties_and_mount. Do not run it early or run it twice here. */
+    /* Bootstrap uses init's existing context before any optional SU domain is
+     * created. An empty seclabel requires a ROM-specific automatic transition. */
     bytes = snprintf(events.rc, sizeof(events.rc),
-        "\non post-fs-data\n    exec -- %s --boot-event post-fs-data\n"
-        "\non nonencrypted\n    exec -- %s --boot-event service\n"
-        "\non property:vold.decrypt=trigger_restart_framework\n    exec -- %s --boot-event service\n"
-        "\non property:sys.boot_completed=1\n    exec -- %s --boot-event boot-completed\n\n",
+        "\non post-fs-data\n    write /dev/kmsg \"MSU_BOOT_ACTION post-fs-data\"\n    exec u:r:init:s0 root -- %s --boot-event post-fs-data\n"
+        "\non nonencrypted\n    exec u:r:init:s0 root -- %s --boot-event service\n"
+        "\non property:vold.decrypt=trigger_restart_framework\n    exec u:r:init:s0 root -- %s --boot-event service\n"
+        "\non property:sys.boot_completed=1\n    exec u:r:init:s0 root -- %s --boot-event boot-completed\n\n",
         helper, helper, helper, helper);
     if (bytes < 0 || (size_t)bytes >= sizeof(events.rc)) { error = -EOVERFLOW; goto clear; }
     events.rc_bytes = bytes;
@@ -489,6 +500,7 @@ int msu_boot_events_start(const struct msu_deployment_namespace_record *deployme
         goto owner;
     }
     events.registered = true;
+    pr_info("[MSU-BOOT] stage=armed rc_bytes=%zu\n", events.rc_bytes);
     goto out;
 owner:
     msu_dynamic_put_task_struct(events.owner);

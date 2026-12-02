@@ -36,4 +36,10 @@ int msu_installation_management(u64 action, maplesu_installation_state_v3 *value
  * retained current executable inode, never a package string or caller role. */
 int msu_installation_vendor(u64 action, u64 index,
     maplesu_installation_state_v3 *value, u32 *effects);
+#ifdef MSU_BOOT_SDK_NATIVE
+/* Sleepable SDK exec continuation. Only the exact protected boot helper gets
+ * the existing private ROOT subject, before native exec opens its interpreter. */
+bool msu_installation_bootstrap_execve(const void *args,
+    long (*original)(const void *), long *result);
+#endif
 #endif

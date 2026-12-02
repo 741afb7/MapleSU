@@ -28,17 +28,16 @@ struct msu_su_namespace_receipt {
     int validation_error;
 };
 
-/* Mode 0 needs no native namespace qualification. Modes 1/2 default to
- * -EOPNOTSUPP. P2 must prove this target's imports, data objects, native
- * layouts/CFI and sleeping current-task context before setting
- * MSU_SU_NAMESPACE_NATIVE_VERIFIED. A macro or reference compile is not proof. */
+/* Mode 0 performs no namespace operation. Modes 1/2 execute the selected
+ * native backend; a build without that implementation returns -EOPNOTSUPP.
+ * Actual syscall, mount and close errors are returned by that implementation. */
 int msu_su_profile_namespace_supported(int mode);
 
 /* Consume only the Profile pinned by this already admitted/adopted lease.
  * Call after CORE credential/task stages, on the same current task. Validate
  * immediately before native override_creds(&init_cred), and after revert.
- * Mode 1 needs a private FD table; shared CLONE_FILES returns -EBUSY before
- * mutation. Native setns enforces the fs_struct sharing restrictions itself.
+ * Native setns/unshare enforce their actual task/fs sharing restrictions.
+ * Cwd restoration is best-effort; its error remains in the receipt.
  * All native errors survive; the first error wins, later errors remain in the
  * receipt. Namespace effects are never rolled back or erased by failure.
  * No prepare/commit, lease begin/end, credential adoption or automatic retry.

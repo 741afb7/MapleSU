@@ -3,20 +3,18 @@ package dev.maplesu.manager.modules
 
 import com.maplesu.core.data.model.Module
 import com.maplesu.core.data.repository.ModuleBackendUnavailableException
-import com.maplesu.core.data.repository.ModuleModeUnresolvedException
 import com.maplesu.core.data.repository.ModuleRepositoryImpl
 import dev.maplesu.manager.workmode.WorkMode
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * W13 `ModuleRepositoryImpl` 模式路由（纯 JVM）：LITE 等价、KSU 路由、未判定阻断、异常降级。
+ * W13 `ModuleRepositoryImpl` 模式路由（纯 JVM）：LITE/未判定直调、KSU 路由、实际结果保留。
  *
  * JSON 解析通过 [ModuleListParser] 注入 fake —— JVM 上不能加载 Android 的 `org.json`
  *（android.jar 是 stub，会抛 "Method length in org.json.JSONArray not mocked"）。
@@ -31,8 +29,9 @@ class ModuleRepositoryRoutingTest {
         private val failWith: Throwable? = null,
     ) : ModuleOpsPort {
         val calls = mutableListOf<String>()
+        var availabilityReads = 0
 
-        override fun isAvailable(): Boolean = available
+        override fun isAvailable(): Boolean { availabilityReads++; return available }
 
         override fun listJson(): String {
             record("listJson")
@@ -191,28 +190,45 @@ class ModuleRepositoryRoutingTest {
     }
 
     @Test
-    fun unresolvedModeReturnsExplicitFailureAndTouchesNoBackend() = runBlocking {
+    fun unresolvedModeReadsExistingLiteBackend() = runBlocking {
         val lite = FakePort()
         val ksu = FakePort()
         val parser = FakeParser(listOf(module()))
         val result = repository({ null }, lite, ksu, parser).getModules()
-        assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull() is ModuleModeUnresolvedException)
-        assertTrue(result.exceptionOrNull()!!.message!!.contains("MODE_UNRESOLVED"))
-        assertTrue(lite.calls.isEmpty())
+        assertEquals("m", result.getOrThrow().single().id)
+        assertEquals(listOf("listJson"), lite.calls)
         assertTrue(ksu.calls.isEmpty())
-        assertNull("parser must not be called in unresolved state", parser.lastJson)
+        assertEquals("[]", parser.lastJson)
     }
 
     @Test
-    fun unresolvedModeAlsoBlocksOperations() = runBlocking {
+    fun unresolvedModeCallsExistingLiteOperations() = runBlocking {
         val lite = FakePort()
         val repo = repository({ null }, lite)
-        assertTrue(repo.toggleModule("m", true).isFailure)
-        assertTrue(repo.uninstallModule("m").isFailure)
-        assertTrue(repo.undoUninstallModule("m").isFailure)
-        assertTrue(repo.installModule(File("m.zip")).isFailure)
-        assertTrue(lite.calls.isEmpty())
+        assertTrue(repo.toggleModule("m", true).getOrThrow())
+        assertTrue(repo.uninstallModule("m").getOrThrow())
+        assertTrue(repo.undoUninstallModule("m").getOrThrow())
+        assertTrue(repo.installModule(File("m.zip")).getOrThrow())
+        assertEquals(listOf("toggle:m:true", "uninstall:m", "undoUninstall:m", "install:m.zip"), lite.calls)
+    }
+
+    @Test
+    fun unavailableFlagDoesNotReplaceActualFailure() = runBlocking {
+        val failure = IllegalStateException("SDK_NATIVE_FAILURE")
+        val lite = FakePort(available = false, failWith = failure)
+        val result = repository({ null }, lite).getModules()
+        assertSame(failure, result.exceptionOrNull())
+        assertEquals(listOf("listJson"), lite.calls)
+        assertEquals(0, lite.availabilityReads)
+    }
+
+    @Test
+    fun unavailableFlagDoesNotTurnFalseIntoSuccess() = runBlocking {
+        val lite = FakePort(available = false, result = false)
+        val result = repository({ null }, lite).toggleModule("m", false)
+        assertFalse(result.getOrThrow())
+        assertEquals(listOf("toggle:m:false"), lite.calls)
+        assertEquals(0, lite.availabilityReads)
     }
 
     @Test

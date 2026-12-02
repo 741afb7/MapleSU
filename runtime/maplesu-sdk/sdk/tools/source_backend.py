@@ -134,6 +134,75 @@ def build_kernel_bundle(output: Path, *, source_618: Path | None,
             'kernelContractReceipt': metadata['kernelContractReceipt'], 'commands': commands}
 
 
+BUNDLE_HOST_TEST_SOURCES = (
+    'runtime/ultra/policy/kernel_payload.cpp', 'runtime/ultra/policy/kernel_layout.cpp',
+    'runtime/ultra/policy/kernel_payload_loader.cpp', 'runtime/tests/kernel_payload_loader_test.cpp',
+    'runtime/ultra/policy/policy_layout_slots.h', 'runtime/ultra/policy/kernel_layout.h',
+    'runtime/ultra/policy/kernel_payload_loader.h', 'runtime/tests/kernel_payload_io_fixture.h',
+    'runtime/tests/kernel_dynamic_payload_test.cpp', 'runtime/tests/policy_dynamic_access_fixture.c',
+    'runtime/ultra/policy/kernel/policy_dynamic_layout.h',
+)
+
+
+BUNDLE_HOST_REVALIDATABLE_SOURCES = (
+    'runtime/ultra/policy/kernel_payload_loader.cpp',
+    'runtime/ultra/policy/kernel_payload_loader.h',
+)
+
+
+def validate_bundle_host_revalidation(bundle, data, built, contracts, changes, checked):
+    """Keep original Kbuild attribution while proving the current userland loader."""
+    if 'hostRevalidation' not in data:
+        raise ValueError('policy bundle Kbuild source changed: ' + next(iter(changes)))
+    receipt_path = checked(data['hostRevalidation'], 'manifest')
+    receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
+    if (receipt.get('schema') != 'maplesu-policy-bundle-host-revalidation/1'
+            or receipt.get('inputsUnchanged') is not True or receipt.get('exitCode') != 0):
+        raise ValueError('policy bundle host revalidation is incomplete')
+    original = checked(receipt['originalBundle'], 'generated_source')
+    original_metadata = checked(receipt['originalMetadata'], 'manifest')
+    original_data = json.loads(original_metadata.read_text(encoding='utf-8'))
+    base = dict(data)
+    base.pop('hostRevalidation')
+    if (original.with_suffix('.json') != original_metadata or original_data != base
+            or S.sha256_file(bundle) != receipt['originalBundle']['sha256']
+            or receipt.get('kernelBuildReceipt') != data['kernelBuildReceipt']
+            or receipt.get('kernelContractReceipt') != data['kernelContractReceipt']
+            or receipt.get('dependencyReceipt') != contracts['dependencyReceipt']):
+        raise ValueError('policy bundle host revalidation inheritance differs')
+    current = {name: S.sha256_file(S.REPO_ROOT / name) for name in built['sourceSha256']}
+    if receipt.get('sourceSha256') != current or not set(changes) <= set(BUNDLE_HOST_REVALIDATABLE_SOURCES):
+        raise ValueError('policy bundle host revalidation source coverage differs')
+    producer = checked(receipt['producer'], 'build_script')
+    test = checked(receipt['testProducer'], 'build_script')
+    python = checked(receipt['python'], 'host_tool')
+    report_path = checked(receipt['hostReport'], 'manifest')
+    if (producer != (S.REPO_ROOT / 'scripts/revalidate-ultra-policy-bundle-host.py').resolve()
+            or test != (S.REPO_ROOT / 'scripts/tests/test-ultra-policy-loader.py').resolve()
+            or report_path != receipt_path.parent / 'loader-host.json'
+            or receipt.get('command') != [str(python), '-B', '-X', 'utf8', str(test),
+                '--payloads', str(original.parent), '--output', str(report_path)]):
+        raise ValueError('policy bundle host revalidation producer differs')
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+    payloads = {row['kernel']: row['picPayload']['sha256'] for row in built['results']}
+    sources = {name: S.sha256_file(S.REPO_ROOT / name) for name in BUNDLE_HOST_TEST_SOURCES}
+    if (report.get('passed') is not True or report.get('exitCode') != 0
+            or report.get('inputsUnchanged') is not True or report.get('sourceSha256') != sources
+            or report.get('payloadSha256') != payloads or report.get('sanitizers') != ['ASan', 'UBSan']
+            or set(report.get('dynamicPayload', {})) != set(payloads)):
+        raise ValueError('policy bundle host replay source/payload/result differs')
+    expected_layouts = {name: S.sha256_file(original.parent / name / 'compiled-layout.json')
+                        for name, dynamic in report['dynamicPayload'].items() if dynamic}
+    expected_btf = {name: S.sha256_file(original.parent / name / 'vmlinux.btf')
+                    for name in payloads if (original.parent / name / 'vmlinux.btf').is_file()}
+    if report.get('layoutSha256') != expected_layouts or report.get('btfSha256') != expected_btf:
+        raise ValueError('policy bundle host replay layout/BTF differs')
+    for name in BUNDLE_HOST_TEST_SOURCES:
+        checked(P.file_record(S.REPO_ROOT / name, S.REPO_ROOT), 'host_test_source')
+    for key in ('stdout', 'stderr'):
+        checked(receipt[key], 'host_test_output')
+
+
 def bundle_inputs(bundle: Path) -> list[tuple[Path, str]]:
     """Retain the generator's exact kernel-source and artifact input closure."""
     metadata = bundle.with_suffix('.json')
@@ -184,11 +253,20 @@ def bundle_inputs(bundle: Path) -> list[tuple[Path, str]]:
     if (len(set(directories)) != 6 or {path.name for path in directories} != set(compiled)
             or set(directories) != set(contracted) or 'android17-6.18' not in compiled):
         raise ValueError('policy bundle Kbuild/contract family coverage differs')
+    kernel_paths = {(S.REPO_ROOT / row['path']).resolve()
+                    for row in contracts['inputs'] + dependencies['inputs']}
+    kernel_paths.update((S.REPO_ROOT / name).resolve() for name in data['kernelSourceSha256'])
+    host_changes = {}
     for name, digest in built['sourceSha256'].items():
         path = S.REPO_ROOT / name
-        if S.sha256_file(path) != digest:
-            raise ValueError('policy bundle Kbuild source changed: ' + name)
+        current = S.sha256_file(path)
+        if current != digest:
+            if path.resolve() in kernel_paths:
+                raise ValueError('policy bundle Kbuild source changed: ' + name)
+            host_changes[name] = current
         inputs.append((path, 'kernel_source'))
+    if host_changes or 'hostRevalidation' in data:
+        validate_bundle_host_revalidation(bundle, data, built, contracts, host_changes, checked)
     sources = data['kernelSourceSha256']
     if not sources or not data['bundles']:
         raise ValueError('policy bundle has no kernel source closure')

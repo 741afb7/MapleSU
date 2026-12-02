@@ -2,7 +2,9 @@
 //
 #include "../compat/module_callback_legacy_abi.h"
 #include "../compat/module_runtime_legacy_abi.h"
+#include "../compat/module_legacy_credential.h"
 #include "process_context.h"
+#include "../../module/idx070/selinux_procattr_util.h"
 #include "maplesu_storage_private.h"
 #include "maplesu_module_environment_private.h"
 #include "module_base_kernel_request.h"
@@ -36,7 +38,9 @@ public:
     }
     bool redirect(const std::string& path, OpenMode mode) {
         if (redirected_) return true;
-        fflush(nullptr);
+        // Other FILE locks may belong to threads that did not survive fork.
+        fflush(stdout);
+        fflush(stderr);
         stdout_fd_ = dup(STDOUT_FILENO);
         stderr_fd_ = dup(STDERR_FILENO);
         if (stdout_fd_ < 0 || stderr_fd_ < 0) {
@@ -69,7 +73,8 @@ public:
     bool redirected() const noexcept { return redirected_; }
     bool restore() {
         if (!redirected_) return true;
-        fflush(nullptr);
+        fflush(stdout);
+        fflush(stderr);
         bool ok = true;
         if (stdout_fd_ >= 0) {
             ok = dup2(stdout_fd_, STDOUT_FILENO) >= 0;
@@ -192,7 +197,7 @@ static std::string trim_trailing_slashes(std::string text) {
 }  // namespace detail
 }  // namespace env_path_util
 
-static void reset_module_process_env(const std::string& module_private_dir) {
+static KModErr reset_module_process_env(const std::string& module_private_dir) {
     if (setsid() < 0) setpgid(0, 0);
     signal(SIGPIPE, SIG_IGN);
     int mount_namespace = open("/proc/1/ns/mnt", O_RDONLY | O_CLOEXEC);
@@ -203,8 +208,30 @@ static void reset_module_process_env(const std::string& module_private_dir) {
     }
     cg_v2::migrate_self_to_root();
     cg_v1::migrate_self_threads_v1();
-    selinux_procattr::setcon("u:r:shell:s0");
-    selinux_procattr::setexeccon("u:r:shell:s0");
+    const char shell_context[] = "u:r:shell:s0";
+    const bool update_current = maplesu::root_environment::selinux_procattr::getcon() != shell_context;
+    const bool update_exec = maplesu::root_environment::selinux_procattr::getexeccon() != shell_context;
+    if (update_current || update_exec) {
+        bool managed = false;
+        uint64_t capabilities = 0;
+        RETURN_IF_ERROR(kernel_module::maplesu_request_credential_channel(managed, capabilities));
+        if (update_current) {
+            if (managed) {
+                RETURN_IF_ERROR(kernel_module::maplesu_request_owner_procattr(
+                    MAPLESU_PROCATTR_CURRENT, shell_context, sizeof(shell_context)));
+            } else if (selinux_procattr::setcon(shell_context) < 0) {
+                return KModErr::ERR_SET_FILE_SELINUX;
+            }
+        }
+        if (update_exec) {
+            if (managed) {
+                RETURN_IF_ERROR(kernel_module::maplesu_request_owner_procattr(
+                    MAPLESU_PROCATTR_EXEC, shell_context, sizeof(shell_context)));
+            } else if (selinux_procattr::setexeccon(shell_context) < 0) {
+                return KModErr::ERR_SET_FILE_SELINUX;
+            }
+        }
+    }
     std::string process_name = random_utils::generate_random_str_with_dot(random_utils::random_u32_from_i32(1, 15));
     prctl(PR_SET_NAME, process_name.c_str(), 0, 0, 0);
     if (!module_private_dir.empty()) {
@@ -231,6 +258,7 @@ static void reset_module_process_env(const std::string& module_private_dir) {
         }
     }
     chdir(module_private_dir.c_str());
+    return KModErr::OK;
 }
 
 namespace maplesu::sdk::features::callback {
@@ -246,7 +274,7 @@ static KModErr invoke_install(const std::string& module_id32, std::string& out_r
     const auto version = get_sdk_version();
     RETURN_IF_ERROR(module_environment::capture(version.major, version.minor, version.patch,
                                                environ, environment));
-    reset_module_process_env(private_dir);
+    RETURN_IF_ERROR(reset_module_process_env(private_dir));
     RETURN_IF_ERROR(environment.apply());
     std::unique_ptr<void, decltype(&dlclose)> handle(dlopen(elf_path.c_str(), RTLD_NOW), dlclose);
     if (!handle) {
@@ -268,8 +296,10 @@ static KModErr invoke_install(const std::string& module_id32, std::string& out_r
         ~RestoreOutput() { output = previous; }
     } restore_output{tls_out, tls_out};
     tls_out = &out_reason;
+    compat::LegacyModuleCredential credential;
+    RETURN_IF_ERROR(credential.prepare(install));
     if (inject) inject();
-    RETURN_IF_ERROR(compat::invoke_module_install(install, kernel_module::current_module_root_key(),
+    RETURN_IF_ERROR(compat::invoke_module_install(install, credential.value(),
         private_dir.c_str(), [](const char* reason) { if (tls_out) tls_out->assign(reason ? reason : ""); }));
     return out_reason.empty() ? KModErr::OK : KModErr::ERR_MODULE_REJECT_INSTALL;
 }
@@ -296,7 +326,7 @@ KModErr invoke_module_on_uninstall(const std::string& module_id32) {
     const auto version = get_sdk_version();
     RETURN_IF_ERROR(module_environment::capture(version.major, version.minor, version.patch,
                                                environ, environment));
-    reset_module_process_env(private_dir);
+    RETURN_IF_ERROR(reset_module_process_env(private_dir));
     RETURN_IF_ERROR(environment.apply());
     std::unique_ptr<void, decltype(&dlclose)> handle(dlopen(elf_path.c_str(), RTLD_NOW), dlclose);
     if (!handle) {
@@ -311,8 +341,10 @@ KModErr invoke_module_on_uninstall(const std::string& module_id32) {
         if (const char* error = dlerror()) fprintf(stderr, "dlsym failed: %s\n", error);
         return KModErr::ERR_MODULE_DLSYM;
     }
+    compat::LegacyModuleCredential credential;
+    RETURN_IF_ERROR(credential.prepare(uninstall));
     if (inject) inject();
-    return compat::invoke_module_uninstall(uninstall, kernel_module::current_module_root_key(), private_dir.c_str());
+    return compat::invoke_module_uninstall(uninstall, credential.value(), private_dir.c_str());
 }
 }
 

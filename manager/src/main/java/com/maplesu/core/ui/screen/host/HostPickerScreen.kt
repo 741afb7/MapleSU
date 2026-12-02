@@ -96,8 +96,7 @@ fun HostPickerPage(
                 HiddenFlowText(stringResource(R.string.host_picker_selected, ui.selectedDisplayName), secondary = true, maxLines = 1)
             }
             if (ui.phase == HostPickerPhase.FAILED) {
-                ui.failureRes?.let { HiddenFlowText(stringResource(it), color = colors.error, secondary = true) }
-                if (ui.steps.isNotEmpty()) HostStepList(ui.steps)
+                if (ui.steps.any { it.ok }) HostStepList(ui.steps.filter { it.ok })
                 HiddenFlowButton(stringResource(R.string.host_picker_retry), actions.onRetryLoad)
             }
             HiddenFlowButton(stringResource(R.string.host_picker_next), actions.onNext,

@@ -28,6 +28,7 @@ import com.maplesu.core.data.repository.SettingsRepositoryImpl
 import com.maplesu.core.data.repository.SuperUserRepository
 import com.maplesu.core.data.repository.SuperUserRepositoryImpl
 import com.maplesu.core.ksuApp
+import com.maplesu.core.ui.component.OperationErrors
 import com.maplesu.core.ui.component.SearchStatus
 import com.maplesu.core.ui.screen.superuser.GroupedApps
 import com.maplesu.core.ui.screen.superuser.SuperUserUiState
@@ -175,7 +176,6 @@ class SuperUserViewModel(
     private val forceRequestRevision = AtomicLong(-1L)
     private val startupLoader = SuperuserStartupLoader(
         currentMode = { ModeRuntime.active },
-        awaitMode = { ModeRuntime.awaitPageMode(SUPERUSER_PAGE_TIMEOUT_MILLIS) },
     )
     var isNeedRefresh = false
         private set
@@ -214,6 +214,14 @@ class SuperUserViewModel(
     }
 
     private val suStateRevision = AtomicLong()
+    @Volatile private var enableSuJob: Job? = null
+    @Volatile private var enableSuActivation: ModeActivation? = null
+
+    private fun suEnablePending(): Boolean = ModeRuntime.active == WorkMode.LITE && enableSuJob?.isActive == true &&
+        enableSuActivation === ModeRuntime.activation
+
+    private fun suEnabledForRead(revision: Long, enabled: Boolean?, current: Boolean?): Boolean? =
+        if (!suEnablePending() && suStateRevision.get() == revision) enabled else current
 
     fun refreshSuState() {
         // Page entry and resume join the same read instead of starting a detached probe.
@@ -238,15 +246,47 @@ class SuperUserViewModel(
 
     fun enableSu() {
         // su 兼容开关是 LITE 语义（软撤销/投递）；KSU 下按 App Profile 授权，不在这里改。
-        if (ModeRuntime.active != WorkMode.LITE) return
-        suStateRevision.incrementAndGet()
-        viewModelScope.launch(Dispatchers.IO) {
-            if (settingsRepo.setSuEnabled(true)) {
-                // Discard reads begun before or during this committed write.
-                suStateRevision.incrementAndGet()
-                _uiState.update { it.copy(suEnabled = true) }
+        val mode = ModeRuntime.active
+        if (mode != WorkMode.LITE || enableSuJob?.isActive == true) return
+        val activation = ModeRuntime.activation
+        val request = suStateRevision.incrementAndGet()
+        val previous = _uiState.value.suEnabled
+        fun current() = ModeRuntime.active == mode && ModeRuntime.activation === activation &&
+            suStateRevision.get() == request
+        _uiState.update { it.copy(suEnabled = true) }
+        val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            try {
+                currentCoroutineContext().ensureActive()
+                if (!current()) return@launch
+                val succeeded = settingsRepo.setSuEnabled(true)
+                currentCoroutineContext().ensureActive()
+                if (!current()) return@launch
+                _uiState.update { it.copy(suEnabled = if (succeeded) true else previous) }
+                if (!succeeded) OperationErrors.report(ksuApp.getString(R.string.superuser_operation_enable),
+                    "SettingsRepository.setSuEnabled(true) returned false")
+            } catch (cancelled: CancellationException) {
+                if (current()) _uiState.update { it.copy(suEnabled = previous) }
+                throw cancelled
+            } catch (error: Exception) {
+                if (current()) {
+                    _uiState.update { it.copy(suEnabled = previous) }
+                    OperationErrors.report(ksuApp.getString(R.string.superuser_operation_enable),
+                        UltraSdkLogging.redact("SettingsRepository.setSuEnabled(true): $error"))
+                }
             }
         }
+        enableSuActivation = activation
+        enableSuJob = job
+        job.invokeOnCompletion { error ->
+            if (error is CancellationException && current()) _uiState.update { it.copy(suEnabled = previous) }
+            // Invalidate every read begun before or during this write, including failed writes.
+            suStateRevision.compareAndSet(request, request + 1)
+            if (enableSuJob === job) {
+                enableSuJob = null
+                enableSuActivation = null
+            }
+        }
+        job.start()
     }
 
     fun initializePreferences() {
@@ -611,7 +651,7 @@ class SuperUserViewModel(
                 _uiState.update {
                     it.withVisibleApps(visible).copy(
                         userIds = ids,
-                        suEnabled = if (suStateRevision.get() == suRevision) enabled else it.suEnabled,
+                        suEnabled = suEnabledForRead(suRevision, enabled, it.suEnabled),
                         isRefreshing = false,
                         hasLoaded = true,
                         error = deliveryError,
@@ -642,7 +682,8 @@ class SuperUserViewModel(
         // Preserve both a successful previous list and the cold page's retryability.
         isNeedRefresh = true
         _uiState.update {
-            it.withoutDeliveryConfirmation().copy(suEnabled = null, isRefreshing = false, error = error, blockedReason = blocked)
+            it.withoutDeliveryConfirmation().copy(suEnabled = if (suEnablePending()) it.suEnabled else null,
+                isRefreshing = false, error = error, blockedReason = blocked)
         }
     }
 
@@ -688,7 +729,7 @@ class SuperUserViewModel(
                 updateCachedGroupedApps(cachedGroups, activation)
                 pageDeliveryRead = delivery
                 _uiState.update { it.withVisibleApps(visible).copy(
-                    suEnabled = if (suStateRevision.get() == suRevision) enabled else it.suEnabled,
+                    suEnabled = suEnabledForRead(suRevision, enabled, it.suEnabled),
                     isRefreshing = false, error = deliveryError,
                     blockedReason = null, authorizationReadFailed = deliveryError != null).fenceDelivery(delivery) }
                 isNeedRefresh = _uiState.value.error != null
@@ -708,7 +749,8 @@ class SuperUserViewModel(
     }
 
     private fun SuperUserUiState.fenceDelivery(read: ManagerAuthorizations.CurrentDeliveryRead? = pageDeliveryRead): SuperUserUiState =
-        if (read != null && !read.isCurrent()) withoutDeliveryConfirmation().copy(suEnabled = null, error = deliveryFailure(read)) else this
+        if (read != null && !read.isCurrent()) withoutDeliveryConfirmation().copy(
+            suEnabled = if (suEnablePending()) suEnabled else null, error = deliveryFailure(read)) else this
 
     fun loadAppList(force: Boolean = false, resort: Boolean = true): Job {
         if (force) {
@@ -716,9 +758,9 @@ class SuperUserViewModel(
             isNeedRefresh = true
         }
         loadJob?.takeIf { it.isActive }?.let { return it }
-        // React before mode detection; a pending force remains part of this same Job.
+        // A pending force remains part of this same repository request.
         _uiState.update { it.copy(isRefreshing = true, error = null, blockedReason = null) }
-        // Capture before dispatch: queueing, mode waiting and coalesced force passes
+        // Capture before dispatch: queueing and coalesced force passes
         // consume this one absolute deadline, including the repository's IO children.
         val deadline = PageReadDeadline.context(SUPERUSER_PAGE_TIMEOUT_MILLIS)
         val job = viewModelScope.launch(deadline, start = CoroutineStart.LAZY) {
@@ -728,9 +770,7 @@ class SuperUserViewModel(
                 var requestedMode: WorkMode? = null
                 var activation = ModeRuntime.activation
                 try {
-                    val loaded = startupLoader.load(
-                        onWaiting = { _uiState.update { it.copy(suEnabled = null) } },
-                    ) { mode ->
+                    startupLoader.load { mode ->
                         requestedMode = mode
                         activation = ModeRuntime.activation
                         initializePreferences()
@@ -738,14 +778,6 @@ class SuperUserViewModel(
                             fetchAppList(mode, revision, activation)
                         } else {
                             refreshAppList(mode, revision, activation, resort)
-                        }
-                    }
-                    if (!loaded && currentListRequest(requestedMode, revision, activation)) {
-                        _uiState.update {
-                            it.copy(
-                                hasLoaded = false,
-                                blockedReason = ksuApp.getString(R.string.work_mode_superuser_unresolved),
-                            )
                         }
                     }
                 } catch (timeout: TimeoutCancellationException) {
@@ -772,7 +804,8 @@ class SuperUserViewModel(
                 if (error is CancellationException) {
                     pageDeliveryRead = null
                     isNeedRefresh = true
-                    _uiState.update { it.withoutDeliveryConfirmation().copy(suEnabled = null, isRefreshing = false) }
+                    _uiState.update { it.withoutDeliveryConfirmation().copy(
+                        suEnabled = if (suEnablePending()) it.suEnabled else null, isRefreshing = false) }
                 } else _uiState.update { it.copy(isRefreshing = false) }
             }
         }

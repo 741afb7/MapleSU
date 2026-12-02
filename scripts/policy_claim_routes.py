@@ -146,6 +146,71 @@ def catalog_routes(read, raw_sources=None, verify_module=verify_native_module):
                 sourceGenerationSha256=generation, families=families)
 
 
+def component_routes(read, raw_sources=None):
+    catalog_bytes = read('catalog-kmi.json')
+    catalog = json.loads(catalog_bytes)
+    require(catalog.get('schema') == 'maplesu-init-bridge-catalog/2', 'COMPONENT_CATALOG_SCHEMA')
+    generation = catalog.get('sourceGenerationSha256')
+    require(isinstance(generation, str) and re.fullmatch('[0-9a-f]{64}', generation), 'GENERATION')
+    rows = catalog.get('components')
+    require(isinstance(rows, list) and 1 <= len(rows) <= 64, 'COMPONENT_CATALOG_ROWS')
+    seen, families = set(), {}
+    package = api('package')
+    for row in rows:
+        key = (row['kmi'], row['architecture'], row['pageSize'], row['cfiMode'])
+        require(key not in seen and row['architecture'] == 'arm64' and
+                row['pageSize'] in (4096, 16384, 65536), 'COMPONENT_IDENTITY')
+        seen.add(key)
+        prefix = row['prefix']
+        require(re.fullmatch('[0-9a-f]{64}', row['manifestSha256']) and
+                prefix == 'components/' + row['manifestSha256'] + '/', 'PREFIX')
+        body = read(prefix + 'manifest.json')
+        require(digest(body) == row['manifestSha256'], 'MANIFEST_IDENTITY')
+        manifest = json.loads(body)
+        require(manifest.get('schemaVersion') == 2 and manifest.get('kind') == 'kmi-component' and
+                manifest.get('credentialMode') == 'keyless' and
+                manifest.get('runtimeFactsAbi') == 'maplesu-runtime-facts/1' and
+                all(manifest.get(field) == row[field] for field in
+                    ('kmi', 'architecture', 'pageSize', 'cfiMode')) and
+                manifest.get('sourceGenerationSha256') == generation, 'COMPONENT_MANIFEST')
+        components = {field: read(prefix + relative(manifest[field])) for field in
+                      ('bridge', 'handoff', 'bundleSources')}
+        require(all(digest(body) == manifest.get(field + 'Sha256') for field, body in components.items()),
+                'COMPONENT_BYTES')
+        sources = json.loads(components['bundleSources'])
+        inputs = sources.get('generationInputs', {})
+        require(sources.get('schemaVersion') == 2 and sources.get('kind') == 'kmi-component' and
+                sources.get('sourceGenerationSha256') == generation and digest(encoded(inputs)) == generation and
+                inputs.get('handoffSha256') == digest(components['handoff']), 'SOURCE_GENERATION')
+        common = inputs.get('moduleSources', {})
+        require(COMMON_PATHS <= common.keys(), 'COMMON_SOURCE_CLOSURE')
+        if raw_sources is not None:
+            require(COMMON_PATHS <= raw_sources.keys() and all(common[key] == raw_sources[key]
+                    for key in common.keys() & raw_sources.keys()), 'COMMON_SOURCE_GENERATION')
+        proof_bytes = read(prefix + 'COMPONENT-PROOF.json')
+        proof = json.loads(proof_bytes)
+        module = {'bytes': len(components['bridge']), 'sha256': digest(components['bridge'])}
+        require(proof == dict(schema='maplesu-init-bridge-component/1',
+                manifestSha256=row['manifestSha256'], sourceGenerationSha256=generation,
+                kmi=row['kmi'], architecture=row['architecture'], pageSize=row['pageSize'],
+                cfiMode=row['cfiMode'], sourceSelection={key: sources['sourceSelection'][key] for key in ('bytes', 'sha256')},
+                strictBuild={key: sources['strictBuild'][key] for key in ('bytes', 'sha256')}, bundledModule=module,
+                artifactQualified=False, deviceQualified=False), 'COMPONENT_PROOF')
+        page = {4096: '4K', 16384: '16K', 65536: '64K'}[row['pageSize']]
+        actual = package.inspect_component_module(components['bridge'], manifest['kernelRelease'],
+            {'CONFIG_ARM64': 'y', 'CONFIG_MODULES': 'y', 'CONFIG_ARM64_' + page + '_PAGES': 'y'}, row['cfiMode'])
+        require(actual['cfiMode'] == row['cfiMode'] and
+                actual['metadataDisplacement'] == manifest['metadataDisplacement'], 'COMPONENT_MODULE')
+        family = row['kmi']
+        if family in LEGACY_FAMILIES:
+            require(family not in families and row['cfiMode'] == 'legacy-lto-cfi', 'MODULE_CFI_OR_FAMILY')
+            families[family] = dict(row, proofSha256=digest(proof_bytes))
+    require(families.keys() == LEGACY_FAMILIES.keys(), 'MODULE_FAMILY_CLOSURE')
+    return dict(schema='maplesu-claim-module-routes/2',
+                catalog={'bytes': len(catalog_bytes), 'sha256': digest(catalog_bytes)},
+                sourceGenerationSha256=generation, families=families)
+
+
 def verify_manifest_routes(manifest, read, verify_module=verify_native_module):
     payloads = manifest.get('payloads')
     require(isinstance(payloads, dict), 'PAYLOADS')
@@ -153,7 +218,8 @@ def verify_manifest_routes(manifest, read, verify_module=verify_native_module):
         require(set(payloads) >= RAW_FAMILIES | LEGACY_FAMILIES.keys(), 'FAMILY_CLOSURE')
         return
     require(set(payloads) == RAW_FAMILIES, 'RAW_FAMILY_CLOSURE')
-    actual = catalog_routes(read, verify_module=verify_module)
+    actual = (component_routes(read) if manifest['moduleRoutes'].get('schema') == 'maplesu-claim-module-routes/2'
+              else catalog_routes(read, verify_module=verify_module))
     require(manifest['moduleRoutes'] == actual, 'CATALOG_BINDING')
     return actual
 
@@ -162,6 +228,25 @@ def inspect_selected_catalog(catalog_path, plan_path, source_selection):
     catalog_path, plan_path = Path(catalog_path).resolve(), Path(plan_path).resolve()
     catalog = json.loads(catalog_path.read_bytes())
     plan = json.loads(plan_path.read_bytes())
+    raw_sources = {row['logicalPath']: {k: row['after'][k] for k in ('bytes', 'sha256')}
+                   for row in source_selection['files']}
+    if plan.get('schema') == 'maplesu-init-bridge-catalog-plan/2':
+        components = [api('package_catalog').inspect_component(row, plan_path.parent) for row in plan['components']]
+        entries = []
+        for item in components:
+            proof = item['proof']
+            entry = {field: proof[field] for field in ('kmi', 'architecture', 'pageSize', 'cfiMode', 'manifestSha256')}
+            entry['prefix'] = 'components/' + proof['manifestSha256'] + '/'
+            entries.append(entry)
+            require(json.loads((catalog_path.parent / entry['prefix'] / 'COMPONENT-PROOF.json').read_bytes()) == proof,
+                    'STRICT_PROOF')
+            for name, expected in item['files'].items():
+                body = (catalog_path.parent / entry['prefix'] / relative(name)).read_bytes()
+                require(len(body) == expected['bytes'] and digest(body) == expected['sha256'], 'STRICT_COMPONENT')
+        require(components and len({item['generation'] for item in components}) == 1 and catalog == dict(
+            schema='maplesu-init-bridge-catalog/2', sourceGenerationSha256=components[0]['generation'],
+            components=sorted(entries, key=lambda row: (row['kmi'], row['pageSize'], row['cfiMode']))), 'STRICT_COMPONENTS')
+        return component_routes(lambda name: (catalog_path.parent / relative(name)).read_bytes(), raw_sources)
     require(plan.get('schema') == 'maplesu-init-bridge-catalog-plan/1', 'PLAN_SCHEMA')
     variants = [api('package_catalog').inspect_variant(row, plan_path.parent) for row in plan['variants']]
     require({v['proof']['manifestSha256'] for v in variants} == {v['manifestSha256'] for v in catalog['variants']}, 'STRICT_VARIANTS')
@@ -171,8 +256,6 @@ def inspect_selected_catalog(catalog_path, plan_path, source_selection):
         for name, expected in item['files'].items():
             body = (catalog_path.parent / (row['prefix'] + name)).read_bytes()
             require(len(body) == expected['bytes'] and digest(body) == expected['sha256'], 'STRICT_COMPONENT')
-    raw_sources = {row['logicalPath']: {k: row['after'][k] for k in ('bytes', 'sha256')}
-                   for row in source_selection['files']}
     return catalog_routes(lambda name: (catalog_path.parent / relative(name)).read_bytes(), raw_sources)
 
 

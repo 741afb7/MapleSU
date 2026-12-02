@@ -28,6 +28,8 @@
 #endif
 #if defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER
 IMPORT_RETURN(struct module *, __module_address, (unsigned long address), (address))
+IMPORT_RETURN(struct kprobe *, get_kprobe, (void *address), (address))
+struct mutex *msu_native_kprobe_mutex;
 #endif
 IMPORT_RETURN(struct module *, __module_text_address, (unsigned long address), (address))
 #ifdef XATTR_NOSECURITY
@@ -40,6 +42,9 @@ IMPORT_RETURN(ssize_t, __vfs_getxattr, (struct dentry *dentry, struct inode *ino
 #endif
 IMPORT_VOID(abort_creds, (struct cred *cred), (cred))
 IMPORT_RETURN(int, commit_creds, (struct cred *cred), (cred))
+#ifdef MSU_BOOT_SDK_NATIVE
+IMPORT_VOID(force_sig, (int signal), (signal))
+#endif
 IMPORT_RETURN(struct filename *, getname_kernel, (const char *name), (name))
 IMPORT_RETURN(struct group_info *, groups_alloc, (int count), (count))
 IMPORT_VOID(groups_sort, (struct group_info *groups), (groups))
@@ -107,15 +112,19 @@ IMPORT_RETURN(struct file *, get_task_exe_file, (struct task_struct *task), (tas
 #ifdef MSU_SU_EXEC_SESSION_NATIVE
 IMPORT_RETURN(struct file *, get_mm_exe_file, (struct mm_struct *mm), (mm))
 #endif
-#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE)
+#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE) || (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
 IMPORT_VOID(free_nsproxy, (struct nsproxy *ns), (ns))
+#endif
+#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE)
 IMPORT_RETURN(int, task_work_add, (struct task_struct *task,
     struct callback_head *work, enum task_work_notify_mode mode), (task, work, mode))
 #endif
-#ifdef MSU_SU_NONROOT_NATIVE
+#if defined(MSU_SU_NONROOT_NATIVE) || (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
 IMPORT_RETURN(int, path_mount, (const char *dev_name, MSU_PATH_MOUNT_PATH_QUALIFIER struct path *path,
     const char *type_page, unsigned long flags, void *data_page),
     (dev_name, path, type_page, flags, data_page))
+#endif
+#ifdef MSU_SU_NONROOT_NATIVE
 IMPORT_RETURN(int, path_umount, (struct path *path, int flags), (path, flags))
 IMPORT_RETURN(bool, our_mnt, (struct vfsmount *mnt), (mnt))
 IMPORT_VOID(fsnotify_get_mark, (struct fsnotify_mark *mark), (mark))
@@ -129,6 +138,16 @@ IMPORT_RETURN(char *, __d_path, (const struct path *path, const struct path *roo
 #endif
 struct rw_semaphore *msu_native_namespace_sem;
 typeof(&init_nsproxy) msu_native_init_nsproxy;
+#endif
+#if (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
+IMPORT_RETURN(long, __arm64_sys_setns, (const struct pt_regs *regs), (regs))
+IMPORT_RETURN(long, __arm64_sys_unshare, (const struct pt_regs *regs), (regs))
+IMPORT_RETURN(long, __arm64_sys_close, (const struct pt_regs *regs), (regs))
+IMPORT_RETURN(int, ns_get_path, (struct path *path, struct task_struct *task,
+    const struct proc_ns_operations *operations), (path, task, operations))
+IMPORT_VOID(set_fs_pwd, (struct fs_struct *fs, const struct path *path), (fs, path))
+typeof(&init_pid_ns) msu_native_init_pid_ns;
+typeof(&mntns_operations) msu_native_mntns_operations;
 #endif
 IMPORT_VOID(fsnotify_get_group, (struct fsnotify_group *group), (group))
 IMPORT_VOID(fsnotify_destroy_group, (struct fsnotify_group *group), (group))
@@ -249,11 +268,18 @@ int msu_init_bridge_imports_init(void)
 #endif
 #if defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER
     IMPORT(__module_address);
+    IMPORT(get_kprobe);
+    address = msu_init_bridge_lookup("kprobe_mutex");
+    if (!address || address % __alignof__(struct mutex)) return -EOPNOTSUPP;
+    msu_native_kprobe_mutex = (struct mutex *)address;
 #endif
     IMPORT(__module_text_address);
     IMPORT(__vfs_getxattr);
     IMPORT(abort_creds);
     IMPORT(commit_creds);
+#ifdef MSU_BOOT_SDK_NATIVE
+    IMPORT(force_sig);
+#endif
     IMPORT(getname_kernel);
     IMPORT(groups_alloc);
     IMPORT(groups_sort);
@@ -289,12 +315,16 @@ int msu_init_bridge_imports_init(void)
 #ifdef MSU_SU_EXEC_SESSION_NATIVE
     IMPORT(get_mm_exe_file);
 #endif
-#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE)
+#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE) || (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
     IMPORT(free_nsproxy);
+#endif
+#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE)
     IMPORT(task_work_add);
 #endif
-#ifdef MSU_SU_NONROOT_NATIVE
+#if defined(MSU_SU_NONROOT_NATIVE) || (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
     IMPORT(path_mount);
+#endif
+#ifdef MSU_SU_NONROOT_NATIVE
     IMPORT(path_umount);
     IMPORT(our_mnt);
     IMPORT(fsnotify_get_mark);
@@ -305,6 +335,13 @@ int msu_init_bridge_imports_init(void)
     address = msu_init_bridge_lookup("namespace_sem");
     msu_native_namespace_sem = address && !(address % __alignof__(struct rw_semaphore)) ?
         (struct rw_semaphore *)address : NULL;
+#endif
+#if (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
+    IMPORT(__arm64_sys_setns);
+    IMPORT(__arm64_sys_unshare);
+    IMPORT(__arm64_sys_close);
+    IMPORT(ns_get_path);
+    IMPORT(set_fs_pwd);
 #endif
     IMPORT(fsnotify_get_group);
     IMPORT(fsnotify_destroy_group);
@@ -343,6 +380,14 @@ int msu_init_bridge_imports_init(void)
     address = msu_init_bridge_lookup("init_cred");
     if (!address || address % __alignof__(struct cred)) return -EOPNOTSUPP;
     msu_native_init_cred = (typeof(msu_native_init_cred))address;
+#if (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
+    address = msu_init_bridge_lookup("init_pid_ns");
+    if (!address || address % __alignof__(struct pid_namespace)) return -EOPNOTSUPP;
+    msu_native_init_pid_ns = (typeof(msu_native_init_pid_ns))address;
+    address = msu_init_bridge_lookup("mntns_operations");
+    if (!address || address % __alignof__(struct proc_ns_operations)) return -EOPNOTSUPP;
+    msu_native_mntns_operations = (typeof(msu_native_mntns_operations))address;
+#endif
     address = msu_init_bridge_lookup("text_mutex");
     if (!address || address % __alignof__(struct mutex)) return -EOPNOTSUPP;
     msu_native_text_mutex = (struct mutex *)address;
@@ -358,8 +403,15 @@ int msu_init_bridge_imports_init(void)
 #if MSU_INIT_BRIDGE_CFI_LEGACY && defined(MODULE)
 static const char msu_direct_calls[] __used __section(".msu_direct_calls") =
     "MAPLESU_DIRECT_V2\0"
+#if (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
+    "msu_direct_target___arm64_sys_close\0__arm64_sys_close\0"
+#endif
 #if defined(MSU_BOOT_SDK_NATIVE)
     "msu_direct_target___arm64_sys_execve\0__arm64_sys_execve\0"
+#endif
+#if (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
+    "msu_direct_target___arm64_sys_setns\0__arm64_sys_setns\0"
+    "msu_direct_target___arm64_sys_unshare\0__arm64_sys_unshare\0"
 #endif
 #if defined(MSU_BOOT_SDK_NATIVE) && LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)
     "msu_direct_target___flush_icache_range\0__flush_icache_range\0"
@@ -403,10 +455,13 @@ static const char msu_direct_calls[] __used __section(".msu_direct_calls") =
     "msu_direct_target_file_open_root\0file_open_root\0"
     "msu_direct_target_filp_open\0filp_open\0"
     "msu_direct_target_find_task_by_pid_ns\0find_task_by_pid_ns\0"
+#ifdef MSU_BOOT_SDK_NATIVE
+    "msu_direct_target_force_sig\0force_sig\0"
+#endif
 #if defined(CONFIG_FORTIFY_SOURCE)
     "msu_direct_target_fortify_panic\0fortify_panic\0"
 #endif
-#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE)
+#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE) || (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
     "msu_direct_target_free_nsproxy\0free_nsproxy\0"
 #endif
     "msu_direct_target_fsnotify_add_mark\0fsnotify_add_mark\0"
@@ -421,6 +476,9 @@ static const char msu_direct_calls[] __used __section(".msu_direct_calls") =
     "msu_direct_target_fsnotify_put_group\0fsnotify_put_group\0"
     "msu_direct_target_fsnotify_put_mark\0fsnotify_put_mark\0"
     "msu_direct_target_fsnotify_wait_marks_destroyed\0fsnotify_wait_marks_destroyed\0"
+#if defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER
+    "msu_direct_target_get_kprobe\0get_kprobe\0"
+#endif
 #if defined(MSU_SU_EXEC_SESSION_NATIVE)
     "msu_direct_target_get_mm_exe_file\0get_mm_exe_file\0"
 #endif
@@ -440,12 +498,15 @@ static const char msu_direct_calls[] __used __section(".msu_direct_calls") =
 #if !__has_include(<linux/execmem.h>)
     "msu_direct_target_module_memfree\0module_memfree\0"
 #endif
+#if (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
+    "msu_direct_target_ns_get_path\0ns_get_path\0"
+#endif
 #if defined(MSU_SU_NONROOT_NATIVE)
     "msu_direct_target_our_mnt\0our_mnt\0"
 #endif
     "msu_direct_target_override_creds\0override_creds\0"
     "msu_direct_target_path_get\0path_get\0"
-#if defined(MSU_SU_NONROOT_NATIVE)
+#if defined(MSU_SU_NONROOT_NATIVE) || (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
     "msu_direct_target_path_mount\0path_mount\0"
 #endif
 #if defined(MSU_SU_NONROOT_NATIVE)
@@ -463,6 +524,9 @@ static const char msu_direct_calls[] __used __section(".msu_direct_calls") =
     "msu_direct_target_security_secctx_to_secid\0security_secctx_to_secid\0"
 #if MSU_MANAGEMENT_CRED_UCOUNTS
     "msu_direct_target_set_cred_ucounts\0set_cred_ucounts\0"
+#endif
+#if (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
+    "msu_direct_target_set_fs_pwd\0set_fs_pwd\0"
 #endif
     "msu_direct_target_set_groups\0set_groups\0"
     "msu_direct_target_set_memory_nx\0set_memory_nx\0"

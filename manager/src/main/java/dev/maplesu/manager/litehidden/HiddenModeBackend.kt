@@ -6,6 +6,7 @@ data class HiddenEnableResult(
     val failure: HiddenFailure? = null,
     /** 成功后返回的 WebUI 恢复链接（含 token，只在内存/剪贴板，不落 prefs/日志）。 */
     val recoveryUrl: String = "",
+    val steps: List<HiddenStepResult> = emptyList(),
 )
 
 /**
@@ -19,6 +20,8 @@ data class HiddenStepResult(
     val ok: Boolean,
     val code: String = "",
     val detail: String = "",
+    /** Raw SDK receipts stay separate from the displayed/logged diagnostic. */
+    val rootReceipts: List<dev.maplesu.manager.recovery.RecoveryCommandResult> = emptyList(),
 )
 
 /** 激活事务步骤（终检/移除仅在失败时追加；UI 按后端顺序展示）。 */

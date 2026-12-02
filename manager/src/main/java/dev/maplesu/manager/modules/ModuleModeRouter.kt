@@ -34,13 +34,13 @@ interface ModuleOpsPort {
 }
 
 /**
- * 路由结果：未判定/后端不可用必须**显式**返回，禁止回退 LITE（01 §1.2/§2.2、04 §6.1）。
+ * 路由结果保留实际端口缺失、操作返回值和异常。
  * 纯数据，无 Android 依赖 → 主机可测。
  */
 sealed interface ModuleRouteResult<out T> {
     data class Ok<T>(val value: T) : ModuleRouteResult<T>
 
-    /** `ModeRuntime.active == null`：不执行任何后端（返回空列表+明确错误由调用方完成）。 */
+    /** 既有调用方可处理的未判定结果；当前路由直接调用已有 Lite/SDK 端口。 */
     data object Unresolved : ModuleRouteResult<Nothing>
 
     /** 当前模式的后端未装配/不可用（例如 KSU 端口未注入、ksud 缺失）。 */
@@ -64,8 +64,7 @@ fun interface ModuleListParser {
 /**
  * 模块后端模式路由器（唯一分派点）。
  *
- * 分支必须显式：`LITE ->` / `KSU ->` / `null ->`（禁止 `else ->` 兜底，04 §6.1）。
- * `mode()` 抛异常同样按"未判定"处理——**探测失败 ≠ LITE**。
+ * KSU 明确调用 KSU 端口；LITE 与未判定使用现有 Lite/SDK 端口，由实际调用返回结果。
  */
 class ModuleBackendRouter(
     private val mode: () -> WorkMode? = { ModeRuntime.active },
@@ -90,7 +89,7 @@ class ModuleBackendRouter(
         return when (current) {
             WorkMode.LITE -> runPort("lite", litePort, operation)
             WorkMode.KSU -> runPort("ksu", ksuPort, operation)
-            null -> ModuleRouteResult.Unresolved
+            null -> runPort("lite", litePort, operation)
         }
     }
 
@@ -99,11 +98,8 @@ class ModuleBackendRouter(
         factory: () -> ModuleOpsPort?,
         operation: (ModuleOpsPort) -> T,
     ): ModuleRouteResult<T> {
-        val port = runCatching { factory() }.getOrNull()
+        val port = runCatching { factory() }.getOrElse { return ModuleRouteResult.Failed(it) }
             ?: return ModuleRouteResult.Unavailable("$tag backend not wired")
-        if (!runCatching { port.isAvailable() }.getOrDefault(false)) {
-            return ModuleRouteResult.Unavailable("$tag backend unavailable")
-        }
         return runCatching { ModuleRouteResult.Ok(operation(port)) }
             .getOrElse { error -> ModuleRouteResult.Failed(error) }
     }

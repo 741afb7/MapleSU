@@ -1,9 +1,6 @@
 package com.maplesu.core.ui.screen.home
 
-import com.maplesu.core.ui.screen.settings.UltraEnvironmentInstallCardMaterial
-import com.maplesu.core.ui.screen.settings.rememberUltraEnvironmentInstallPanel
 import com.maplesu.core.ui.screen.settings.UltraEnvironmentUpdatePanel
-import com.maplesu.core.ui.screen.settings.UltraEnvironmentUpdateCardMaterial
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -22,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -46,6 +44,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.ui.platform.testTag
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -114,7 +115,7 @@ fun HomePagerMaterial(
     ultra: UltraWordmarkState? = null,
     // Ultra 环境版本与更新提示；非 Ultra / 隐藏时为 null。
     ultraEnvironment: UltraEnvironmentUpdatePanel? = null,
-    showInstalledKernelUpdate: Boolean = false,
+    sdkNotice: HomeSdkNoticeState? = null,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
     // 「旧版 7kimisu」提示卡要用它拉起系统卸载界面(v2.2)
@@ -140,9 +141,23 @@ fun HomePagerMaterial(
         },
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
     ) { innerPadding ->
+        val pullToRefreshState = rememberPullToRefreshState()
+        PullToRefreshBox(
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
+            isRefreshing = state.manualEnvironmentChecking,
+            onRefresh = actions.onEnvironmentRetry,
+            state = pullToRefreshState,
+            indicator = {
+                PullToRefreshDefaults.LoadingIndicator(
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    isRefreshing = state.manualEnvironmentChecking,
+                    state = pullToRefreshState,
+                )
+            },
+        ) {
         Column(
             modifier = Modifier
-                .padding(innerPadding)
+                .fillMaxSize()
                 .padding(bottom = bottomInnerPadding)
                 .nestedScroll(scrollBehavior.nestedScrollConnection)
                 .verticalScroll(rememberScrollState())
@@ -187,9 +202,6 @@ fun HomePagerMaterial(
                     onClick = actions.onInstallClick,
                 )
             }
-            if (state.showRootWarning) {
-                WarningCard(stringResource(id = R.string.grant_root_failed))
-            }
             // 🔴 D3(v2.2)：数据目录刚迁移过 → 提示"请重启一次设备"。
             // 与 Miuix 版语义完全一致，见 HomeMiuix.kt 同名段落。
             if (rememberMigrationRestartPending()) {
@@ -198,50 +210,13 @@ fun HomePagerMaterial(
                     onClick = { LegacyDataMigration.acknowledgeRestartNotice(context) },
                 )
             }
-            // P0：Lite 已安装但后台 root 获取失败 → 状态卡（图片）**上方**固定一行文案。
-            // 用现有警告风格（WarningLevel.Error，与 grant_root_failed 同款），双皮肤一致；
-            // 条件走 showLiteRootFailure：未安装 / KSU / 隐身一律不画，安装态绝不回退成未安装。
-            if (state.showLiteRootFailure) {
-                WarningCard(message = stringResource(R.string.home_lite_root_failure))
-            }
-            if (state.showEnvironmentRefreshWarning) {
-                val summary = stringResource(when (state.manualEnvironmentFailure) {
-                    HomeEnvironmentFailure.TIMED_OUT -> R.string.home_environment_check_timeout_summary
-                    HomeEnvironmentFailure.UNCONFIRMED -> R.string.home_environment_check_unconfirmed_summary
-                    HomeEnvironmentFailure.BUSY -> R.string.home_environment_check_busy_summary
-                    else -> R.string.home_environment_check_failed_summary
-                })
-                WarningCard(
-                    message = stringResource(R.string.home_environment_refresh_warning, summary),
-                    level = WarningLevel.Notice,
-                    onClick = actions.onEnvironmentRetry,
-                )
-            }
-            ThemeHomeStatus(state, actions) { MaterialStatusCard(
-                state = state,
-                actions = actions,
-                ultraVersionLabel = if (state.ultraBrandVisible) ultraEnvironment?.version else null,
-            ) }
-            if (state.showUltraObservationFailure) {
-                val summary = stringResource(when (state.ultraObservationFailure) {
-                    HomeEnvironmentFailure.TIMED_OUT -> R.string.home_ultra_observation_timeout_summary
-                    HomeEnvironmentFailure.BUSY -> R.string.home_ultra_observation_busy_summary
-                    HomeEnvironmentFailure.UNCONFIRMED -> R.string.home_ultra_observation_unconfirmed_summary
-                    else -> R.string.home_ultra_observation_failed_summary
-                })
-                WarningCard(
-                    message = summary,
-                    onClick = actions.onOpenEnvironmentSettings,
-                )
-            }
-            // 「发现 Ultra 环境更新」：紧贴状态卡下方，写法与交互同 KSU 的管理器更新卡。
-            if (ultraEnvironment != null && !showInstalledKernelUpdate) {
-                UltraEnvironmentUpdateCardMaterial(ultraEnvironment)
-            }
-            if (showInstalledKernelUpdate) {
-                SegmentedColumn(content = listOf {
-                    com.maplesu.core.ui.screen.settings.InstalledUltraUpgradeRowMaterial()
-                })
+            Column {
+                ThemeHomeStatus(state, actions) { MaterialStatusCard(
+                    state = state,
+                    actions = actions,
+                    ultraVersionLabel = if (state.ultraBrandVisible) ultraEnvironment?.version else null,
+                ) }
+                HomeSdkNotice(sdkNotice, modifier = Modifier.padding(top = 13.dp))
             }
             // 首页「切换工作模式」入口（Material）——紧贴状态卡下方，整行 tonal 按钮。
             // 可见性/可用性全部来自 workModeSwitch（ModeRuntime.active 判定 + 切换事务 + 隐身），
@@ -251,13 +226,9 @@ fun HomePagerMaterial(
                 onClick = onOpenWorkMode,
                 modifier = Modifier.fillMaxWidth(),
             )
-            // 「安装 / 激活系统环境」：2026-10-29 按用户要求从设置页移到首页。
-            UltraEnvironmentInstallCardMaterial(
-                rememberUltraEnvironmentInstallPanel(state.environmentMode, state.environmentConfirmedAbsent),
-                onOpenDiagnostics = actions.onOpenEnvironmentSettings,
-            )
             InfoCard(systemInfo = state.systemInfo)
             About7kCard(showModes = aboutShowsModes)
+        }
         }
     }
 }
@@ -363,7 +334,6 @@ internal fun MaterialStatusCard(
         }
         // 状态卡文字固定,不再提供自定义
         val statusTitle = when {
-            state.environmentNeedsConfirmation -> stringResource(R.string.home_environment_confirmation_title)
             state.environmentUnknown -> stringResource(R.string.home_environment_unknown_title)
             ksuActive -> homeInstalledStatusTitle(state)
             // 有 root 但还没认主 → 这是「从别的管理器转过来」的人,该去安装
@@ -373,7 +343,6 @@ internal fun MaterialStatusCard(
             else -> stringResource(R.string.home_unsupported)
         }
         val statusSummary = when {
-            state.environmentNeedsConfirmation -> stringResource(R.string.home_environment_confirmation_summary)
             state.environmentUnknown -> stringResource(R.string.home_environment_unknown_summary)
             ksuActive -> homeInstalledStatusSummary(state, ultraVersionLabel)
             // 有 root 但没有认主 → 直达安装
@@ -418,6 +387,7 @@ internal fun MaterialStatusCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .combinedClickable(
+                    enabled = !state.environmentUnknown,
                     // 2026-09-16 修两轮:
                     //   ① 以前 onClick「什么都不做」,而 combinedClickable 照样消费点击、
                     //      照样画水波纹 → 用户看到有反馈却什么都没发生 = 「点了没反应」。
@@ -435,7 +405,6 @@ internal fun MaterialStatusCard(
                     //    唯一保留的隐身差异:右边的「越狱」按钮不画(见上面的 statusTrailing)。
                     onClick = {
                         when {
-                            state.environmentUnknown -> actions.onEnvironmentRetry()
                             state.isSafeMode -> actions.onManageModules()
                             state.isLateLoadMode -> Unit
                             else -> actions.onInstallClick()

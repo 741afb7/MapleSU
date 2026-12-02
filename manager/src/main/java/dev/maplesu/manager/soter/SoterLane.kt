@@ -53,6 +53,7 @@ object SoterLane {
     private const val SOTER_PACKAGE = "com.tencent.soter.soterserver"
     private const val SOTER_ACTION = "com.tencent.soter.soterserver.ISoterService"
     private const val MODULE_ID32 = "teesimulator601skpro202607210000"
+    private const val CURRENT_MODULE_ID32 = "maplesu0tee000000000000000000000"
 
     private const val TOGGLE_POLL_MS = 10_000L
     private const val RESOLVE_RETRY_MS = 30_000L
@@ -152,7 +153,7 @@ object SoterLane {
      * @return true 表示端口被接受（模块匹配且端口有效）。
      */
     fun onExplicitWebUiOpened(moduleId: String, port: Int): Boolean {
-        if (moduleId != MODULE_ID32) return false
+        if (moduleId != MODULE_ID32 && moduleId != CURRENT_MODULE_ID32) return false
         if (port !in 1..65535) return false
         webUiPort = port
         loggedSource = false

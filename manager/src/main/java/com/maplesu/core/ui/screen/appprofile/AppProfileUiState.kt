@@ -17,13 +17,10 @@ data class AppProfileUiState(
     val isSaving: Boolean = false,
     // Current delivery observation from the bounded page read, separate from the saved decision.
     val suState: State = State.NOT_AUTHORIZED,
-    val diagnostic: AppProfileDiagnostic? = null,
+    val canRetryApply: Boolean = false,
 ) {
     val isUidGroup get() = appGroup.apps.size > 1
 }
-
-@Immutable
-data class AppProfileDiagnostic(val title: String, val detail: String)
 
 @Immutable
 data class AppProfileActions(
@@ -35,5 +32,5 @@ data class AppProfileActions(
     val onManageTemplate: () -> Unit,
     val onProfileChange: (Natives.Profile) -> Unit,
     val onRetry: () -> Unit = {},
-    val onShowDiagnostic: () -> Unit = {},
+    val onRetryApply: () -> Unit = {},
 )

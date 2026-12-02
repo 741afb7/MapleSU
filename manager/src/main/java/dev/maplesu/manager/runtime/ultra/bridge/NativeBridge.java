@@ -30,6 +30,7 @@ public final class NativeBridge {
     public static native String getSdkBuildIdentity();
 
     public static native String getSystemStatusJson();
+    public static native String recoverImageCredentials(byte[] kernel);
 
     public static native String testRoot();
     public static native String queryManagerOwnerIdentity();

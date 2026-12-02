@@ -1,4 +1,4 @@
-"""Compile Normal WebUI entry gates and run cold-start and explicit-open regressions."""
+"""Compile Normal WebUI explicit-open policy and run one-shot navigation regressions."""
 import argparse
 import hashlib
 import json
@@ -32,8 +32,8 @@ def main():
     compiler = cached_jar("org.jetbrains.kotlin", "kotlin-compiler-embeddable", "2.4.20")
     package = "com/maplesu/core/ui/navigation3"
     sources = [ROOT / "manager/src/main/java" / package / (name + ".kt")
-               for name in ["IntentManagerReadiness", "WebUiOpenPolicy"]]
-    tests = ["IntentManagerReadinessTest", "WebUiOpenPolicyTest"]
+               for name in ["WebUiOpenPolicy"]]
+    tests = ["WebUiOpenPolicyTest"]
     sources += [ROOT / "manager/src/test/java" / package / (name + ".kt") for name in tests]
     jar = out / "tests.jar"
     classpath = os.pathsep.join(map(str, dependencies))

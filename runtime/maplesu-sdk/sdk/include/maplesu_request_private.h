@@ -2,6 +2,7 @@
 
 #include "module_err_def.h"
 #include "../../../ultra/authorization/request_protocol.h"
+#include "../../../ultra/authorization/legacy_module_credential.h"
 
 /* SDK-local constants mirror the private command31 seam without including
  * kernel-only provider headers; numeric values are not public ABI. */
@@ -132,6 +133,11 @@ struct RequestDeploymentNamespace {
 // needed. Failure preserves output and the full completed command receipt;
 // malformed success data poisons the session instead of publishing a path.
 KModErr maplesu_request_owner_deployment(RequestDeploymentNamespace& output);
+// Actual boot-issued credential for a frozen module SDK. The host SDK stays in
+// its selected authenticated dialect; old module code authenticates every raw
+// request separately. Failures retain their native receipt and preserve output.
+KModErr maplesu_request_owner_legacy_module_credential(
+    maplesu_legacy_module_credential_v3& output);
 struct RequestSuRuntimeStatus {
     maplesu_su_runtime_status_v3 record{};
     RequestOwnerBinding binding{};

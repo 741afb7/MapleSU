@@ -16,15 +16,16 @@ class UltraAutoSetupAttemptTest {
         assertEquals(0, port.installs)
     }
 
-    @Test fun unknownWithoutIdleEvidenceAndProtectedStatesStayBlocked() {
+    @Test fun nonRunningObservationsWithoutIdleEvidenceStillEnterTheInstaller() {
         for (state in listOf(UltraEnvironmentProbe.State.Unknown, UltraEnvironmentProbe.State.Fault,
                              UltraEnvironmentProbe.State.NoKey)) {
             val port = Port().apply { observed = state }
             var checks = 0
             val result = UltraAutoSetupAttempt.run(port) { checks++; null }
-            assertFalse(result.attempted)
+            assertTrue(result.attempted)
+            assertTrue(result.installed)
             assertEquals(if (state == UltraEnvironmentProbe.State.Unknown) 1 else 0, checks)
-            assertEquals(0, port.installs)
+            assertEquals(1, port.installs)
         }
     }
 
@@ -35,6 +36,7 @@ class UltraAutoSetupAttemptTest {
         var afterRecord: (() -> Unit)? = null
         var records = 0
         var diagnosticCrash = false
+        var probeCrash = false
         var installs = 0
         var refreshes = 0
         var outcome = UltraEnvironmentInstaller.Outcome(true, "OK")
@@ -46,7 +48,10 @@ class UltraAutoSetupAttemptTest {
         override fun markSubmitted(): Boolean { if (guardOk) submitted = true; return guardOk }
         override fun clearUnsubmitted() { submitted = false }
         override fun blockedReason() = blocked
-        override fun state() = observed.also { afterProbe?.invoke() }
+        override fun state() = observed.also {
+            afterProbe?.invoke()
+            if (probeCrash) error("state observation unavailable")
+        }
         override fun recordAttempt() {
             records++
             afterRecord?.invoke()
@@ -74,14 +79,28 @@ class UltraAutoSetupAttemptTest {
         assertEquals(1, port.records)
     }
 
-    @Test fun faultUnknownAndNoKeyNeverInstallOrRecordAnAttempt() {
+    @Test fun faultUnknownAndNoKeyKeepTheActualSdkFailure() {
         for (state in listOf(UltraEnvironmentProbe.State.Fault, UltraEnvironmentProbe.State.Unknown,
                              UltraEnvironmentProbe.State.NoKey)) {
-            val port = Port().apply { observed = state }
-            assertFalse(port.run().attempted)
-            assertEquals(0, port.records)
-            assertEquals(0, port.installs)
+            val port = Port().apply {
+                observed = state
+                outcome = UltraEnvironmentInstaller.Outcome(false, "INSTALL_IDENTITY_REJECTED")
+            }
+            val result = port.run()
+            assertTrue(result.attempted)
+            assertFalse(result.installed)
+            assertEquals("SDK_ERROR_INSTALL_IDENTITY_REJECTED", result.reason)
+            assertEquals(1, port.records)
+            assertEquals(1, port.installs)
+            assertFalse(port.submitted)
         }
+    }
+
+    @Test fun failedStateObservationStillEntersTheInstaller() {
+        val port = Port().apply { probeCrash = true }
+        assertTrue(port.run().installed)
+        assertEquals(1, port.records)
+        assertEquals(1, port.installs)
     }
 
     @Test fun changesDuringProbeAbortBeforeDiagnosticsOrAnyWrite() {

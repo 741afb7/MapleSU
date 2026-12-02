@@ -36,6 +36,12 @@ static struct { struct msu_runtime_layout_field values[FIELD_COUNT]; } msu_runti
 struct msu_runtime_btf_field { u32 offset, bytes, owner_bytes, type_id, kind; };
 static bool layout_ready = true, msu_task_profile_live_published;
 static int publication, stage_error, stage, failed_stage;
+static unsigned warnings;
+static char warning[256];
+#define pr_warn(...) do { \
+    int length = snprintf(warning, sizeof(warning), __VA_ARGS__); \
+    assert(length > 0 && (size_t)length < sizeof(warning)); warnings++; \
+} while (0)
 static void publish(void *pointer, u32 value, size_t bytes)
 {
     if (pointer == &msu_task_profile_marker_target.bound) {
@@ -84,6 +90,7 @@ static void reset(void)
         .schema=1, .bytes=sizeof(msu_task_profile_marker_target)};
     for (unsigned i=0;i<FIELD_COUNT;i++) msu_runtime_layout.values[i]=(struct msu_runtime_layout_field){0,8,16};
     layout_ready=true; msu_task_profile_live_published=false; publication=stage=stage_error=failed_stage=0;
+    warnings=0; warning[0]='\0';
 }
 static void image(u32 mask)
 {
@@ -104,7 +111,19 @@ int main(int argc, char **argv)
     else if (!strcmp(name,"runtime-publication")) { assert(!msu_task_profile_runtime_produce(lookup)); assert(publication==3 && stage==4); assert(msu_task_profile_target.bound==2 && msu_task_profile_target.proof_mask==31); assert(msu_task_profile_runtime_ready() && msu_task_profile_target_ready()); for(unsigned i=0;i<32;i++) assert(!msu_task_profile_target.target_sha256[i] && !msu_task_profile_target.config_sha256[i] && !msu_task_profile_target.proof_sha256[i]); }
     else if (!strcmp(name,"runtime-false-ready")) { image(31); msu_task_profile_target.bound=2; assert(!msu_task_profile_runtime_ready() && !msu_task_profile_target_ready()); assert(msu_task_profile_runtime_produce(lookup)==-ESTALE && !publication); }
     else if (!strcmp(name,"runtime-legacy-mask")) { image(63); msu_task_profile_target.bound=2; msu_task_profile_live_published=true; assert(!msu_task_profile_target_ready()); }
-    else if (!strcmp(name,"runtime-failure")) { for(int failed=1;failed<=4;failed++) { reset(); failed_stage=failed; stage_error=-EFAULT; assert(msu_task_profile_runtime_produce(lookup)==-EFAULT); assert(!publication && !msu_task_profile_runtime_ready() && !msu_task_profile_target.bound && !msu_task_profile_marker_target.bound && !msu_task_profile_target_ready()); } }
+    else if (!strcmp(name,"runtime-failure")) {
+        const int errors[] = {-EPROTO, -EFAULT, -EIO, -EINVAL};
+        const char *phases[] = {"marker-layout", "sys-enter-callback", "syscall-regs", "syscall-work-bit"};
+        for(int failed=1;failed<=4;failed++) {
+            char expected[128];
+            reset(); failed_stage=failed; stage_error=errors[failed-1];
+            assert(msu_task_profile_runtime_produce(lookup)==stage_error);
+            assert(!publication && !msu_task_profile_runtime_ready() && !msu_task_profile_target.bound && !msu_task_profile_marker_target.bound && !msu_task_profile_target_ready());
+            assert(warnings==1 && stage==failed);
+            snprintf(expected, sizeof(expected), "phase=%s error=%d", phases[failed-1], stage_error);
+            assert(strstr(warning, expected));
+        }
+    }
     else if (!strcmp(name,"unbound")) { assert(!msu_task_profile_target_ready()); image(31); msu_task_profile_target.bound=3; assert(!msu_task_profile_target_ready()); }
     else if (!strcmp(name,"layout")) { image(31); msu_runtime_layout.values[0].bytes=4; assert(!msu_task_profile_target_ready()); image(31); msu_task_profile_target.work_bit=63; assert(!msu_task_profile_target_ready()); image(31); layout_ready=false; assert(!msu_task_profile_target_ready()); }
     else assert(0);

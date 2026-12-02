@@ -3,6 +3,8 @@ package dev.maplesu.manager.runtime.ultra
 import dev.maplesu.manager.compat.ultraPreferences
 
 import android.content.Context
+import dev.maplesu.manager.runtime.SU_AUTH_LOCK_DEADLINE_EXCEEDED
+import dev.maplesu.manager.runtime.withPageDeadline
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.workmode.ModeRuntime
 
@@ -10,41 +12,65 @@ import dev.maplesu.manager.workmode.ModeRuntime
 internal object UltraIdleEnvironmentRecovery {
     private const val PREFS = "ultra-idle-recovery"
     private const val SUBMITTED = "submittedBoot"
+    private const val COMPLETED = "completedBootId"
+    private val unsubmittedGuard = UltraKnownUnsubmittedGuard("IDLE_GUARD_CLEAR_FAILED")
 
     fun ensure(context: Context, bootId: String): UltraEnvironmentAutoSetup.Result? =
         ensure(context, bootId) { true }
 
     internal fun ensure(context: Context, bootId: String,
                         isCurrent: () -> Boolean): UltraEnvironmentAutoSetup.Result? =
-        synchronized(UltraEnvironmentUpgrade) {
-            if (!isCurrent()) UltraEnvironmentAutoSetup.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
-            else ensureExclusive(context, bootId, isCurrent)
+        environmentActionOnWorker {
+            environmentUpgradeTransactionLock.withPageDeadline(onUnavailable = { code ->
+                UltraEnvironmentAutoSetup.Result(false, false,
+                    if (code == SU_AUTH_LOCK_DEADLINE_EXCEEDED) "IDLE_QUEUE_DEADLINE_EXCEEDED"
+                    else "IDLE_QUEUE_INTERRUPTED")
+            }) {
+                if (!isCurrent()) UltraEnvironmentAutoSetup.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
+                else ensureExclusive(context, bootId, isCurrent)
+            }
         }
 
     internal fun submittedThisBoot(context: Context): Boolean {
         val bootId = UltraEnvironmentAutoSetup.currentBootId() ?: return false
-        return context.ultraPreferences(PREFS, Context.MODE_PRIVATE).all[SUBMITTED] == bootId
+        val saved = context.ultraPreferences(PREFS, Context.MODE_PRIVATE).all
+        return saved[SUBMITTED] == bootId || saved[COMPLETED] == bootId
+    }
+
+    internal fun submittedBoot(context: Context): String? =
+        context.ultraPreferences(PREFS, Context.MODE_PRIVATE).all[SUBMITTED] as? String
+
+    internal fun submitted(context: Context, bootId: String): Boolean {
+        val saved = context.ultraPreferences(PREFS, Context.MODE_PRIVATE).all
+        return UltraEnvironmentAutoSetup.submissionHeld(saved[SUBMITTED]) || saved[COMPLETED] == bootId
+    }
+
+    internal fun completeSubmitted(context: Context, expected: String, bootId: String): Boolean {
+        val prefs = context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.all[SUBMITTED] != expected) return false
+        return prefs.edit().putString(COMPLETED, bootId).remove(SUBMITTED).commit()
     }
 
     private fun ensureExclusive(context: Context, bootId: String,
                                 isCurrent: () -> Boolean): UltraEnvironmentAutoSetup.Result? {
+        if (!isCurrent()) return UltraEnvironmentAutoSetup.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
+        unsubmittedGuard.retryPendingCleanup()?.let { return UltraEnvironmentAutoSetup.Result(false, false, it) }
         // A temporary SDK has its own durable HotLoad owner and submission history.
         val session = UltraSdkSession.current(context)
-        if (!isCurrent()) return UltraEnvironmentAutoSetup.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
         if (session != null) return null
         val helper = UltraInstalledIdentityProbe.installedHelperPath() ?: return null
         val prefs = context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
         fun allowed() = isCurrent() && current(context, bootId)
         val client = UltraSdkCredentials.client(context, ::allowed)
-        val result = UltraIdleRecoveryAttempt.run(object : UltraIdleRecoveryAttempt.Port {
+        val reservation = unsubmittedGuard.attempt(prefs, SUBMITTED, bootId)
+        val port = object : UltraIdleRecoveryAttempt.Port {
             override fun blockedReason() = when {
                 !isCurrent() -> "SDK_IDENTITY_SCOPE_CHANGED"
                 !allowed() -> "SCOPE_CHANGED"
                 else -> null
             }
-            override fun alreadySubmitted() = prefs.all[SUBMITTED] == bootId ||
-                context.ultraPreferences("ultra-auto-setup", Context.MODE_PRIVATE)
-                    .all["submittedBootId"] == bootId ||
+            override fun alreadySubmitted() = submitted(context, bootId) ||
+                UltraEnvironmentAutoSetup.submitted(context, bootId) ||
                 context.ultraPreferences("ultra-env-upgrade", Context.MODE_PRIVATE)
                     .all["submittedBootId"] == bootId
             override fun idleVerified(): Boolean {
@@ -62,8 +88,10 @@ internal object UltraIdleEnvironmentRecovery {
                     observation.identity.helperSize == UltraInstalledIdentityProbe.bundledHelperSizeBytes()
             }
             override fun channelVerified() = allowed() && UltraIdentityRecovery.uid(client) == 0 && allowed()
-            override fun markSubmitted() = allowed() &&
-                prefs.edit().putString(SUBMITTED, bootId).commit() && allowed()
+            override fun markSubmitted() = allowed() && reservation.markSubmitted() && allowed()
+            override fun clearUnsubmitted() = reservation.clearUnsubmitted()
+            override fun completeSubmitted() = allowed() &&
+                completeSubmitted(context, bootId, bootId) && allowed()
             override fun prepare(): String? {
                 if (!allowed()) return "SDK_IDENTITY_SCOPE_CHANGED"
                 val failure = UltraPolicyBackendDeployment.prepare(context, client)
@@ -83,8 +111,16 @@ internal object UltraIdleEnvironmentRecovery {
                     UltraIdleRecoveryAttempt.effectivePolicyVerified(effective) &&
                     client.environmentState().let { it.succeeded && it.string("state") == "Running" } && allowed()
             }
-        })
-        return if (isCurrent()) result else result?.copy(reason = "SDK_IDENTITY_SCOPE_CHANGED")
+        }
+        val result = try {
+            UltraIdleRecoveryAttempt.run(port)
+        } catch (error: Throwable) {
+            unsubmittedGuard.rememberFailure("IDLE_EXCEPTION:${error.javaClass.simpleName}")
+            throw error
+        }
+        result?.let { unsubmittedGuard.rememberFailure(it.reason) }
+        return if (isCurrent()) result else result?.copy(
+            reason = result.guardCleanupScopeReason() ?: "SDK_IDENTITY_SCOPE_CHANGED")
             ?: UltraEnvironmentAutoSetup.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
     }
 

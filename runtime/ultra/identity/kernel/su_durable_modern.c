@@ -45,6 +45,9 @@ static int msu_auth_decimal(const u8 *text,size_t size,u64 *output)
 }
 static bool msu_auth_uid(u64 uid)
 { return uid <= 0x7fffffffU && uid % 100000U >= 10000 && uid % 100000U <= 19999; }
+/* Targets share the registry/SDK full-UID domain; authority directories remain Manager-only. */
+static bool msu_auth_target_uid(u64 uid)
+{ return uid <= 0x7fffffffU && (uid == 1000U || uid >= 2000U); }
 static int msu_auth_u32_compare(const void *a,const void *b)
 { u32 x = *(const u32 *)a,y = *(const u32 *)b; return x < y ? -1 : x != y; }
 static void msu_auth_drop(struct msu_auth_document *document)
@@ -141,7 +144,7 @@ static int msu_auth_catalog_read(struct msu_auth_catalog *catalog)
     sort(catalog->uids,catalog->count,sizeof(u32),msu_auth_u32_compare,NULL);
     sort(catalog->locators,catalog->locator_count,sizeof(u32),msu_auth_u32_compare,NULL);
     for (i = 1; i < catalog->count; ++i)
-        if (catalog->uids[i-1] / 100000U == catalog->uids[i] / 100000U) { error = -EUCLEAN; goto fail; }
+        if (catalog->uids[i-1] == catalog->uids[i]) { error = -EUCLEAN; goto fail; }
     for (i = 0; i < catalog->locator_count; ++i) {
         u32 j;
         if (i && catalog->locators[i-1] == catalog->locators[i]) { error = -EBADMSG; goto fail; }
@@ -156,16 +159,28 @@ static int msu_auth_selected(struct msu_auth_catalog *catalog,u32 user,u32 *mana
     struct msu_auth_document *locator,struct msu_auth_document *directory)
 {
     char expected[128],path[128];
-    u32 i,uid = 0; size_t length; int error;
+    u32 i,uid = 0,candidates = 0; size_t length; int error;
     for (i = 0; i < catalog->count; ++i)
-        if (catalog->uids[i] / 100000U == user) { uid = catalog->uids[i]; break; }
+        if (catalog->uids[i] / 100000U == user) {
+            if (!uid) uid = catalog->uids[i];
+            ++candidates;
+        }
     if (!uid) return -ENODATA;
     snprintf(path,sizeof(path),MSU_AUTH_ROOT "/user-%u.authority",user);
     error = msu_auth_read(path,128,locator);
     if (error && error != -ENOENT) return error;
+    if (error == -ENOENT && candidates != 1) return -EUCLEAN;
     if (!error) {
-        length = snprintf(expected,sizeof(expected),"MapleSU authorization locator v1\n%u\n%u\n",user,uid);
-        if (locator->size != length || memcmp(locator->bytes,expected,length)) return -ESTALE;
+        uid = 0;
+        for (i = 0; i < catalog->count; ++i) {
+            if (catalog->uids[i] / 100000U != user) continue;
+            length = snprintf(expected,sizeof(expected),"MapleSU authorization locator v1\n%u\n%u\n",user,catalog->uids[i]);
+            if (locator->size == length && !memcmp(locator->bytes,expected,length)) {
+                uid = catalog->uids[i];
+                break;
+            }
+        }
+        if (!uid) return -ESTALE;
     }
     snprintf(directory->path,sizeof(directory->path),MSU_AUTH_ROOT "/%u",uid);
     error = msu_kernel_stat_protected_path(directory->path,true,&directory->file,&directory->stat);
@@ -394,7 +409,7 @@ static int msu_json_profile_map(struct msu_auth_json *json,u32 wanted,
     for (;;) {
         if (msu_json_string(json,key,sizeof(key)) || !msu_json_take(json,':') ||
             (key[0] == '0' && key[1]) || msu_auth_decimal((const u8 *)key,strlen(key),&uid) ||
-            !msu_auth_uid(uid) || msu_json_number(json,&value) || !value) return -EBADMSG;
+            !msu_auth_target_uid(uid) || msu_json_number(json,&value) || !value) return -EBADMSG;
         if (uid == wanted) {
             if (journal->profile_present) return -EBADMSG;
             journal->profile_revision = value; journal->profile_present = true;
@@ -620,7 +635,7 @@ static int msu_auth_identity_read(struct msu_auth_binary *binary,struct msu_auth
     struct msu_auth_identity *identity)
 {
     u64 uid,count = 1; u32 j,k; size_t start = binary->position;
-    if (msu_auth_number(binary,4,&uid) || !msu_auth_uid(uid) ||
+    if (msu_auth_number(binary,4,&uid) || !msu_auth_target_uid(uid) ||
         (binary->version >= 2 && msu_auth_number(binary,4,&count)) || !count || count > 1024)
         return -EBADMSG;
     if (installation && installation->full_uid == uid && count != installation->member_count)
@@ -815,6 +830,7 @@ static int msu_auth_modern_read(const struct msu_su_verified_install *installati
     selected = scratch; candidate = scratch + 1;
     for (store = 0; store < catalog.count; ++store) {
         u32 added = 0;
+        if (store && catalog.uids[store-1] / 100000U == catalog.uids[store] / 100000U) continue;
         error = msu_auth_one_store(&catalog,catalog.uids[store],installation ? installation->full_uid : ~0U,
             installation,uids ? uids + used : NULL,capacity-used,&added,candidate);
         if (error == -ENOENT && installation) continue;
@@ -832,6 +848,7 @@ static int msu_auth_modern_read(const struct msu_su_verified_install *installati
         for (i = 0; i < used; ++i) {
             u32 owners = 0;
             for (store = 0; store < catalog.count; ++store) {
+                if (store && catalog.uids[store-1] / 100000U == catalog.uids[store] / 100000U) continue;
                 error = msu_auth_one_store(&catalog,catalog.uids[store],uids[i],NULL,NULL,0,NULL,candidate);
                 if (error == -ENOENT) continue;
                 if (error) goto out;

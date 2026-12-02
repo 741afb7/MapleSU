@@ -32,8 +32,13 @@ public final class ApplicationIdentity {
         }
     }
 
+    /** Numeric target domain shared with the SDK; installed package facts remain mandatory. */
+    public static boolean validTargetUid(int uid) {
+        return uid == 1000 || uid >= 2000;
+    }
+
     public ApplicationIdentity(int uid, Collection<Installation> installations) {
-        if (uid < 0 || uid % 100_000 < 10_000 || uid % 100_000 > 19_999
+        if (!validTargetUid(uid)
                 || installations == null || installations.isEmpty() || installations.size() > MAX_PACKAGES) {
             throw new IllegalArgumentException("AUTH_IDENTITY_INVALID");
         }

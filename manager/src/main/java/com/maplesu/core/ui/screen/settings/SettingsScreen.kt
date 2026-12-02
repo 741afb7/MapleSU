@@ -110,8 +110,10 @@ fun SettingPager(
     )
 
     when (LocalUiMode.current) {
-        UiMode.Miuix -> SettingPagerMiuix(uiState, actions, bottomInnerPadding, appearanceOnly, onBack, miuixListState, miuixTopBarState)
-        UiMode.Material -> SettingPagerMaterial(uiState, actions, bottomInnerPadding, appearanceOnly, onBack, materialScrollState, materialTopBarState)
+        UiMode.Miuix -> SettingPagerMiuix(uiState, actions, bottomInnerPadding, appearanceOnly, onBack, miuixListState, miuixTopBarState,
+            isCurrentPage = isCurrentPage)
+        UiMode.Material -> SettingPagerMaterial(uiState, actions, bottomInnerPadding, appearanceOnly, onBack, materialScrollState, materialTopBarState,
+            isCurrentPage = isCurrentPage)
     }
 
     if (!appearanceOnly) {

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -27,7 +26,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
@@ -53,14 +51,11 @@ import com.maplesu.core.ui.component.material.ExpressiveScaffold
 import com.maplesu.core.ui.component.material.SegmentedColumn
 import com.maplesu.core.ui.component.material.SegmentedListItem
 import com.maplesu.core.ui.component.material.SegmentedSwitchItem
-import com.maplesu.core.ui.component.material.SnackBarHost
 import com.maplesu.core.ui.component.material.TopBarBackButton
 import com.maplesu.core.ui.component.material.expressiveTopAppBarColors
 import com.maplesu.core.ui.component.statustag.StatusTag
 import com.maplesu.core.ui.util.ownerNameForUid
-import com.maplesu.core.ui.util.suStateLabel
 import com.maplesu.core.ui.viewmodel.SuperUserViewModel
-import dev.maplesu.manager.runtime.State
 
 /**
  * @author weishu
@@ -70,7 +65,6 @@ import dev.maplesu.manager.runtime.State
 fun AppProfileScreenMaterial(
     state: AppProfileUiState,
     actions: AppProfileActions,
-    snackBarHost: SnackbarHostState,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
 
@@ -88,7 +82,6 @@ fun AppProfileScreenMaterial(
                 onRestartApp = actions.onRestartApp,
             )
         },
-        snackbarHost = { SnackBarHost(hostState = snackBarHost, modifier = Modifier.safeDrawingPadding()) },
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
     ) { paddingValues ->
         if (state.isLoading || state.loadFailed) {
@@ -99,10 +92,6 @@ fun AppProfileScreenMaterial(
             ) {
                 if (state.isLoading) LoadingIndicator()
                 else {
-                    Text(stringResource(R.string.failed_to_load_app_profile).format(state.appGroup.primary.label))
-                    state.diagnostic?.let {
-                        TextButton(onClick = actions.onShowDiagnostic) { Text(stringResource(R.string.ui_polish_diagnostics_show)) }
-                    }
                     TextButton(onClick = actions.onRetry) { Text(stringResource(R.string.network_retry)) }
                 }
             }
@@ -138,11 +127,9 @@ fun AppProfileScreenMaterial(
             isUidGroup = state.isUidGroup,
             isSpecialApp = state.appGroup.primary.special,
             affectedApps = state.appGroup.apps,
-            suState = state.suState,
             isSaving = state.isSaving,
-            diagnostic = state.diagnostic,
-            onShowDiagnostic = actions.onShowDiagnostic,
-            onRetry = actions.onRetry,
+            canRetryApply = state.canRetryApply,
+            onRetryApply = actions.onRetryApply,
             onProfileChange = actions.onProfileChange,
         )
     }
@@ -162,18 +149,16 @@ private fun AppProfileInner(
     isUidGroup: Boolean = false,
     isSpecialApp: Boolean = false,
     affectedApps: List<SuperUserViewModel.AppInfo> = emptyList(),
-    suState: State = State.NOT_AUTHORIZED,
     isSaving: Boolean = false,
-    diagnostic: AppProfileDiagnostic? = null,
-    onShowDiagnostic: () -> Unit = {},
-    onRetry: () -> Unit = {},
+    canRetryApply: Boolean = false,
+    onRetryApply: () -> Unit = {},
     onProfileChange: (Natives.Profile) -> Unit,
 ) {
     val isRootGranted = !isSpecialApp && profile.allowSu
     val userId = appUid / 100000
     val appId = appUid % 100000
 
-    Column(modifier = modifier.padding(bottom = 6.dp + 48.dp + 6.dp /* SnackBar height */)) {
+    Column(modifier = modifier.padding(bottom = 16.dp)) {
         SegmentedColumn(
             modifier = Modifier
                 .fillMaxWidth()
@@ -229,27 +214,16 @@ private fun AppProfileInner(
                     SegmentedSwitchItem(
                         icon = Icons.Filled.Security,
                         title = stringResource(id = R.string.superuser),
-                        // The switch only records the grant. Whether a copy was delivered and
-                        // whether a bare `su` already resolves are separate facts, and this is
-                        // the one place a user can see them for this application.
-                        summary = stringResource(if (isSaving) R.string.ui_editing_saving_authorization else suStateLabel(suState)),
                         checked = isRootGranted,
                         enabled = !isSaving,
                         onCheckedChange = { onProfileChange(profile.copy(allowSu = it)) },
                     )
                 }
-                diagnostic?.let { issue -> add {
-                    SegmentedListItem(
-                        onClick = onShowDiagnostic,
-                        headlineContent = { Text(issue.title) },
-                        supportingContent = { Text(stringResource(R.string.ui_polish_diagnostics_show)) },
-                        trailingContent = {
-                            TextButton(onClick = onRetry, enabled = !isSaving) {
-                                Text(stringResource(R.string.work_mode_recheck))
-                            }
-                        },
-                    )
-                } }
+                if (canRetryApply) add {
+                    TextButton(onClick = onRetryApply, enabled = !isSaving, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.network_retry))
+                    }
+                }
             }
         )
 

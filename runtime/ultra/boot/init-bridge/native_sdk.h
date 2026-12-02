@@ -13,6 +13,9 @@
  * values, not prctl user pointers and not an L3 control subject. */
 int msu_boot_sdk_native_start(const struct msu_boot_sdk_layout *layout);
 int msu_boot_sdk_native_abort(void);
+int msu_boot_sdk_legacy_credential(char output[49]);
+void msu_boot_sdk_legacy_task_retired(struct task_struct *task);
+void msu_boot_sdk_legacy_authority_retired(void);
 int msu_init_bridge_host_start(unsigned long image, const void *append,
     unsigned int bytes);
 int msu_init_bridge_deployment_namespace(char output[16]);

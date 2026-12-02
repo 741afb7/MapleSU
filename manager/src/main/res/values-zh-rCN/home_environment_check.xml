@@ -18,4 +18,7 @@
     <string name="home_ultra_observation_unconfirmed_summary">Ultra 已安装，当前组件状态尚待确认。点击前往设置检查。</string>
     <string name="home_ultra_observation_failed_summary">Ultra 状态读取发生异常。点击前往设置检查状态或修复。</string>
     <string name="home_ultra_observation_detail">%1$s\n%2$s</string>
+    <string name="home_ultra_observation_root_failed_summary">Ultra Root 命令执行失败。点击前往设置，使用“安装 / 恢复”检查并恢复运行组件。</string>
+    <string name="home_ultra_observation_su_failed_summary">Ultra SU 命令执行失败。点击前往设置，使用“安装 / 恢复”检查并恢复运行组件。</string>
+    <string name="home_ultra_observation_sdk_failed_summary">Ultra SDK 组件发生故障。点击前往设置，使用“安装 / 恢复”检查并恢复运行组件。</string>
 </resources>

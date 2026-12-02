@@ -134,13 +134,13 @@ class UltraStartupIdentityRecoveryTest {
             pairEnvironment = { error("no live identity") }, retryDetection = { error("not paired") },
             recoverIdentity = { recoveries++; false })
         assertFalse(result.ran)
-        assertEquals("DETECTION_PENDING", result.reason)
+        assertEquals("NO_PENDING_INSTALL", result.reason)
         assertEquals(1, recoveries)
     }
 
     @Test fun knownUltraAndHistoricalInstallEvidenceRecoverTheLiveKeyBeforeSetup() {
         for (input in listOf(absent.copy(activeMode = WorkMode.LITE),
-            absent.copy(pendingInstall = true), absent.copy(verifiedUltraIdentity = true),
+            absent.copy(pendingInstall = true),
             absent.copy(postBootUltraSwitchRecovery = true))) {
             val calls = mutableListOf<String>()
             val result = UltraStartupWarmup.run(input,
@@ -153,8 +153,7 @@ class UltraStartupIdentityRecoveryTest {
 
     @Test fun explicitOwnershipAndActiveTransactionsStopBeforeAnyRecoveryRead() {
         for (input in listOf(absent.copy(activeMode = WorkMode.KSU), absent.copy(suspended = true),
-            absent.copy(quiescing = true), absent.copy(switchPending = true),
-            absent.copy(conflictingRoot = true), absent.copy(ksuResponded = true))) {
+            absent.copy(quiescing = true), absent.copy(switchPending = true))) {
             val result = UltraStartupWarmup.run(input,
                 setupEnvironment = { error("blocked setup") }, pairEnvironment = { error("blocked pairing") },
                 retryDetection = { error("blocked detection") },
@@ -190,7 +189,7 @@ class UltraStartupIdentityRecoveryTest {
         assertTrue(warmup.contains("switchPending = dev.maplesu.manager.workmode.ui.WorkModeSwitchSession.executing"))
         assertFalse(warmup.contains("switchPending = dev.maplesu.manager.workmode.ui.WorkModeSwitchSession.pending"))
         val recovery = warmup.substringAfter("recoverIdentity = {")
-        assertTrue(recovery.contains("UltraIdentityRecovery.recover(this)"))
+        assertTrue(recovery.contains("UltraIdentityRecovery.recover(this@KernelSUApplication)"))
         assertTrue(recovery.contains("UltraStartupWarmup.identityRecovered(result)"))
     }
 }

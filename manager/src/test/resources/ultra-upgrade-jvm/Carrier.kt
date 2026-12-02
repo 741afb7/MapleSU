@@ -7,14 +7,23 @@ data class InstallerSnapshot(val slotSuffix: String = "_a", val kernelRelease: S
     val firmware: String = "fixture-firmware", val partitions: Map<String, String> = mapOf("boot" to "boot-sha"))
 class TaskStatus(private val state: String) { fun getString(key: String): String? = if (key == "state") state else null }
 data class InstalledUltraCarrier(val bootId: String, val updateRequired: Boolean = false)
+data class UltraKernelUpdatePreflight(val partition: String, val snapshot: InstallerSnapshot, val required: Boolean)
 object UltraKernelEnvironmentUpgrade {
+    fun preflight(context: Context): UltraKernelUpdatePreflight {
+        val observed = InstallerServiceClient.observeBootChain(context)
+        return UltraKernelUpdatePreflight(
+            Fixture.carrierPartition ?: error("INSTALLER_CARRIER_UNAVAILABLE"), observed, required(context))
+    }
     fun observeInstalled(context: Context): InstalledUltraCarrier? = null
     fun required(context: Context): Boolean { Fixture.calls += "carrier"; Fixture.onCarrier?.invoke(); return Fixture.kernelRequired }
-    fun signingOptions(context: Context): LenovoSigningOptions {
+    fun signingOptions(context: Context, preflight: UltraKernelUpdatePreflight? = null): LenovoSigningOptions {
         Fixture.calls += "kernel-signing"; Fixture.onKernelSigning?.invoke(); return LenovoSigningOptions()
     }
 }
 object InstallerServiceClient {
+    fun <T> withActionScope(block: () -> T): T = block()
+    fun installedPartition(context: Context, observed: InstallerSnapshot): String =
+        Fixture.carrierPartition ?: error("INSTALLER_CARRIER_UNAVAILABLE")
     fun observeBootChain(context: Context): InstallerSnapshot {
         Fixture.calls += "kernel-observe"; Fixture.onKernelObserve?.invoke(); return Fixture.kernelSnapshot
     }

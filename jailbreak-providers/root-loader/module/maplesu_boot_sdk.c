@@ -5,6 +5,14 @@
 #include "native_sdk.h"
 #include "preinit.h"
 #include "manager_resident_host.h"
+#include "manager_installation_state.h"
+#include "manager_management.h"
+#include "manager_dynamic_layout.h"
+#include <linux/semaphore.h>
+#include <linux/slab.h>
+#include <linux/spinlock.h>
+#include <linux/random.h>
+#include <linux/workqueue.h>
 #if MSU_INIT_BRIDGE_CFI_LEGACY
 #include "native_legacy_cfi.h"
 #endif
@@ -140,12 +148,25 @@ static uptr native_execve, kernel_base, arena, avc_result;
 static uptr native_avc;
 #endif
 static unsigned char probe[MSU_BOOT_SDK_PROBE_BYTES] __attribute__((aligned(8)));
-#ifndef MSU_BOOT_SDK_NATIVE
-/* L3's separately selected historical control protocol. Native Ultra never
- * generates, binds, compares or delivers this credential. */
+/* The native dialect is issued only to an authenticated real-Root worker.
+ * Every native packet still authenticates the current Root task. */
 static char root_key[MSU_BOOT_SDK_KEY_BYTES + 1];
+#ifndef MSU_BOOT_SDK_NATIVE
 static char original_root_key[MSU_BOOT_SDK_KEY_BYTES + 1];
 static u32 stage_busy;
+#else
+static int legacy_credential_error = -EAGAIN;
+/* A JIT may leave its kernel stack through do_exit(). The gate has no mutex
+ * owner; the task-owned packet below can release it from exit cleanup. */
+static struct semaphore native_legacy_gate = __SEMAPHORE_INITIALIZER(native_legacy_gate, 1);
+static DEFINE_RAW_SPINLOCK(native_legacy_packet_lock);
+static struct {
+    struct task_struct *task;
+    void *lease;
+    uptr held_cred;
+    struct msu_legacy_resource_authority authority;
+    bool abandoned;
+} native_legacy_packet;
 #endif
 static u32 state, control_busy;
 #ifdef MSU_BOOT_SDK_NATIVE
@@ -207,10 +228,15 @@ static u32 sdk_execve_offset, sdk_filldir_offset, sdk_audit_offset, sdk_seccomp_
 #define MSU_BS_KP_PRE sdk_layout.kp_pre
 #define MSU_BS_KP_ADDR sdk_layout.kp_addr
 #define MSU_BS_REGS_PC sdk_layout.regs_pc
-struct stage { uptr address; u32 bytes, pages, written, quarantined; };
-#if MSU_BS_ENVIRONMENT || !defined(MSU_BOOT_SDK_NATIVE)
-static struct stage stages[64];
+struct stage {
+    uptr address;
+    u32 bytes, pages, written, quarantined;
+#ifdef MSU_BOOT_SDK_NATIVE
+    struct msu_legacy_resource_authority authority;
+    struct task_struct *executing_task;
 #endif
+};
+static struct stage stages[64];
 #if MSU_BS_ENVIRONMENT
 static void (*release_module)(const void *);
 static MSU_PH_NOCFI void sdk_module_free(const void *);
@@ -226,16 +252,14 @@ static uptr sdk_current_task(void)
     return task;
 #endif
 }
-#ifndef MSU_BOOT_SDK_NATIVE
 static uptr sdk_current_cred(void)
 {
 #ifdef MSU_BOOT_SDK_NATIVE
-    return (uptr)current_cred();
+    return (uptr)msu_dynamic_current_cred();
 #else
     return *(const volatile uptr *)(sdk_current_task() + MSU_BS_TASK_CRED);
 #endif
 }
-#endif
 static void zero(void *at, unsigned long bytes)
 {
     unsigned char *p = at;
@@ -308,7 +332,6 @@ int msu_boot_sdk_avc_redirect(struct pt_regs *regs)
 }
 /* Every request receives a fresh task cred before saved-ID replies are written.
  * The SDK also prepares its thread; this covers helper and fork boundaries. */
-#ifndef MSU_BOOT_SDK_NATIVE
 static MSU_PH_NOCFI int private_cred(void)
 {
     void *cred = prepare_cred();
@@ -322,18 +345,53 @@ static MSU_PH_NOCFI void put_held_cred(uptr cred)
     if (last)
         drop_cred((void *)cred);
 }
+#ifdef MSU_BOOT_SDK_NATIVE
+static void native_legacy_hold_reply(uptr cred)
+{
+    unsigned long flags;
+    raw_spin_lock_irqsave(&native_legacy_packet_lock, flags);
+    native_legacy_packet.held_cred = cred;
+    raw_spin_unlock_irqrestore(&native_legacy_packet_lock, flags);
+}
+static void native_legacy_put_reply(uptr cred)
+{
+    unsigned long flags;
+    raw_spin_lock_irqsave(&native_legacy_packet_lock, flags);
+    native_legacy_packet.held_cred = 0;
+    raw_spin_unlock_irqrestore(&native_legacy_packet_lock, flags);
+    put_held_cred(cred);
+}
+static void native_legacy_packet_release(void)
+{
+    struct task_struct *task;
+    unsigned long flags;
+    raw_spin_lock_irqsave(&native_legacy_packet_lock, flags);
+    task = native_legacy_packet.task;
+    zero(&native_legacy_packet, sizeof native_legacy_packet);
+    raw_spin_unlock_irqrestore(&native_legacy_packet_lock, flags);
+    msu_dynamic_put_task_struct(task);
+    up(&native_legacy_gate);
+}
+#else
+#define native_legacy_hold_reply(cred) ((void)0)
+#define native_legacy_put_reply put_held_cred
+#endif
 static void reply(u64 value)
 {
     msu_sdk_store((unsigned char *)sdk_current_cred() + MSU_BS_CRED_SUID, value, 8);
 }
-#endif
-#if MSU_BS_ENVIRONMENT || !defined(MSU_BOOT_SDK_NATIVE)
 static struct stage *owned(uptr address)
 {
     unsigned int n;
     for (n = 0; n < 64; ++n)
         if (stages[n].address && address >= stages[n].address &&
-            address - stages[n].address < stages[n].bytes) return &stages[n];
+            address - stages[n].address <
+#ifdef MSU_BOOT_SDK_NATIVE
+                (unsigned long)stages[n].pages * MSU_BS_PAGE_BYTES
+#else
+                stages[n].bytes
+#endif
+            ) return &stages[n];
     return (void *)0;
 }
 static MSU_PH_NOCFI int discard(struct stage *s)
@@ -342,9 +400,146 @@ static MSU_PH_NOCFI int discard(struct stage *s)
     s->quarantined = 1;
     if (memory_nx(s->address, s->pages) || memory_rw(s->address, s->pages)) return -5;
     release((void *)s->address);
+#ifdef MSU_BOOT_SDK_NATIVE
+    if (s->executing_task) msu_dynamic_put_task_struct(s->executing_task);
+#endif
     zero(s, sizeof *s);
     return 0;
 }
+#ifdef MSU_BOOT_SDK_NATIVE
+static struct stage *owned_current(uptr address)
+{
+    struct stage *s = owned(address);
+    const struct msu_legacy_resource_authority *caller = &native_legacy_packet.authority;
+    if (!s || !msu_management_legacy_resource_live(caller) ||
+        !msu_management_legacy_resource_live(&s->authority)) return NULL;
+    /* A real Root worker may use a live Owner's resource without changing its
+     * ownership. Owner callers remain bound to their original fullUID/epoch. */
+    return !caller->principal_uid ||
+        (caller->principal_uid == s->authority.principal_uid &&
+         caller->epoch == s->authority.epoch) ? s : NULL;
+}
+struct native_legacy_retired_range {
+    uptr address;
+    unsigned long bytes;
+    struct native_legacy_retired_range *next;
+};
+static struct native_legacy_retired_range *native_legacy_retired_ranges;
+static bool native_legacy_range_covers(uptr address, unsigned long bytes,
+    uptr inner, unsigned long inner_bytes)
+{
+    return inner >= address && inner_bytes <= bytes && inner - address <= bytes - inner_bytes;
+}
+static bool native_legacy_retired(uptr address)
+{
+    struct native_legacy_retired_range *range;
+    for (range = native_legacy_retired_ranges; range; range = range->next)
+        if (address >= range->address && address - range->address < range->bytes) return true;
+    return false;
+}
+/* Only real allocation reuse retires an old range record. Partial overlap
+ * leaves the old record in place; the live ledger takes precedence over it. */
+static void native_legacy_range_reused(uptr address, unsigned long bytes)
+{
+    struct native_legacy_retired_range **link = &native_legacy_retired_ranges;
+    while (*link) {
+        struct native_legacy_retired_range *range = *link;
+        if (native_legacy_range_covers(address, bytes, range->address, range->bytes)) {
+            *link = range->next;
+            kfree(range);
+        } else link = &range->next;
+    }
+}
+static int native_legacy_retire_stage(struct stage *s)
+{
+    struct native_legacy_retired_range *range;
+    unsigned long bytes = (unsigned long)s->pages * MSU_BS_PAGE_BYTES;
+    for (range = native_legacy_retired_ranges; range; range = range->next)
+        if (native_legacy_range_covers(range->address, range->bytes, s->address, bytes))
+            return discard(s);
+    /* Keep the original allocation if its retirement cannot be recorded. An
+     * old SDK background worker may still send its legitimate final free. */
+    range = kzalloc(sizeof(*range), GFP_KERNEL);
+    if (!range) { s->quarantined = 1; return -ENOMEM; }
+    range->address = s->address;
+    range->bytes = bytes;
+    if (discard(s)) { kfree(range); return -EIO; }
+    native_legacy_range_reused(range->address, range->bytes);
+    range->next = native_legacy_retired_ranges;
+    native_legacy_retired_ranges = range;
+    return 0;
+}
+static void native_legacy_reap(struct work_struct *work)
+{
+    unsigned int n;
+    (void)work;
+    down(&native_legacy_gate);
+    for (n = 0; n < 64; ++n) {
+        struct stage *s = &stages[n];
+        if (s->address && !msu_management_legacy_resource_live(&s->authority))
+            (void)native_legacy_retire_stage(s);
+    }
+    up(&native_legacy_gate);
+}
+static DECLARE_WORK(native_legacy_reap_work, native_legacy_reap);
+void msu_boot_sdk_legacy_authority_retired(void)
+{
+    /* Owner invalidation invokes this after dropping the management table lock.
+     * Reaping waits for the packet gate, so code still executing is retained. */
+    schedule_work(&native_legacy_reap_work);
+}
+/* Exit has already detached management authority. Consume the held BEGIN
+ * reference even though END now returns ESTALE. Provider scope references have
+ * their own task-exit ledger and must not be put from this worker's task. */
+static void native_legacy_abandon(struct work_struct *work)
+{
+    struct task_struct *task;
+    void *lease;
+    uptr cred;
+    unsigned long flags;
+    unsigned int n;
+    (void)work;
+    raw_spin_lock_irqsave(&native_legacy_packet_lock, flags);
+    if (!native_legacy_packet.abandoned) {
+        raw_spin_unlock_irqrestore(&native_legacy_packet_lock, flags);
+        return;
+    }
+    task = native_legacy_packet.task;
+    lease = native_legacy_packet.lease;
+    cred = native_legacy_packet.held_cred;
+    native_legacy_packet.lease = NULL;
+    native_legacy_packet.held_cred = 0;
+    raw_spin_unlock_irqrestore(&native_legacy_packet_lock, flags);
+    if (lease) (void)msu_management_legacy_packet_end(lease);
+    if (cred) put_held_cred(cred);
+    for (n = 0; n < 64; ++n) {
+        struct stage *s = &stages[n];
+        /* raw ALLOC is also persistent module data. Only a stage that entered
+         * EXEC belonged to the abandoned kernel stack; creator exit does not
+         * end the lifetime of the module's other allocations. */
+        if (s->address && !msu_management_legacy_resource_live(&s->authority))
+            (void)native_legacy_retire_stage(s);
+        else if (s->executing_task == task) (void)discard(s);
+    }
+    native_legacy_packet_release();
+}
+static DECLARE_WORK(native_legacy_abandon_work, native_legacy_abandon);
+void msu_boot_sdk_legacy_task_retired(struct task_struct *task)
+{
+    unsigned long flags;
+    bool abandoned;
+    raw_spin_lock_irqsave(&native_legacy_packet_lock, flags);
+    abandoned = native_legacy_packet.task == task &&
+        (MSU_DYN_FIELD(task, task_struct, flags) & PF_EXITING);
+    if (abandoned) native_legacy_packet.abandoned = true;
+    raw_spin_unlock_irqrestore(&native_legacy_packet_lock, flags);
+    if (abandoned) schedule_work(&native_legacy_abandon_work);
+    /* A successful exec tracepoint may return through the original JIT stack.
+     * Its packet owns the code until it actually returns or reaches do_exit. */
+}
+
+#else
+#define owned_current owned
 #endif
 #if MSU_BS_ENVIRONMENT
 /* SDK free_kernel_mem() calls module_memfree or execmem_free through a JIT,
@@ -354,13 +549,16 @@ static MSU_PH_NOCFI void sdk_module_free(const void *address)
 {
     struct stage *s = owned((uptr)address);
     if (s) {
+        if (s != owned_current((uptr)address)) return;
         if (s->address == (uptr)address) (void)discard(s);
         return;
     }
+#ifdef MSU_BOOT_SDK_NATIVE
+    if (native_legacy_retired((uptr)address)) return;
+#endif
     release_module(address);
 }
 #endif
-#ifndef MSU_BOOT_SDK_NATIVE
 struct sdk_legacy_scope {
     const struct maplesu_legacy_hook_provider *provider;
     void *lease;
@@ -428,12 +626,28 @@ static MSU_PH_NOCFI u64 execute(struct stage *s, unsigned char *packet)
     if (memory_ro(s->address, s->pages) || memory_x(s->address, s->pages)) goto out;
     flush_code(s->address, s->address + s->bytes);
     cred = (uptr)hold_cred((void *)sdk_current_task());
-    legacy_scope_begin(&scope);
+    native_legacy_hold_reply(cred);
+    {
+        int scope_error = legacy_scope_begin(&scope);
+#ifdef MSU_BOOT_SDK_NATIVE
+        if (scope_error) { native_legacy_put_reply(cred); goto out; }
+#else
+        (void)scope_error;
+#endif
+    }
+#ifdef MSU_BOOT_SDK_NATIVE
+    s->executing_task = current;
+    msu_dynamic_get_task_struct(s->executing_task);
+#endif
 #if defined(MSU_BOOT_SDK_NATIVE) && MSU_INIT_BRIDGE_CFI_LEGACY
     /* The volatile typed call performs the real compiler cfi-icall check. */
     msu_sdk_legacy_call(s->address, packet, (void *)(cred + MSU_BS_CRED_SUID));
 #else
     ((jit_call)(arena + MSU_SDK_CODE_ENTRY))(s->address, packet, (void *)(cred + MSU_BS_CRED_SUID));
+#endif
+#ifdef MSU_BOOT_SDK_NATIVE
+    msu_dynamic_put_task_struct(s->executing_task);
+    s->executing_task = NULL;
 #endif
     /* A JIT may itself commit credentials. Keep its reply object alive, then
      * copy the result into another private cred when the current one changed. */
@@ -444,7 +658,7 @@ static MSU_PH_NOCFI u64 execute(struct stage *s, unsigned char *packet)
         if (private_cred()) result = (u64)-19999;
         else *(u32 *)(sdk_current_cred() + MSU_BS_CRED_SECUREBITS) = securebits;
     }
-    put_held_cred(cred);
+    native_legacy_put_reply(cred);
 out:
     if (discard(s)) result = (u64)-19999;
     return result;
@@ -466,11 +680,21 @@ static MSU_PH_NOCFI u64 dispatch(unsigned char *packet)
         address = (uptr)allocate((unsigned long)pages * MSU_BS_PAGE_BYTES);
         if (!address) return 0;
         s = &stages[n]; s->address = address; s->bytes = bytes; s->pages = pages;
+#ifdef MSU_BOOT_SDK_NATIVE
+        s->authority = native_legacy_packet.authority;
+#endif
         if (memory_nx(address, pages)) { (void)discard(s); return (u64)-19999; }
         zero((void *)address, (unsigned long)pages * MSU_BS_PAGE_BYTES);
+#ifdef MSU_BOOT_SDK_NATIVE
+        native_legacy_range_reused(address, (unsigned long)pages * MSU_BS_PAGE_BYTES);
+#endif
         return address;
     case 0x31:
         s = owned(address);
+#ifdef MSU_BOOT_SDK_NATIVE
+        if (!s && native_legacy_retired(address)) return (u64)-19999;
+#endif
+        if (s && s != owned_current(address)) return (u64)-19999;
         if (s && s->quarantined) return (u64)-19999;
         /* KMP_RW also updates retained SDK data and live kernel state. Keep the
          * measured nofault helper's protection checks instead of a raw store. */
@@ -478,9 +702,14 @@ static MSU_PH_NOCFI u64 dispatch(unsigned char *packet)
         if (s && address - s->address == s->written) ++s->written;
         return 0;
     case 0x32:
+        s = owned(address);
+#ifdef MSU_BOOT_SDK_NATIVE
+        if (!s && native_legacy_retired(address)) return (u64)-19999;
+#endif
+        if (s && s != owned_current(address)) return (u64)-19999;
         return read_kernel(&value, (const void *)address, 1) ? (u64)-19999 : value;
     case 0x33:
-        s = owned(address);
+        s = owned_current(address);
         /* The pinned executor submits page-rounded bytes after copying only its
          * instructions. The remainder is initialized by allocation, not upload. */
         if (!s || s->quarantined || s->address != address || !s->written || (s->written & 3) ||
@@ -489,7 +718,7 @@ static MSU_PH_NOCFI u64 dispatch(unsigned char *packet)
         return execute(s, packet);
     case 0x34: return address;
     case 0x35:
-        s = owned(address);
+        s = owned_current(address);
         return s && s->address == address && !discard(s) ? 0 : (u64)-19999;
     default: return (u64)-19999;
     }
@@ -668,8 +897,60 @@ delivery_failed:
     if (scope.lease) legacy_provider_put(scope.lease);
     return MAPLESU_REQUEST_STATUS_FAULT;
 }
-#endif
 #ifdef MSU_BOOT_SDK_NATIVE
+static int native_legacy_root_current(void)
+{
+    return msu_dynamic_current_user_ns() == &init_user_ns &&
+        !__kuid_val(msu_dynamic_current_uid()) && !__kuid_val(msu_dynamic_current_euid()) &&
+        msu_dynamic_current_cred() == msu_dynamic_current_real_cred();
+}
+static long native_legacy_request(unsigned char *packet)
+{
+    u64 result = (u64)-19999;
+    int error;
+    void *lease = NULL;
+    long status;
+    unsigned long flags;
+    if (down_interruptible(&native_legacy_gate)) return -EINTR;
+    msu_dynamic_get_task_struct(current);
+    raw_spin_lock_irqsave(&native_legacy_packet_lock, flags);
+    native_legacy_packet.task = current;
+    raw_spin_unlock_irqrestore(&native_legacy_packet_lock, flags);
+    error = msu_management_legacy_packet_begin(&lease);
+    if (error && error != -ENOENT) { status = error; goto release; }
+    raw_spin_lock_irqsave(&native_legacy_packet_lock, flags);
+    native_legacy_packet.lease = lease;
+    raw_spin_unlock_irqrestore(&native_legacy_packet_lock, flags);
+    error = msu_management_legacy_resource_capture(lease, &native_legacy_packet.authority);
+    if (error) { status = error; goto end; }
+    if (packet[66] == MAPLESU_REQUEST_SELECTOR_FLAG && packet[67] == MAPLESU_REQUEST_SELECTOR_SUB) {
+        status = request_v2((uptr)msu_sdk_le(packet + 76, 8));
+    } else {
+        error = private_cred();
+        if (!error) { result = dispatch(packet); reply(result); }
+        status = error ? error : -ENOENT;
+    }
+end:
+    if (lease) {
+        raw_spin_lock_irqsave(&native_legacy_packet_lock, flags);
+        native_legacy_packet.lease = NULL;
+        raw_spin_unlock_irqrestore(&native_legacy_packet_lock, flags);
+        error = msu_management_legacy_packet_end(lease);
+        if (error) { reply((u64)-19999); status = error; }
+    }
+release:
+    native_legacy_packet_release();
+    return status;
+}
+int msu_boot_sdk_legacy_credential(char output[49])
+{
+    if (!output) return -EINVAL;
+    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) != MSU_BOOT_SDK_READY) return -EAGAIN;
+    if (legacy_credential_error) return legacy_credential_error;
+    if (!native_legacy_root_current()) return -EPERM;
+    memcpy(output, root_key, sizeof(root_key));
+    return 0;
+}
 static long preinit_original_execve(const void *args)
 {
     return msu_sdk_call_original(native_execve, args);
@@ -692,6 +973,7 @@ static MSU_PH_NOCFI __attribute__((__noinline__)) long sdk_execve(const void *ar
     char owner_name[86];
     long preinit_result;
     if (msu_preinit_execve(args, preinit_original_execve, &preinit_result)) return preinit_result;
+    if (msu_installation_bootstrap_execve(args, preinit_original_execve, &preinit_result)) return preinit_result;
 #endif
     /* ARM64 malloc may tag the filename's top byte. The generic nofault copy
      * must receive its user address; native passthrough retains the original.
@@ -711,6 +993,14 @@ static MSU_PH_NOCFI __attribute__((__noinline__)) long sdk_execve(const void *ar
                     int result = msu_manager_resident_dispatch(owner_name);
                     zero(owner_name, sizeof owner_name);
                     return result;
+                }
+                if (length == 84 && !legacy_credential_error) {
+                    int matched = msu_sdk_decode((unsigned char *)owner_name, root_key);
+                    if (matched) {
+                        long result = matched == 1 ? native_legacy_request((unsigned char *)owner_name) : -EINVAL;
+                        zero(owner_name, sizeof owner_name);
+                        return result;
+                    }
                 }
                 break;
             }
@@ -1067,6 +1357,22 @@ static MSU_PH_NOCFI int bootstrap(void)
 #else
     for (n = 0; n < 16; ++n) metadata[14 + n] = root_key[n];
 #endif
+#ifdef MSU_BOOT_SDK_NATIVE
+    legacy_credential_error = error ? error : -EOPNOTSUPP;
+    if (!error) {
+        static const char legacy_alphabet[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        unsigned char legacy_random[MSU_BOOT_SDK_KEY_BYTES];
+        long legacy_delta = (long)((uptr)metadata -
+            (arena + ((uptr)msu_sdk_call_blr - (uptr)MSU_SDK_CODE_START)));
+        get_random_bytes(legacy_random, sizeof legacy_random);
+        for (n = 0; n < sizeof legacy_random; ++n)
+            root_key[n] = legacy_alphabet[legacy_random[n] % 62];
+        zero(legacy_random, sizeof legacy_random);
+        if (!msu_sdk_bind_namespace_key(root_key, (const char *)metadata + 14, legacy_delta))
+            legacy_credential_error = 0;
+        else zero(root_key, sizeof root_key);
+    }
+#endif
     for (n = 0; n < 5; ++n) metadata[30 + n] = (const unsigned char[]){'/','i','n','i','t'}[n];
 #if MSU_BS_ENVIRONMENT
     if (sdk_layout.environment) {
@@ -1290,8 +1596,13 @@ MSU_PH_NOCFI int msu_boot_sdk_init(uptr (*lookup)(const char *), int (*subject)(
     RESOLVE(prepare_cred, "prepare_creds"); RESOLVE(commit_cred, "commit_creds");
     RESOLVE(hold_cred, "get_task_cred"); RESOLVE(drop_cred, "__put_cred");
     native_execve = lookup_name("__arm64_sys_execve"); kernel_base = lookup_name("_text");
+#ifdef MSU_BOOT_SDK_NATIVE
+    legacy_provider_get = maplesu_legacy_hook_provider_get;
+    legacy_provider_put = maplesu_legacy_hook_provider_put;
+#else
     RESOLVE(legacy_provider_get, "maplesu_legacy_hook_provider_get");
     RESOLVE(legacy_provider_put, "maplesu_legacy_hook_provider_put");
+#endif
     if (legacy_provider_get && legacy_provider_put) {
         sdk_request_descriptor.legacy.magic = MAPLESU_LEGACY_HOOK_METADATA_MAGIC;
         sdk_request_descriptor.legacy.schema = MAPLESU_LEGACY_HOOK_SCHEMA;

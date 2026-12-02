@@ -8,7 +8,6 @@
 #include <linux/irqflags.h>
 #include <linux/mm.h>
 #include <linux/preempt.h>
-#include <linux/security.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/task_work.h>
@@ -17,6 +16,7 @@
 #include <asm/ptrace.h>
 #include "manager_dynamic_layout.h"
 #include "manager_ksu_compat.h"
+#include "manager_credential_profile.h"
 #include "manager_su_runtime_factory.h"
 #include "manager_resident_host.h"
 #include "su_install_registry.h"
@@ -159,7 +159,7 @@ static long msu_ksu_ioctl(struct file *file, unsigned int command, unsigned long
     struct msu_ksu_compat_info info = { MSU_KSU_COMPAT_VERSION, 0, 0, 0 };
     struct msu_ksu_compat_uid uid;
     enum msu_su_non_root_umount_policy policy;
-    u32 appid = MSU_KSU_COMPAT_INVALID_APPID, sid = 0, root_sid = 0;
+    u32 appid = MSU_KSU_COMPAT_INVALID_APPID;
     bool granted = false;
     void __user *output = (void __user *)argument;
     size_t size;
@@ -186,12 +186,10 @@ static long msu_ksu_ioctl(struct file *file, unsigned int command, unsigned long
         granted = true;
         policy = MSU_SU_NON_ROOT_UMOUNT_DISABLED;
     }
-    if (!uid.uid && command == MSU_KSU_COMPAT_UID_GRANTED_ROOT) {
-        error = security_secctx_to_secid("u:r:ksu:s0", sizeof("u:r:ksu:s0") - 1, &root_sid);
-        if (error) return error;
-        security_cred_getsecid(msu_dynamic_current_cred(), &sid);
-        granted = root_sid && sid == root_sid;
-    }
+#ifdef MSU_BOOT_SDK_NATIVE
+    if (command == MSU_KSU_COMPAT_UID_GRANTED_ROOT && !uid.uid)
+        granted = msu_native_root_subject_current();
+#endif
     uid.value = command == MSU_KSU_COMPAT_UID_GRANTED_ROOT ? granted :
         policy == MSU_SU_NON_ROOT_UMOUNT_ENABLED;
     error = msu_su_runtime_ksu_validate(descriptor->fence);

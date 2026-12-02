@@ -84,7 +84,6 @@ class HiddenModeDeps(
     val root: HiddenRootRunner,
     val suAuth: HiddenSuAuth,
     val state: HiddenStatePort,
-    val rootAvailable: () -> Boolean = { true },
     /**
      * 撤销授权所需的**身份材料**（App 作用域 androidId + 包名 + uid）。
      *
@@ -106,7 +105,7 @@ class HiddenModeDeps(
  * KSU 永不触碰 Ultra 通道。模式未判定/不支持 → BACKEND_UNAVAILABLE（fail-closed）。
  *
  * 步骤映射（成功保留原有 5 步；终检与移除失败独立报告，避免覆盖写入状态）：
- * - `precheck`：root 通道自检 + PackageManager 宿主事实 + [ParasitePolicy] 过滤 + 陈旧备份守卫；
+ * - `precheck`：PackageManager 宿主事实 + [ParasitePolicy] 过滤 + 陈旧备份守卫；
  * - `host_so`：备份宿主原 so（sha/权限/label）→ root 注入 loader → addSuAuth + 回读；
  * - `webui_start`：RecoveryBundle（APK + webui.conf）→ 落盘启动脚本 → 拉起 daemon；
  * - `webui_ping`：真实 HTTP 取页（不是端口 connect）；
@@ -129,6 +128,7 @@ class ProductionHiddenModeBackend(
     private val pause: (Long) -> Unit = { Thread.sleep(it) },
     private val logger: (String) -> Unit = {},
     private val managerRemoval: HiddenManagerRemoval = HiddenManagerRemoval { _, _ -> HiddenManagerRemovalResult(false) },
+    private val takeRootReceipts: () -> List<RecoveryCommandResult> = { emptyList() },
 ) : HiddenModeBackend {
 
     @Volatile
@@ -146,6 +146,7 @@ class ProductionHiddenModeBackend(
             success = result.success,
             failure = result.failure,
             recoveryUrl = result.recoveryUrl,
+            steps = result.steps,
         )
     }
 
@@ -155,7 +156,7 @@ class ProductionHiddenModeBackend(
             return HiddenEnableResult(success = false, failure = HiddenFailure.HOST_NOT_SELECTED)
         }
         val result = deactivate(host)
-        return HiddenEnableResult(success = result.success, failure = result.failure)
+        return HiddenEnableResult(success = result.success, failure = result.failure, steps = result.steps)
     }
 
     // ── 激活 ───────────────────────────────────────────────────────────────
@@ -164,7 +165,10 @@ class ProductionHiddenModeBackend(
         if (!transactionActive.compareAndSet(false, true)) {
             return HiddenActivateResult(false, HiddenFailure.UNKNOWN, ParasiteCodes.BUSY, hostPackage.trim())
         }
-        return try { activateOwned(hostPackage, port) } finally { transactionActive.set(false) }
+        takeRootReceipts()
+        return try {
+            activateOwned(hostPackage, port).let { it.copy(steps = finishReceipts(it.steps)) }
+        } finally { takeRootReceipts(); transactionActive.set(false) }
     }
 
     private fun activateOwned(hostPackage: String, port: Int): HiddenActivateResult {
@@ -202,7 +206,7 @@ class ProductionHiddenModeBackend(
         val existingToken = existingDaemonToken(plan, port)
         val token = existingToken ?: runCatching { tokenFactory() }.getOrNull().orEmpty()
         if (token.length < 16 || !token.all { it.isLetterOrDigit() }) {
-            steps += HiddenStepResult(
+            steps += step(
                 HiddenActivateStep.WEBUI_START.wire, false, ParasiteCodes.RECOVERY_PREPARE_FAILED, "token",
             )
             return failed(steps, ParasiteCodes.RECOVERY_PREPARE_FAILED, "token", host, rollback)
@@ -213,7 +217,7 @@ class ProductionHiddenModeBackend(
 
         // 4. WEBUI_PING
         val pinged = pingDaemon(port, token)
-        steps += HiddenStepResult(
+        steps += step(
             HiddenActivateStep.WEBUI_PING.wire,
             ok = pinged,
             code = if (pinged) "" else ParasiteCodes.DAEMON_PING_FAILED,
@@ -288,7 +292,10 @@ class ProductionHiddenModeBackend(
         if (!transactionActive.compareAndSet(false, true)) {
             return HiddenDeactivateResult(false, HiddenFailure.UNKNOWN, ParasiteCodes.BUSY, hostPackage.trim())
         }
-        return try { deactivateOwned(hostPackage) } finally { transactionActive.set(false) }
+        takeRootReceipts()
+        return try {
+            deactivateOwned(hostPackage).let { it.copy(steps = finishReceipts(it.steps)) }
+        } finally { takeRootReceipts(); transactionActive.set(false) }
     }
 
     private fun deactivateOwned(hostPackage: String): HiddenDeactivateResult {
@@ -302,13 +309,6 @@ class ProductionHiddenModeBackend(
             )
         val steps = mutableListOf<HiddenStepResult>()
 
-        val rootProbe = runCatching { plan.root.run(ParasiteScripts.probeRoot()) }.getOrNull()
-        if (rootProbe?.code != 0 || rootProbe.output.trim() != "0") {
-            return HiddenDeactivateResult(
-                success = false, failure = HiddenFailure.ROOT_UNAVAILABLE,
-                code = HiddenFailure.ROOT_UNAVAILABLE.wire, hostPackage = host,
-            )
-        }
         if (!HiddenHostPolicy.isValidPackage(host)) {
             return HiddenDeactivateResult(false, HiddenFailure.HOST_REJECTED, ParasiteCodes.HOST_UNSUPPORTED, host)
         }
@@ -454,20 +454,22 @@ class ProductionHiddenModeBackend(
         return deps[mode]?.takeIf { it.mode == mode }
     }
 
-    private fun step(wire: String, ok: Boolean, code: String = "", detail: String = ""): HiddenStepResult =
-        HiddenStepResult(wire, ok = ok, code = code, detail = detail)
+    private fun step(wire: String, ok: Boolean, code: String = "", detail: String = ""): HiddenStepResult {
+        val receipts = takeRootReceipts()
+        val errors = if (ok) "" else receipts.filter { it.code != 0 }.map { it.detail }.distinct().joinToString(";")
+        return HiddenStepResult(wire, ok = ok, code = code, detail = merge(detail, errors), rootReceipts = receipts)
+    }
+
+    private fun finishReceipts(steps: List<HiddenStepResult>): List<HiddenStepResult> {
+        val receipts = takeRootReceipts()
+        if (receipts.isEmpty() || steps.isEmpty()) return steps
+        return steps.dropLast(1) + steps.last().let { it.copy(rootReceipts = it.rootReceipts + receipts) }
+    }
 
     private fun precheck(host: String, plan: HiddenModeDeps): PrecheckOutcome {
         fun reject(code: String, detail: String): PrecheckOutcome =
             PrecheckOutcome(step(HiddenActivateStep.PRECHECK.wire, ok = false, code = code, detail = detail))
 
-        val available = runCatching { plan.rootAvailable() }.getOrDefault(false)
-        if (!available) return reject(HiddenFailure.ROOT_UNAVAILABLE.wire, "root_backend_unavailable")
-        val rootProbe = runCatching { plan.root.run(ParasiteScripts.probeRoot()) }.getOrNull()
-            ?: return reject(HiddenFailure.ROOT_UNAVAILABLE.wire, "root_probe_exception")
-        if (rootProbe.code != 0 || rootProbe.output.trim() != "0") {
-            return reject(HiddenFailure.ROOT_UNAVAILABLE.wire, "root_probe_failed")
-        }
         val lookup = runCatching { hostFacts.load(host) }.getOrElse { error ->
             HostFactsLookup.Failed(error.javaClass.simpleName)
         }
@@ -637,7 +639,7 @@ class ProductionHiddenModeBackend(
             )
         }
         val manifestText = runCatching { plan.root.run(ParasiteScripts.readManifest(facts.packageName)) }
-            .getOrNull()?.output
+            .getOrNull()?.takeIf { it.code == 0 }?.output
         val manifest = HostManifestCodec.decode(manifestText)
             ?: return HostSoOutcome(
                 step(HiddenActivateStep.HOST_SO.wire, false, ParasiteCodes.HOST_SO_PATCH_FAILED, "manifest_unreadable"),
@@ -936,15 +938,21 @@ class ProductionHiddenModeBackend(
             )
         }
         val libDir = runCatching { plan.root.run(ParasiteScripts.readLibDir(host)) }
-            .getOrNull()?.output?.trim().orEmpty()
+            .getOrNull()?.takeIf { it.code == 0 }?.output?.trim().orEmpty()
         if (!ParasitePolicy.isAbsolutePath(libDir)) {
             return RestoreOutcome(
                 step(HiddenDeactivateStep.RESTORE_HOST_SO.wire, false, ParasiteCodes.HOST_SO_RESTORE_FAILED, "libdir_unreadable"),
                 verified = false,
             )
         }
-        val label = runCatching { plan.root.run(ParasiteScripts.readLabel(host)) }
-            .getOrNull()?.output?.trim().orEmpty()
+        val labelResult = runCatching { plan.root.run(ParasiteScripts.readLabel(host)) }.getOrNull()
+        if (labelResult == null || labelResult.code != 0) {
+            return RestoreOutcome(
+                step(HiddenDeactivateStep.RESTORE_HOST_SO.wire, false, ParasiteCodes.HOST_SO_RESTORE_FAILED, "label_unreadable"),
+                verified = false,
+            )
+        }
+        val label = labelResult.output.trim()
         val restore = runCatching { plan.root.run(ParasiteScripts.restore(host, libDir, label)) }.getOrNull()
             ?: return RestoreOutcome(
                 step(HiddenDeactivateStep.RESTORE_HOST_SO.wire, false, ParasiteCodes.HOST_SO_RESTORE_FAILED, "restore_exception"),
@@ -1122,7 +1130,7 @@ class ProductionHiddenModeBackend(
                 detail = merge(last.detail, detail, rollbackNote),
             )
         } else {
-            stepsOut += HiddenStepResult(
+            stepsOut += step(
                 HiddenActivateStep.PRECHECK.wire, ok = false, code = code, detail = merge(detail, rollbackNote),
             )
         }

@@ -24,6 +24,7 @@ import com.maplesu.core.data.model.WEBVIEW_ZYGOTE_UID
 import com.maplesu.core.ksuApp
 import com.maplesu.core.ui.KsuService
 import com.maplesu.core.ui.util.KsuCli
+import dev.maplesu.manager.runtime.PageReadFailure
 import dev.maplesu.manager.runtime.readResult
 import dev.maplesu.manager.runtime.authorization.AndroidApplicationIdentities
 import dev.maplesu.manager.runtime.authorization.ManagerAuthorizations
@@ -35,6 +36,17 @@ import dev.maplesu.manager.workmode.ModeRuntime
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.workmode.boot.ModeBootstrap
 import kotlin.coroutines.resume
+
+private class HookAuthorityReadException(message: String) : IllegalStateException(message), PageReadFailure {
+    override val retryablePageRead = false
+}
+
+private class ActivationReadScope(private val activation: Any, private val inputs: Any?) {
+    override fun equals(other: Any?): Boolean =
+        other is ActivationReadScope && activation === other.activation && inputs == other.inputs
+
+    override fun hashCode(): Int = 31 * System.identityHashCode(activation) + (inputs?.hashCode() ?: 0)
+}
 
 class SuperUserRepositoryImpl : SuperUserRepository {
 
@@ -52,10 +64,11 @@ class SuperUserRepositoryImpl : SuperUserRepository {
      */
     override suspend fun getAppList(): Result<Pair<List<AppInfo>, List<Int>>> {
         val requestedMode = ModeRuntime.active
-        return appReads.readResult(requestedMode) {
-            check(ModeRuntime.active == requestedMode) { "PAGE_QUERY_CONTEXT_CHANGED" }
+        val activation = ModeRuntime.activation
+        return appReads.readResult(ActivationReadScope(activation, requestedMode)) {
+            check(ModeRuntime.active == requestedMode && ModeRuntime.activation === activation) { "PAGE_QUERY_CONTEXT_CHANGED" }
             val result = withContext(Dispatchers.IO) { readAppList() }
-            check(ModeRuntime.active == requestedMode) { "PAGE_QUERY_CONTEXT_CHANGED" }
+            check(ModeRuntime.active == requestedMode && ModeRuntime.activation === activation) { "PAGE_QUERY_CONTEXT_CHANGED" }
             result
         }
     }
@@ -220,8 +233,7 @@ class SuperUserRepositoryImpl : SuperUserRepository {
         }.map { info ->
             val ai = requireNotNull(info.applicationInfo)
             AppInfo(label = ai.loadLabel(pm).toString(), packageInfo = info,
-                profile = Natives.Profile(info.packageName, currentUid = ai.uid,
-                    allowSu = grants.isGranted(info.packageName, ai.uid)),
+                profile = grants.profile(info.packageName, ai.uid),
                 authorizationStale = grants.isStale(info.packageName, ai.uid), authorizationPending = grants.pendingApply)
                 .apply { currentDeliveryRead = delivery }
         }
@@ -231,7 +243,13 @@ class SuperUserRepositoryImpl : SuperUserRepository {
     private fun readHookSnapshot(): HookAppListSnapshot {
         val identities = AndroidApplicationIdentities(ksuApp)
         return HookAppListSnapshot.read(
-            snapshot = { SuperuserControl.snapshot(ksuApp) },
+            snapshot = {
+                val read = SuperuserControl.snapshotDetailed(ksuApp)
+                read.snapshot ?: throw HookAuthorityReadException(
+                    listOf(read.code ?: "HOOK_AUTHORITY_UNAVAILABLE", read.detail)
+                        .filter { it.isNotEmpty() }.joinToString("\n")
+                )
+            },
             identityOf = identities::read,
         )
     }
@@ -346,11 +364,12 @@ class SuperUserRepositoryImpl : SuperUserRepository {
 
     override suspend fun refreshProfiles(currentApps: List<AppInfo>): Result<List<AppInfo>> {
         val requestedMode = ModeRuntime.active
+        val activation = ModeRuntime.activation
         val applications = currentApps.toList()
-        return profileReads.readResult(requestedMode to applications) {
-            check(ModeRuntime.active == requestedMode) { "PAGE_QUERY_CONTEXT_CHANGED" }
+        return profileReads.readResult(ActivationReadScope(activation, requestedMode to applications)) {
+            check(ModeRuntime.active == requestedMode && ModeRuntime.activation === activation) { "PAGE_QUERY_CONTEXT_CHANGED" }
             val result = readProfiles(applications)
-            check(ModeRuntime.active == requestedMode) { "PAGE_QUERY_CONTEXT_CHANGED" }
+            check(ModeRuntime.active == requestedMode && ModeRuntime.activation === activation) { "PAGE_QUERY_CONTEXT_CHANGED" }
             result
         }
     }
@@ -369,8 +388,7 @@ class SuperUserRepositoryImpl : SuperUserRepository {
                 val delivery = if (HookRootExecutor.production(ksuApp).available()) null
                     else ManagerAuthorizations.currentDeliveryRead(ksuApp)
                 return@runCatching currentApps.map { app ->
-                    app.copy(profile = Natives.Profile(app.profileKey, currentUid = app.uid,
-                        allowSu = grants.isGranted(app.profileKey, app.uid)),
+                    app.copy(profile = grants.profile(app.profileKey, app.uid),
                         authorizationStale = grants.isStale(app.profileKey, app.uid), authorizationPending = grants.pendingApply)
                         .apply { currentDeliveryRead = delivery }
                 }

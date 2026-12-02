@@ -49,9 +49,7 @@ import com.maplesu.core.ui.util.BlurredBar
 import com.maplesu.core.ui.util.miuixBarColor
 import com.maplesu.core.ui.util.ownerNameForUid
 import com.maplesu.core.ui.util.rememberBlurBackdrop
-import com.maplesu.core.ui.util.suStateLabel
 import com.maplesu.core.ui.viewmodel.SuperUserViewModel
-import dev.maplesu.manager.runtime.State
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
@@ -117,10 +115,6 @@ fun AppProfileScreenMiuix(
             ) {
                 if (state.isLoading) InfiniteProgressIndicator()
                 else {
-                    Text(stringResource(R.string.failed_to_load_app_profile).format(state.appGroup.primary.label))
-                    state.diagnostic?.let {
-                        TextButton(text = stringResource(R.string.ui_polish_diagnostics_show), onClick = actions.onShowDiagnostic)
-                    }
                     TextButton(text = stringResource(R.string.network_retry), onClick = actions.onRetry)
                 }
             }
@@ -160,11 +154,9 @@ fun AppProfileScreenMiuix(
                         isUidGroup = state.isUidGroup,
                         isSpecialApp = state.appGroup.primary.special,
                         affectedApps = state.appGroup.apps,
-                        suState = state.suState,
                         isSaving = state.isSaving,
-                        diagnostic = state.diagnostic,
-                        onShowDiagnostic = actions.onShowDiagnostic,
-                        onRetry = actions.onRetry,
+                        canRetryApply = state.canRetryApply,
+                        onRetryApply = actions.onRetryApply,
                         onProfileChange = actions.onProfileChange,
                     )
                     Spacer(
@@ -193,11 +185,9 @@ private fun AppProfileInner(
     isUidGroup: Boolean = false,
     isSpecialApp: Boolean = false,
     affectedApps: List<SuperUserViewModel.AppInfo> = emptyList(),
-    suState: State = State.NOT_AUTHORIZED,
     isSaving: Boolean = false,
-    diagnostic: AppProfileDiagnostic? = null,
-    onShowDiagnostic: () -> Unit = {},
-    onRetry: () -> Unit = {},
+    canRetryApply: Boolean = false,
+    onRetryApply: () -> Unit = {},
     onProfileChange: (Natives.Profile) -> Unit,
 ) {
     val isRootGranted = !isSpecialApp && profile.allowSu
@@ -331,18 +321,12 @@ private fun AppProfileInner(
                         )
                     },
                     title = stringResource(id = R.string.superuser),
-                    // The switch only records the grant. Whether a copy was delivered and
-                    // whether a bare `su` already resolves are separate facts, and this is the
-                    // one place a user can see them for this application.
-                    summary = stringResource(if (isSaving) R.string.ui_editing_saving_authorization else suStateLabel(suState)),
                     checked = isRootGranted,
                     enabled = !isSaving,
                     onCheckedChange = { onProfileChange(profile.copy(allowSu = it)) },
                 )
-                diagnostic?.let { issue ->
-                    BasicComponent(title = issue.title, summary = stringResource(R.string.ui_polish_diagnostics_show), onClick = onShowDiagnostic)
-                    TextButton(text = stringResource(R.string.work_mode_recheck), onClick = onRetry, enabled = !isSaving)
-                }
+                if (canRetryApply) TextButton(text = stringResource(R.string.network_retry),
+                    onClick = onRetryApply, enabled = !isSaving)
             }
         }
 

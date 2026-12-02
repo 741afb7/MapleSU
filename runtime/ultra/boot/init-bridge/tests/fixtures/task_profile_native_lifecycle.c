@@ -57,12 +57,18 @@ struct tracepoint { struct tracepoint_func *funcs; };
 struct runtime_field { u32 offset, bytes, owner_bytes; };
 static struct { struct runtime_field values[1]; } msu_runtime_layout;
 enum { MSU_DYN_task_struct_flags };
-static struct { unsigned work_bit; } msu_task_profile_target;
+static struct { unsigned work_bit, bound; } msu_task_profile_target;
 #define MSU_DYN_FIELD(p, type, member) ((p)->member)
 #define MSU_DYN_CONTAINER(p, type, member) ((struct type *)((char *)(p) - offsetof(struct type, member)))
 #include "binding.inc"
 
 static unsigned raw_depth, rcu_depth, sleeping_locks, scans, allocs, frees, probes, unregisters, syncs;
+static unsigned probe_registrations, trace_registrations, warnings;
+static char warning[256];
+#define pr_warn(...) do { \
+    int length = snprintf(warning, sizeof(warning), __VA_ARGS__); \
+    assert(length > 0 && (size_t)length < sizeof(warning)); warnings++; \
+} while (0)
 static int probe_error_at = -1, trace_error, close_error, private_error;
 static bool context_atomic, retired, reclaimed, test_changing_mode;
 static struct tracepoint enter_point, exit_point;
@@ -80,7 +86,8 @@ static int type_checks, named_lookups;
 static bool msu_task_profile_trace_registered, msu_task_profile_trace_active;
 static struct tracepoint *msu_task_profile_tracepoint;
 static int msu_task_profile_trace_bind_error = -ENODEV;
-static bool msu_task_profile_target_ready(void) { return true; }
+static bool target_ready = true;
+static bool msu_task_profile_target_ready(void) { return target_ready; }
 static bool in_task(void) { return !context_atomic; }
 static bool in_atomic(void) { return context_atomic; }
 static bool irqs_disabled(void) { return context_atomic; }
@@ -102,7 +109,7 @@ static void clear_bit(unsigned bit, unsigned long *word) { assert(rcu_depth); *w
 static int msu_task_profile_trace_lock;
 static void *kzalloc(size_t bytes, int flags) { (void)flags; allocs++; return calloc(1, bytes); }
 static void kfree(void *p) { assert(!raw_depth); if (p) { frees++; free(p); } }
-static int register_kretprobe(struct kretprobe *p) { assert(p->handler); if ((int)probes == probe_error_at) return -EIO; probes++; return 0; }
+static int register_kretprobe(struct kretprobe *p) { assert(p->handler); probe_registrations++; if ((int)probes == probe_error_at) return -EIO; probes++; return 0; }
 static void unregister_kretprobe(struct kretprobe *p) { assert(p); assert(!raw_depth); probes--; unregisters++; }
 static void tracepoint_synchronize_unregister(void) { assert(!msu_task_profile_trace_active); syncs++; }
 static void link_tail(struct list_head *node, struct list_head *head) { node->next = head; node->prev = head->prev; head->prev->next = node; head->prev = node; }
@@ -141,6 +148,7 @@ static unsigned long fixture_lookup(const char *name)
 static int tracepoint_probe_register_prio(struct tracepoint *p, void *callback, void *data, int priority)
 {
     assert(!raw_depth && !rcu_depth && priority == INT_MIN);
+    trace_registrations++;
     if (trace_error) return trace_error;
     own[0] = (struct tracepoint_func){callback, data}; p->funcs = own;
     msu_task_profile_marker_return(NULL, NULL); return 0;
@@ -192,6 +200,7 @@ static void setup(void)
     for (unsigned i = 0; i < 4; i++) link_tail(&tasks[i].thread_node, &tasks[i].signal->thread_head);
     msu_runtime_layout.values[0].owner_bytes = sizeof(struct task_struct);
     msu_task_profile_target.work_bit = 0;
+    msu_task_profile_target.bound = 2;
     msu_task_profile_marker_target = (struct msu_task_profile_marker_binding){
         .magic = MSU_TASK_PROFILE_MARKER_MAGIC, .schema = 1, .bytes = sizeof(struct msu_task_profile_marker_binding), .bound = 1,
         .task_bytes = sizeof(struct task_struct), .tasks_offset = offsetof(struct task_struct, tasks), .tasks_bytes = sizeof(struct list_head),
@@ -214,6 +223,21 @@ int main(int argc, char **argv)
     else if (!strcmp(scenario, "bind-no-tasklist")) assert(!msu_task_profile_trace_bind(fixture_lookup));
     else if (!strcmp(scenario, "private-fact-error")) { struct msu_task_profile_marker_binding marker; private_error = -EFAULT; assert(msu_profile_marker(&marker) == -EFAULT); }
     else if (!strcmp(scenario, "unused-lock-receipt")) { msu_task_profile_marker_target.rwlock_bytes ^= 1; assert(msu_task_profile_marker_ready()); }
+    else if (!strcmp(scenario, "cached-bind-error") || !strcmp(scenario, "cached-bind-unsupported") ||
+             !strcmp(scenario, "unready-without-bind-error")) {
+        const int cached = !strcmp(scenario, "cached-bind-error") ? -EPROTO :
+            !strcmp(scenario, "cached-bind-unsupported") ? -EOPNOTSUPP : 0;
+        char expected[128];
+        target_ready = false; msu_task_profile_target.bound = 0;
+        msu_task_profile_trace_bind_error = cached;
+        const int error = msu_task_profile_trace_open();
+        assert(error == (cached ? cached : -EOPNOTSUPP));
+        assert(!probe_registrations && !trace_registrations && !allocs && !probes);
+        assert(!msu_task_profile_trace_registered && !msu_task_profile_trace_active && !msu_task_profile_marker.opened);
+        assert(warnings == 1);
+        snprintf(expected, sizeof(expected), "error=%d bind=%d target=0 marker=1", error, cached);
+        assert(strstr(warning, expected));
+    }
     else if (!strcmp(scenario, "probe-register-error")) { probe_error_at = 2; assert(msu_task_profile_trace_open() == -EIO); assert(!probes && allocs == frees && !msu_task_profile_marker.opened); }
     else if (!strcmp(scenario, "trace-register-error")) { trace_error = -EPERM; assert(msu_task_profile_trace_open() == -EPERM); assert(!probes && allocs == frees); }
     else if (!strcmp(scenario, "close-order") || !strcmp(scenario, "close-error") || !strcmp(scenario, "probe-missed") || !strcmp(scenario, "rt-open") || !strcmp(scenario, "close-other-subscriber")) {

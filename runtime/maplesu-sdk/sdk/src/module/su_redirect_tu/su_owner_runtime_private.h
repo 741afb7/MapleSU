@@ -1,8 +1,10 @@
 // Consume the boot-owned mirror of the sole durable v3 authority.
 #pragma once
 #include "maplesu_request_private.h"
+#include "maplesu_operation_wait_private.h"
 #include "su_uid_profile_private.h"
 #include "su_uid_copies.h"
+#include "su_auth_lock_private.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -41,11 +43,45 @@ inline KModErr owner_runtime_sync(uint32_t uid, const char* package, bool allow,
     // This call has no receipt for the preceding durable transaction. A mirror
     // COMMITTED effect must never manufacture a durable ResultV1 commit fact.
     result.commitState = static_cast<uint32_t>(Commit::Unknown);
-    const auto error = kernel_module::maplesu_request_owner_runtime_uid_sync(uid);
-    if (is_failed(error)) return fail(result, error, Phase::WriterControlPublish);
+    SuAuthLock lock;
+    if (!lock.acquire()) return fail(result, KModErr::ERR_MODULE_OPEN_FILE, Phase::TransactionLock);
+    kernel_module::RequestOwnerLifetimeToken lifetime;
+    bool captured_lifetime = false;
+    auto error = kernel_module::maplesu_request_owner_runtime_uid_sync(uid);
+    while (is_failed(error)) {
+        const auto pending = kernel_module::maplesu_request_management_reply();
+        // Continue only this completed mirror sync. The durable decision is
+        // never submitted here, and an unknown/closed response is not retried.
+        if (error != KModErr::ERR_MODULE_TEST_CHANNEL || !pending.completed ||
+            pending.command != MAPLESU_REQUEST_UID_COMMIT ||
+            pending.status != -EINPROGRESS || !(pending.effects & MAPLESU_EFFECT_PENDING) ||
+            (pending.effects & (MAPLESU_EFFECT_SESSION_CLOSED | MAPLESU_EFFECT_QUARANTINED)))
+            return fail(result, error, Phase::WriterControlPublish);
+        if (!captured_lifetime) {
+            if (!kernel_module::maplesu_request_owner_lifetime_capture(lifetime)) {
+                errno = ESTALE;
+                return fail(result, KModErr::ERR_MODULE_ROOT_KEY, Phase::WriterControlPublish);
+            }
+            captured_lifetime = true;
+        }
+        timespec remaining{}, pause{0, 1000000};
+        if (!deadline::remaining(remaining)) return fail(result, error, Phase::WriterControlPublish);
+        if (maplesu_request_operation_deadline_nanos() && !remaining.tv_sec && remaining.tv_nsec < pause.tv_nsec)
+            pause = remaining;
+        if (ppoll(nullptr, 0, &pause, nullptr) < 0 || !deadline::available())
+            return fail(result, error, Phase::WriterControlPublish);
+        // Preserve the pending receipt if this wait outlived its original
+        // session. A new typed request would clear it before discovering that.
+        if (!kernel_module::maplesu_request_owner_lifetime_matches(lifetime)) {
+            errno = ESTALE;
+            return fail(result, KModErr::ERR_MODULE_ROOT_KEY, Phase::WriterControlPublish);
+        }
+        error = kernel_module::maplesu_request_owner_runtime_uid_sync(uid);
+    }
     const auto sync = kernel_module::maplesu_request_management_reply();
     KModErr observed;
     int observed_errno;
+    Phase observed_phase = Phase::WriterTableVerify;
     {
         // Verification is a separate READ. Preserve the original mutation's
         // raw status/effects/revision, including on verification failure.
@@ -75,11 +111,28 @@ inline KModErr owner_runtime_sync(uint32_t uid, const char* package, bool allow,
                 observed = ERR_SU_DELIVERY_INCOMPLETE;
             }
         }
+        if (is_ok(observed)) {
+            std::vector<uint32_t> delivery_uids;
+            observed_phase = Phase::WriterCopySync;
+            try {
+                delivery_uids.reserve(rows.size());
+                for (const auto& row : rows)
+                    if (row.decision) delivery_uids.push_back(row.full_uid);
+            } catch (const std::bad_alloc&) {
+                errno = ENOMEM;
+                observed = KModErr::ERR_NO_MEM;
+            }
+            if (is_ok(observed)) observed = maplesu_sync_su_copies(delivery_uids);
+            if (is_ok(observed)) {
+                observed_phase = Phase::WriterTableVerify;
+                observed = owner_runtime_rows(sync.result, metadata, rows);
+            }
+        }
         observed_errno = errno;
     }
     if (is_failed(observed)) {
         errno = observed_errno;
-        return fail(result, observed, Phase::WriterTableVerify);
+        return fail(result, observed, observed_phase);
     }
     // This sync and its same-revision readback verified the runtime mirror.
     set_delivery(result, Delivery::Open);

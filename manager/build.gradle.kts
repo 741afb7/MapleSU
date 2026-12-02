@@ -861,7 +861,8 @@ abstract class PackageUltraManagerClaim : DefaultTask() {
             "ULTRA_CLAIM_FAMILY_CLOSURE"
         }
         if (moduleRoutes != null) {
-            val catalog = project.layout.buildDirectory.file("generated/ultraInitBridgeAssets/ultra-init-bridge/catalog.json").get().asFile
+            val catalogName = if (moduleRoutes["schema"] == "maplesu-claim-module-routes/2") "catalog-kmi.json" else "catalog.json"
+            val catalog = project.layout.buildDirectory.file("generated/ultraInitBridgeAssets/ultra-init-bridge/$catalogName").get().asFile
             check(catalog.isFile) { "ULTRA_CLAIM_MODULE_CATALOG_REQUIRED" }
             execOperations.exec {
                 commandLine(pythonExecutable.get(), project.rootProject.file("scripts/policy_claim_routes.py").absolutePath,
@@ -900,7 +901,9 @@ abstract class PackageUltraManagerClaim : DefaultTask() {
                 val allowed = setOf("bytes", "sha256", "entryOffset", "imports", "relocations",
                     "sourceInputsIdentity", "retirement", "bootEntryOffset", "deploymentBootEntryOffset",
                     "deploymentAnchorVersion", "deploymentBindingBytes", "deploymentConfigBytes",
-                    "deploymentRecordBytes", "path", "nativeCfiPolicy", "nativeCommandIdentity")
+                    "deploymentRecordBytes", "path", "nativeCfiPolicy", "nativeCommandIdentity",
+                    "deploymentSourceBootEntryOffset", "sourceAnchorVersion", "sourceAnchorBytes",
+                    "sourceBindingBytes", "sourceConfigBytes", "sourceRecordBytes")
                 check(bootstrap.keys.all { it in allowed } &&
                     bootstrap["path"] == "$family/bootstrap.bin") { "ULTRA_CLAIM_BOOTSTRAP_PATH:$family" }
                 if (bootstrap.containsKey("nativeCfiPolicy") || bootstrap.containsKey("nativeCommandIdentity")) {
@@ -926,6 +929,25 @@ abstract class PackageUltraManagerClaim : DefaultTask() {
                 check(bytes > 0L && entry == 0L && bootstrap["imports"] == emptyList<Any>() &&
                     (bootstrap["relocations"] as? Number)?.toInt() == 0) {
                     "ULTRA_CLAIM_BOOTSTRAP_ENTRY:$family"
+                }
+                val sourceFacts = mapOf("sourceAnchorVersion" to 5, "sourceAnchorBytes" to 96,
+                    "sourceBindingBytes" to 56, "sourceConfigBytes" to 88, "sourceRecordBytes" to 24)
+                val sourceKeys = sourceFacts.keys + "deploymentSourceBootEntryOffset"
+                val materializer = support["materializer"] as? Map<*, *> ?: error("ULTRA_CLAIM_MATERIALIZER")
+                val materializerFacts = mapOf("sourceProtocolVersion" to 4, "sourceHeaderBytes" to 56,
+                    "sourceBytesOffset" to 52, "sourceChunkBytes" to 8)
+                val materializerKeys = materializerFacts.keys + "sourceEntryOffset"
+                if (sourceKeys.any(bootstrap::containsKey) || materializerKeys.any(materializer::containsKey)) {
+                    val sourceEntry = bootstrap["deploymentSourceBootEntryOffset"] as? Int ?: -1
+                    val materializerEntry = materializer["sourceEntryOffset"] as? Int ?: -1
+                    check(sourceFacts.all { (key, value) -> bootstrap[key] == value } &&
+                        materializerFacts.all { (key, value) -> materializer[key] == value } &&
+                        sourceEntry >= 0 && sourceEntry % 4 == 0 && sourceEntry.toLong() + 4 <= bytes &&
+                        sourceEntry != bootstrap["bootEntryOffset"] && sourceEntry != bootstrap["deploymentBootEntryOffset"] &&
+                        materializerEntry > 0 && materializerEntry % 4 == 0 &&
+                        materializerEntry.toLong() + 4 <= ((materializer["bytes"] as? Number)?.toLong() ?: 0L)) {
+                        "ULTRA_CLAIM_SOURCE_SUPPORT:$family"
+                    }
                 }
                 verify("$family/bootstrap.bin", bootstrap)
             }
@@ -1005,10 +1027,6 @@ val packageUltraManagerClaim = tasks.register<PackageUltraManagerClaim>("package
 }
 if (ultraManagerClaimDirectory != null) {
     android.sourceSets["main"].assets.setSrcDirs(emptyList<String>())
-}
-// A formal Release must select a freshly built, version-checked claim cohort.
-tasks.matching { it.name == "mergeReleaseAssets" }.configureEach {
-    doFirst { check(ultraManagerClaimDirectory != null) { "ULTRA_CLAIM_FRESH_GENERATION_REQUIRED" } }
 }
 abstract class PackageUltraInitBridge : DefaultTask() {
     @get:InputDirectory abstract val sourceDirectory: DirectoryProperty
@@ -1133,6 +1151,20 @@ abstract class PackageUltraInitBridge : DefaultTask() {
         saveReceipt()
         check(exitCode == 0) { "Ultra init bridge packaging failed; receipt=$receipt" }
     }
+
+    fun verifyReleaseComponents() {
+        val verification = receiptFile.get().asFile.parentFile.resolve("release-verification")
+        project.delete(verification)
+        execOperations.exec {
+            workingDir(project.rootProject.projectDir)
+            commandLine(pythonExecutable.get(), project.rootProject.file("scripts/verify-release-apk.py").absolutePath,
+                "--root", project.rootProject.projectDir.absolutePath,
+                "--component-package-receipt", receiptFile.get().asFile.absolutePath,
+                "--component-plan", project.rootProject.file(componentCatalogPlanPath.get()).absolutePath,
+                "--component-assets", assetsDirectory.get().asFile.resolve("ultra-init-bridge").absolutePath,
+                "--output", verification.absolutePath)
+        }
+    }
 }
 val ultraInitBridgeArguments = listOf("target-boot", "kernel-image", "kernel-build", "target-config", "symvers",
     "bridge", "handoff", "handoff-verifier", "target-identity", "target-contract",
@@ -1193,6 +1225,20 @@ val packageUltraInitBridge = tasks.register<PackageUltraInitBridge>("packageUltr
         .orElse(providers.environmentVariable("MAPLESU_PYTHON")).getOrElse("python"))
     assetsDirectory.set(layout.buildDirectory.dir("generated/ultraInitBridgeAssets"))
     receiptFile.set(layout.buildDirectory.file("reports/ultraInitBridge/package-receipt.json"))
+}
+// A formal Release verifies the selected component or version-checked claim route.
+tasks.matching { it.name == "mergeReleaseAssets" }.configureEach {
+    val componentOnly = ultraManagerClaimDirectory == null && ultraInitBridgeArguments.isEmpty() &&
+        !providers.gradleProperty("maplesuInitBridge.catalog-plan").isPresent &&
+        ultraInitBridgeComponentPlan.get().isNotEmpty()
+    if (componentOnly) {
+        dependsOn(packageUltraInitBridge)
+        outputs.upToDateWhen { false }
+    }
+    doFirst {
+        if (componentOnly) packageUltraInitBridge.get().verifyReleaseComponents()
+        else check(ultraManagerClaimDirectory != null) { "ULTRA_CLAIM_FRESH_GENERATION_REQUIRED" }
+    }
 }
 packageUltraManagerClaim.configure { dependsOn(packageUltraInitBridge) }
 androidComponents.onVariants { variant ->

@@ -38,6 +38,7 @@ def main():
                ROOT / 'runtime/ultra/authorization/request_protocol.h']
     before = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     header = (HERE / 'fixture.h').read_text(encoding='utf-8')
+    header = header.removeprefix('#pragma once\n')
     private = (SDK / 'include/maplesu_early_fixed_private.h').read_text(encoding='utf-8')
     adapter = function(private, 'inline KModErr maplesu_request_helper_fixed_business(uint32_t operation, uint32_t mode,\n    uint32_t exploit, uint64_t value, RequestEarlyFixedResult& output)')
     private_selinux = (SDK / 'include/private_module_selinux.h').read_text(encoding='utf-8')

@@ -18,7 +18,7 @@ class HiddenModePolicyTest {
     fun entryVisibleOnlyInLiteAndUnhidden() {
         assertTrue(HiddenModePolicy.cardVisible(WorkMode.LITE, LiteHiddenState.OFF))
         assertFalse("隐藏后入口消失", HiddenModePolicy.cardVisible(WorkMode.LITE, LiteHiddenState.ON))
-        assertFalse("UNKNOWN 保守按 ON → 入口消失", HiddenModePolicy.cardVisible(WorkMode.LITE, LiteHiddenState.UNKNOWN))
+        assertTrue("未知观察保留功能入口", HiddenModePolicy.cardVisible(WorkMode.LITE, LiteHiddenState.UNKNOWN))
     }
 
     @Test
@@ -107,24 +107,21 @@ class HiddenModePolicyTest {
     @Test
     fun canEnableRequiresRecoveryChannel() {
         val port = HiddenModePolicy.validatePort("18427")
-        val noChannel = RecoveryChannels(dialCodeAvailable = false, webUiRecoveryLink = null, rootAvailable = true)
+        val noChannel = RecoveryChannels(dialCodeAvailable = false, webUiRecoveryLink = null)
         assertEquals(HiddenFailure.NO_RECOVERY_CHANNEL, HiddenModePolicy.canEnable(WorkMode.LITE, LiteHiddenState.OFF, port, noChannel))
-        val dial = RecoveryChannels(dialCodeAvailable = true, webUiRecoveryLink = null, rootAvailable = true)
+        val dial = RecoveryChannels(dialCodeAvailable = true, webUiRecoveryLink = null)
         assertNull(HiddenModePolicy.canEnable(WorkMode.LITE, LiteHiddenState.OFF, port, dial))
-        val link = RecoveryChannels(dialCodeAvailable = false, webUiRecoveryLink = "http://x", rootAvailable = true)
+        val link = RecoveryChannels(dialCodeAvailable = false, webUiRecoveryLink = "http://x")
         assertNull(HiddenModePolicy.canEnable(WorkMode.LITE, LiteHiddenState.OFF, port, link))
     }
 
     @Test
-    fun canEnableFailClosedOnRootOrPortOrMode() {
-        val good = RecoveryChannels(dialCodeAvailable = true, webUiRecoveryLink = null, rootAvailable = true)
-        assertEquals(
-            HiddenFailure.ROOT_UNAVAILABLE,
-            HiddenModePolicy.canEnable(
-                WorkMode.LITE, LiteHiddenState.OFF, HiddenModePolicy.validatePort("18427"),
-                good.copy(rootAvailable = false),
-            ),
-        )
+    fun canEnableUsesArgumentsWithoutRootOrUnknownObservationGate() {
+        val good = RecoveryChannels(dialCodeAvailable = true, webUiRecoveryLink = null)
+        assertNull(HiddenModePolicy.canEnable(
+            WorkMode.LITE, LiteHiddenState.UNKNOWN, HiddenModePolicy.validatePort("18427"),
+            good,
+        ))
         assertEquals(
             HiddenFailure.INVALID_PORT,
             HiddenModePolicy.canEnable(

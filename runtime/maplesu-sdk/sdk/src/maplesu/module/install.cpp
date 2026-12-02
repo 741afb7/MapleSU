@@ -3,6 +3,7 @@
 #include "../compat/module_install_legacy_abi.h"
 #include "operations.h"
 #include "maplesu_module_install_private.h"
+#include "maplesu_operation_wait_private.h"
 #include "state.h"
 #include "maplesu_module_control.h"
 #include "maplesu_storage_private.h"
@@ -222,8 +223,13 @@ struct InstallIdentity {
 static bool install_transfer(int fd, void* data, size_t bytes, bool writing) {
     auto* cursor = static_cast<char*>(data);
     while (bytes) {
+        if (!maplesu::deadline::available()) return false;
         const ssize_t count = writing ? write(fd, cursor, bytes) : read(fd, cursor, bytes);
         if (count < 0 && errno == EINTR) continue;
+        if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (maplesu::deadline::wait_fd(fd, writing ? POLLOUT : POLLIN)) continue;
+            return false;
+        }
         if (count <= 0) return false;
         bytes -= static_cast<size_t>(count);
         cursor += count;

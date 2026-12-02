@@ -103,8 +103,8 @@ public class AuthorizationPolicyTest {
         assertEquals(110_001, (int) policy.authorizeAndStart(110_001, snapshot -> snapshot.uid));
     }
 
-    @Test public void sharedIsolatedAndNonApplicationUidsAreRejected() {
-        for (int uid : new int[]{-1, 0, 2000, 9999, 20_000, 99_000, 199_000}) {
+    @Test public void unsupportedTargetUidsAndIncompleteSharedIdentitiesAreRejected() {
+        for (int uid : new int[]{-1, 0, 1, 999, 1001, 1999}) {
             assertThrows(IllegalArgumentException.class, () -> identity(uid));
         }
         assertThrows(IllegalArgumentException.class, () -> new ApplicationIdentity(UID, "example.app",

@@ -3,6 +3,7 @@
 #include "maplesu/compat/persisted_inputs.h"
 #include "kernel_module_kit_umbrella.h"
 #include "fork_legacy_abi.h"
+#include "maplesu_process_cleanup_private.h"
 #include "../install/bootstrap_install.h"
 #include "../install/lifecycle.h"
 
@@ -83,9 +84,16 @@ public:
 // The existing wire carrier is confined to this legacy transport adapter.
 class InstallerChannel {
     maplesu::sdk::fork_pipe_info pipe_;
+    maplesu::process::ChildOwner child_;
 public:
-    bool start() { return maplesu::sdk::fork_pipe_child_process(pipe_); }
+    bool start() {
+        if (!child_.prepare()) return false;
+        const bool child = maplesu::sdk::fork_pipe_child_process(pipe_);
+        if (!child) child_.bind(pipe_.child_pid);
+        return child;
+    }
     int child_pid() const { return pipe_.child_pid; }
+    pid_t wait(int* status) { return child_.wait(status); }
     void close() { pipe_.close_all(); }
     bool write_error(install::core::err_t error) const {
         return maplesu::sdk::write_errcode_from_child(pipe_, static_cast<KModErr>(error));

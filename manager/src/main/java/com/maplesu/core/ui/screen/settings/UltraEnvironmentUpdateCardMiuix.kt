@@ -26,8 +26,7 @@ fun UltraEnvironmentUpdateCardMiuix(
     val enabled = !panel.busy && !panel.checking
 
     AnimatedVisibility(
-        visible = upgrade is UltraEnvUpgrade.Rebooting || panel.allowed &&
-            (panel.busy || !panel.readUnknown && canUpgrade),
+        visible = upgrade is UltraEnvUpgrade.Rebooting || panel.busy || canUpgrade,
         enter = fadeIn() + expandVertically(),
         exit = shrinkVertically() + fadeOut(),
     ) {

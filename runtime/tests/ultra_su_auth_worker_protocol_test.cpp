@@ -1,6 +1,7 @@
 // Actual m061 workers, WorkerScope and fork/pipe transport. Root/auth/storage are boundary fixtures.
 #include "maplesu_storage_worker_private.h"
 #include "maplesu_operation_wait_private.h"
+#include "maplesu_process_cleanup_private.h"
 #include "src/maplesu_core/closure_fork_pipe.h"
 #include "src/maplesu/compat/su_auth_legacy_abi.h"
 #include "src/module/su_redirect_tu/su_uid_profile_private.h"
@@ -177,8 +178,14 @@ int main(){
   if(operation==0)check(!read_result.flags&&read_result.primaryErrno==ETIMEDOUT,"missing child read receipt leaves Root facts unknown and keeps timeout");
   if(operation==1)check(!write_result.flags&&write_result.commitState==uint32_t(maplesu::su_auth::Commit::Unknown),"lost mutation completion retains unknown commit without replay");
   close(descriptors[0]);close(descriptors[1]);blocked_read=-1;
-  int status=0;pid_t reaped;do{reaped=waitpid(shared->worker,&status,0);}while(reaped<0&&errno==EINTR);
-  check((reaped==shared->worker&&WIFSIGNALED(status))||(reaped<0&&errno==ECHILD),"same timed-out worker terminates and can be fully reaped");
+  bool owned_reap=false;
+  for(unsigned attempt=0;attempt<2000;++attempt){
+   siginfo_t info{};errno=0;
+   if(waitid(P_PID,shared->worker,&info,WEXITED|WNOHANG|WNOWAIT)<0&&errno==ECHILD){owned_reap=true;break;}
+   const timespec tick{0,1000000};nanosleep(&tick,nullptr);
+  }
+  check(owned_reap,"production owner finally reaps the timed-out worker without a test waitpid");
+  if(!owned_reap){int status=0;kill(shared->worker,SIGKILL);while(waitpid(shared->worker,&status,0)<0&&errno==EINTR){}}
  }
  munmap(shared,sizeof(Shared));std::printf("SU worker protocol checks=%u failures=%u\n",checks,failures);return failures?1:0;
 }

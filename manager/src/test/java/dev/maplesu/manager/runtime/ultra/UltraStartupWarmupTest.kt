@@ -19,6 +19,7 @@ class UltraStartupWarmupTest {
             setupEnvironment = { calls += "setup" },
             pairEnvironment = { calls += "pair"; running },
             retryDetection = { calls += "detect" },
+            reconcileInstallation = { calls += "verify" },
         )
         return result to calls
     }
@@ -47,52 +48,50 @@ class UltraStartupWarmupTest {
         assertEquals(listOf("setup", "pair"), calls)
     }
 
-    @Test fun previouslyVerifiedUltraCanRecoverAfterRebootWithoutPendingInstall() {
-        val (result, calls) = run(pending.copy(pendingInstall = false, verifiedUltraIdentity = true))
+    @Test fun pendingUltraInstallCanRecoverAfterRebootWithoutCachedIdentity() {
+        val (result, calls) = run(pending)
         assertTrue("a paired device must not deadlock behind mode activation after reboot", result.ran)
         assertEquals(listOf("setup", "pair", "detect"), calls)
     }
 
-    @Test fun historicalPairingNeverActivatesAnEnvironmentThatDidNotRecover() {
-        val (result, calls) = run(pending.copy(pendingInstall = false,
-            verifiedUltraIdentity = true), running = false)
+    @Test fun failedSetupNeverRequestsModeActivation() {
+        val (result, calls) = run(pending, running = false)
         assertTrue(result.ran)
         assertFalse(result.paired)
         assertEquals(listOf("setup", "pair"), calls)
     }
 
-    @Test fun verifiedIdentityStillRequiresSettledDetectionAndNoConflict() {
-        val verified = pending.copy(pendingInstall = false, verifiedUltraIdentity = true)
+    @Test fun startupRetainsLifecycleAndExplicitKsuRouting() {
+        val verified = pending
         listOf(verified.copy(suspended = true), verified.copy(quiescing = true),
-            verified.copy(switchPending = true), verified.copy(conflictingRoot = true),
-            verified.copy(ksuResponded = true), verified.copy(ksuResponded = null),
-            verified.copy(detectionSettled = false), verified.copy(activeMode = WorkMode.KSU)).forEach { input ->
+            verified.copy(switchPending = true), verified.copy(activeMode = WorkMode.KSU)).forEach { input ->
             val (result, calls) = run(input)
             assertFalse("unexpected recovery for $input", result.ran)
             assertTrue(calls.isEmpty())
         }
     }
 
-    @Test fun unresolvedInputsRequireAllLocalAndDetectionEvidence() {
-        listOf(
-            pending.copy(detectionSettled = false),
-            pending.copy(ksuResponded = null),
-            pending.copy(ksuResponded = true),
-            pending.copy(pendingInstall = false),
-            pending.copy(activeMode = WorkMode.KSU),
-        ).forEach { input ->
+    @Test fun pendingInstallInvokesSdkDespiteUnresolvedOrConflictingObservations() {
+        listOf(pending.copy(detectionSettled = false), pending.copy(ksuResponded = null),
+            pending.copy(ksuResponded = true), pending.copy(conflictingRoot = true)).forEach { input ->
             val (result, calls) = run(input)
-            assertFalse("unexpected warmup for $input", result.ran)
-            assertTrue(calls.isEmpty())
+            assertTrue("pending install must invoke SDK for $input", result.ran)
+            assertEquals(listOf("setup", "pair", "detect"), calls)
         }
     }
 
-    @Test fun pauseQuiescenceSwitchAndConflictsBlockBothStartupPaths() {
+    @Test fun absentInstallIntentAndFailedNativeRecoveryDoNotCreateAnInstall() {
+        val (result, calls) = run(pending.copy(pendingInstall = false))
+        assertFalse(result.ran)
+        assertEquals("NO_PENDING_INSTALL", result.reason)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun pauseQuiescenceAndSwitchBlockBothStartupPaths() {
         listOf(pending, pending.copy(activeMode = WorkMode.LITE)).forEach { input ->
             listOf(
                 input.copy(suspended = true), input.copy(quiescing = true),
-                input.copy(switchPending = true), input.copy(conflictingRoot = true),
-                input.copy(ksuResponded = true),
+                input.copy(switchPending = true),
             ).forEach { blocked ->
                 val (result, calls) = run(blocked)
                 assertFalse("unexpected warmup for $blocked", result.ran)
@@ -107,12 +106,10 @@ class UltraStartupWarmupTest {
         assertEquals(listOf("setup", "pair", "detect"), calls)
     }
 
-    @Test fun postBootSwitchReceiptDoesNotBypassPauseConflictOrUnsettledDetection() {
+    @Test fun postBootSwitchReceiptRetainsLifecycleAndExplicitKsuRouting() {
         val recovery = pending.copy(pendingInstall = false,
             switchPending = true, postBootUltraSwitchRecovery = true)
         listOf(recovery.copy(suspended = true), recovery.copy(quiescing = true),
-            recovery.copy(conflictingRoot = true), recovery.copy(ksuResponded = true),
-            recovery.copy(ksuResponded = null), recovery.copy(detectionSettled = false),
             recovery.copy(activeMode = WorkMode.KSU)).forEach { input ->
             val (result, calls) = run(input)
             assertFalse("unexpected setup for $input", result.ran)
@@ -145,9 +142,10 @@ class UltraStartupWarmupTest {
                 setupEnvironment = { error("live environment needs no install") },
                 recoverIdentity = { error("live identity needs no recovery") },
                 pairEnvironment = { calls += "manager-su"; ready },
-                retryDetection = { calls += "detect" })
+                retryDetection = { calls += "detect" },
+                reconcileInstallation = { calls += "verify" })
             assertEquals(ready, result.paired)
-            assertEquals(listOf("manager-su") + if (ready) listOf("detect") else emptyList(), calls)
+            assertEquals(listOf("manager-su", "verify") + if (ready) listOf("detect") else emptyList(), calls)
             assertEquals(if (ready) "RUNNING" else "MANAGER_SU_UNVERIFIED", result.reason)
         }
     }
@@ -199,7 +197,7 @@ class UltraStartupWarmupTest {
         }
     }
 
-    @Test fun failedOrUnknownIdentityRecoveryKeepsUnresolvedDetectionPending() {
+    @Test fun failedNativeRecoveryWithoutInstallIntentDoesNotAutomaticallyInstall() {
         for (recovery in listOf("RECOVERY_FAILED", "UNKNOWN")) {
             val calls = mutableListOf<String>()
             val result = UltraStartupWarmup.run(pending.copy(pendingInstall = false,
@@ -210,19 +208,19 @@ class UltraStartupWarmupTest {
                 retryDetection = { calls += "detect" })
             assertFalse(result.ran)
             assertFalse(result.paired)
-            assertEquals("DETECTION_PENDING", result.reason)
+            assertEquals("NO_PENDING_INSTALL", result.reason)
             assertEquals(listOf("identity"), calls)
         }
     }
 
-    @Test fun aLiveSnapshotNeverBypassesConflictOrLifecycleGuards() {
+    @Test fun aLiveSnapshotNeverBypassesLifecycleOrExplicitKsuRouting() {
         val live = pending.copy(liveEnvironmentReady = true)
         for (input in listOf(live.copy(suspended = true), live.copy(quiescing = true),
-            live.copy(switchPending = true), live.copy(conflictingRoot = true),
-            live.copy(ksuResponded = true), live.copy(activeMode = WorkMode.KSU))) {
+            live.copy(switchPending = true), live.copy(activeMode = WorkMode.KSU))) {
             val result = UltraStartupWarmup.run(input,
                 setupEnvironment = { error("blocked") }, pairEnvironment = { error("blocked") },
-                retryDetection = { error("blocked") }, recoverIdentity = { error("blocked") })
+                retryDetection = { error("blocked") }, recoverIdentity = { error("blocked") },
+                reconcileInstallation = { error("blocked") })
             assertFalse(result.ran)
         }
     }

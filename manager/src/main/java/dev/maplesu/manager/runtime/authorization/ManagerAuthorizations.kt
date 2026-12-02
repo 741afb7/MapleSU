@@ -10,78 +10,39 @@ import dev.maplesu.manager.runtime.PageReadDeadline
 import dev.maplesu.manager.runtime.State
 import dev.maplesu.manager.runtime.stateFor
 import dev.maplesu.manager.runtime.ultra.UltraAuthorization
-import dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe
 import dev.maplesu.manager.runtime.ultra.UltraRuntimeClient
-import dev.maplesu.manager.runtime.ultra.UltraSdkSession
 import dev.maplesu.manager.runtime.ultra.UltraSuChannel
 
 /** App-private management API. Request adapters must capture the caller UID before consulting policy. */
 internal object ManagerAuthorizations {
     /** A boot SDK is another transport for this same authority, including after restore. */
     fun usesManagerAuthority(context: Context): Boolean =
-        dev.maplesu.manager.workmode.ModeRuntime.active != dev.maplesu.manager.workmode.WorkMode.KSU &&
-            (HookRootExecutor.production(context).available() || UltraSdkSession.current(context) != null ||
-                UltraEnvironmentProbe.currentSnapshot(context).managerOwnerIdentity != null)
-
-    private fun usesSdkOnly(context: Context): Boolean =
-        UltraEnvironmentProbe.usesUltraBackend(context) && !usesManagerAuthority(context)
+        dev.maplesu.manager.workmode.ModeRuntime.active == dev.maplesu.manager.workmode.WorkMode.LITE
 
     /** No policy or authorization file is cached in the application process. */
     fun policy(context: Context): RemotePolicy = RemotePolicy(context.applicationContext)
 
     class RemotePolicy internal constructor(private val context: Context) {
-        /**
-         * Policy reads and writes go through the one transaction, never through a cached
-         * copy. Ultra keeps its existing SDK path: a one-shot root process restarts the
-         * system on a Ultra kernel, and the SDK's `su_auth` list is the Ultra mirror.
-         */
-        val isEnabled: Boolean get() = if (usesSdkOnly(context)) true
-        else SuperuserControl.snapshot(context)?.enabled ?: false
+        /** Policy and full Profile decisions use the same protected authority transaction. */
+        val isEnabled: Boolean get() = SuperuserControl.snapshot(context)?.enabled ?: false
 
         fun setEnabled(enabled: Boolean) {
-            check(!usesSdkOnly(context)) { "SU_GLOBAL_SWITCH_UNSUPPORTED" }
             SuperuserControl.setEnabled(context, enabled).requireApplied()
         }
 
-        fun hasCurrentGrant(uid: Int): Boolean {
-            if (usesSdkOnly(context)) {
-                return UltraAuthorization.refresh(context) && UltraAuthorization.isGranted(uid)
-            }
-            // Still the one-shot root tool (`AuthorizationTool` -> `SuperuserOps.has`),
-            // never the resident executor: that tool now answers with the same
-            // ManagerSuperuserPolicy decision the endpoints use, including the journal's
-            // tombstone and the current install identity.
-            return DirectPolicy.hasGrantStrict(context, uid) == true
-        }
+        fun hasCurrentGrant(uid: Int): Boolean = DirectPolicy.hasGrantStrict(context, uid) == true
 
         fun grant(uid: Int) {
-            if (usesSdkOnly(context)) {
-                val name = context.packageManager.getPackagesForUid(uid)?.sorted()?.firstOrNull()
-                    ?: throw IllegalStateException(SuCodes.SU_CALLER_PACKAGE_UNAVAILABLE)
-                val attempt = UltraAuthorization.setUidGrantedExplicit(context, uid, name, true)
-                check(attempt.succeeded) { attempt.diagnosticSummary }
-                return
-            }
             SuperuserControl.grant(context, uid).requireApplied()
         }
 
         fun revoke(uid: Int) {
-            if (usesSdkOnly(context)) {
-                val name = context.packageManager.getPackagesForUid(uid)?.sorted()?.firstOrNull()
-                    ?: throw IllegalStateException(SuCodes.SU_CALLER_PACKAGE_UNAVAILABLE)
-                val attempt = UltraAuthorization.setUidGrantedExplicit(context, uid, name, false)
-                SuperuserControl.completeSessionRevocation(context, uid,
-                    SuperuserControl.Result(attempt.decisionCommitted, code = attempt.error,
-                        pendingApply = attempt.pendingApply, detail = attempt.diagnosticSummary)).requireApplied()
-                return
-            }
             val result = SuperuserControl.revoke(context, uid)
             result.requireApplied()
         }
 
         fun currentGrantCount(): Int =
-            if (usesSdkOnly(context)) UltraAuthorization.uidProfiles().values.count { it.allow }
-            else SuperuserControl.snapshot(context)?.let { snapshot ->
+            SuperuserControl.snapshot(context)?.let { snapshot ->
                 val identities = AndroidApplicationIdentities(context)
                 snapshot.grants.keys.count { uid ->
                     val identity = runCatching { identities.read(uid) }.getOrNull()
@@ -92,18 +53,6 @@ internal object ManagerAuthorizations {
 
     @JvmOverloads
     fun profile(context: Context, name: String?, uid: Int, forceRefresh: Boolean = false): Natives.Profile? {
-        // Ultra authorizes installed package names, including Shell and shared system UIDs.
-        // The legacy signing/ordinary-app identity rule belongs only to DirectPolicy.
-        // Ultra: the allowlist is the SDK's su_auth list, cached by [UltraAuthorization.refresh].
-        // No root process is started to answer "is this package granted".
-        if (usesSdkOnly(context)) {
-            if (name == null || !matchesUltraPackage(context, name, uid)) return null
-            // First read in this process (e.g. deep link straight into an app profile): load
-            // the allowlist once. Callers are on an IO thread and subsequent reads hit the cache.
-            if ((forceRefresh || !UltraAuthorization.isLoaded()) && !UltraAuthorization.refresh(context)) return null
-            return Natives.Profile(name, currentUid = uid,
-                allowSu = UltraAuthorization.isGranted(uid))
-        }
         val identity = AndroidApplicationIdentities(context).read(uid) ?: return null
         if (name !in identity.members.keys) return null
         // Short-lived root tool: reading one grant must not start the resident endpoint.
@@ -111,7 +60,7 @@ internal object ManagerAuthorizations {
         return ManagerSuProfiles.read(snapshot, requireNotNull(name), identity)
     }
 
-    /** One live SDK result, bound to its caller scope and observation deadline. */
+    /** One in-budget SDK result, kept current by its caller's live identity scope. */
     internal class CurrentDeliveryRead(
         val uidProfiles: UltraRuntimeClient.SuUidProfilesSnapshot?,
         val entryConfirmed: Boolean? = null,
@@ -151,13 +100,15 @@ internal object ManagerAuthorizations {
     internal fun currentDeliveryRead(scope: UltraAuthorization.Scope,
                                      read: UltraRuntimeClient.SuUidProfilesSnapshot): CurrentDeliveryRead {
         val deadline = PageReadDeadline.limitNanos(5_000L)
-        val current = { scope.current() && deadline - System.nanoTime() > 0L }
-        if (!read.ok || !current()) return CurrentDeliveryRead(read, current = current)
+        if (!read.ok) return CurrentDeliveryRead(read, current = scope.current)
+        if (!scope.current() || deadline - System.nanoTime() <= 0L)
+            return CurrentDeliveryRead(read, current = { false })
         val channel = UltraSuChannel()
         val entry = PageReadDeadline.onWorker(deadline) { channel.rootUid() }
-        return CurrentDeliveryRead(read, entryConfirmed = entry == 0 && current(),
-            entryCode = channel.lastFailure ?: "SU_AUTH_SCOPE_CHANGED".takeUnless { current() },
-            entryDetail = channel.lastFailure.orEmpty(), current = current)
+        val completed = scope.current() && deadline - System.nanoTime() > 0L
+        return CurrentDeliveryRead(read, entryConfirmed = entry == 0 && completed,
+            entryCode = channel.lastFailure ?: "SU_AUTH_SCOPE_CHANGED".takeUnless { completed },
+            entryDetail = channel.lastFailure.orEmpty(), current = { completed && scope.current() })
     }
 
     /** One fresh read keeps the stored decision separate from its mirror watermark. */
@@ -168,17 +119,15 @@ internal object ManagerAuthorizations {
         val members = context.packageManager.getPackagesForUid(uid)?.toSet().orEmpty()
         if (name.isNullOrBlank() || uid < 0 || name !in members)
             return Natives.ProfileReadResult(null, code = "PROFILE_IDENTITY_MISMATCH")
-        if (usesSdkOnly(context)) {
-            return sdkProfileDetailed(name, uid, members, currentDeliveryRead(context))
-        }
         val identity = AndroidApplicationIdentities(context).read(uid)
             ?: return Natives.ProfileReadResult(null, code = "PROFILE_IDENTITY_UNAVAILABLE")
         if (name !in identity.members)
             return Natives.ProfileReadResult(null, code = "PROFILE_IDENTITY_MISMATCH")
-        val read = SuperuserControl.snapshotDetailed(context)
+        val scope = (SuperuserControl.resolve(context) as? SuperuserControl.Resolution.OwnerSdk)?.scope
+        val read = SuperuserControl.snapshotDetailed(context, scope)
         val snapshot = read.snapshot ?: return Natives.ProfileReadResult(null, code = read.code, detail = read.detail)
-        if (UltraSdkSession.current(context) != null || UltraEnvironmentProbe.usesUltraBackend(context))
-            return profileDetailed(snapshot, name, identity, currentDeliveryRead(context))
+        if (scope != null)
+            return profileDetailed(snapshot, name, identity, currentDeliveryRead(scope, scope.client.suUidProfiles()))
         val profile = ManagerSuProfiles.read(snapshot, name, identity)
         return profileDetailed(snapshot, name, identity,
             currentState = stateFor(context, name, profile.allowSu))
@@ -215,12 +164,28 @@ internal object ManagerAuthorizations {
             return Natives.ProfileReadResult(null, code = "PROFILE_IDENTITY_MISMATCH")
         val profile = ManagerSuProfiles.read(snapshot, name, identity)
         val latest = snapshot.applied.asReversed().maxByOrNull { it.rev }
-        val applied = !snapshot.pendingApply() && latest?.ok == true && latest.rev >= snapshot.rev
-        val runtimeConfirmed = current?.confirms(identity.uid, identity.members.keys, profile.allowSu) == true ||
+        val uidConfirmed = current?.confirms(identity.uid, identity.members.keys, profile.allowSu) == true
+        // A fresh default decision may outlive a failed historical read of its already applied revision.
+        // UID-only readback cannot confirm custom Profile fields or complete an explicit pending transaction.
+        val currentDefault = uidConfirmed && latest?.backend == "ULTRA_ALLOWLIST" &&
+            snapshot.applied.any { it.backend == latest.backend && it.ok && it.rev >= snapshot.rev } &&
+            profile.rules.isEmpty() && ManagerSuProfiles.fromNative(profile) == SuProfile.legacy(name, identity.uid, profile.allowSu)
+        val applied = !snapshot.pendingApply() && latest?.ok == true && latest.rev >= snapshot.rev ||
+            !snapshot.switchPending && snapshot.pendingApplyRev == null && currentDefault
+        val runtimeConfirmed = uidConfirmed ||
             currentState == State.WIRED || currentState == State.DELIVERED
         val currentCode = current?.code
         val currentDetail = current?.detail
         val stillCurrent = current?.isCurrent() != false
+        val uidRead = current?.uidProfiles
+        // A new identity has no delivery to confirm; retain its editable default without claiming SU.
+        val newDefault = !profile.allowSu && identity.uid !in snapshot.grants &&
+            identity.uid !in snapshot.profiles && identity.uid !in snapshot.profileRev &&
+            identity.uid !in snapshot.uidRev && snapshot.tombs.none { it.uid == identity.uid } &&
+            snapshot.unresolved.none { it.uid == identity.uid || (it.uid == null && it.packageName in identity.members) }
+        if (newDefault && uidRead?.ok == true && uidRead.profiles.none { it.uid == identity.uid } && stillCurrent)
+            return Natives.ProfileReadResult(profile, detail = listOfNotNull(currentDetail,
+                current.entryDetail.takeIf { it.isNotEmpty() }).joinToString("\n"))
         val confirmed = applied && runtimeConfirmed && stillCurrent
         val code = currentCode ?: when {
             !stillCurrent -> "SU_AUTH_SCOPE_CHANGED"
@@ -246,53 +211,58 @@ internal object ManagerAuthorizations {
     fun saveProfile(context: Context, profile: Natives.Profile): Boolean =
         saveProfileDetailed(context, profile).succeeded
 
+    /** Explicit recovery of a confirmed decision, separate from read-only page refresh. */
+    internal fun retryProfileApplyDetailed(context: Context, profile: Natives.Profile,
+                                          previous: Natives.ProfileWriteResult): Natives.ProfileWriteResult {
+        fun failed(code: String, detail: String = "") = previous.copy(pendingApply = true,
+            code = code, detail = listOf("previousCode=${previous.code}", previous.detail, detail).filter { it.isNotEmpty() }.joinToString("\n"))
+        if (!previous.decisionCommitted || !previous.pendingApply || previous.commitUnknown || previous.authorityRevision == null)
+            return previous.copy(code = previous.code ?: "PROFILE_APPLY_RETRY_UNCONFIRMED")
+        if (!usesManagerAuthority(context)) return failed("PROFILE_APPLY_RETRY_UNAVAILABLE")
+        val scope = UltraAuthorization.captureScope(context) ?: return failed("SU_AUTH_SCOPE_CHANGED")
+        val saved = try { ManagerSuProfiles.fromNative(profile) }
+        catch (error: IllegalArgumentException) { return failed("PROFILE_INVALID", error.message.orEmpty()) }
+        val applied = SuperuserControl.reconcileSavedProfile(context, scope, saved, previous.authorityRevision)
+        return previous.copy(pendingApply = !applied.succeeded, commitUnknown = false,
+            sessionDrainPending = applied.sessionDrainPending || (!applied.ok && previous.sessionDrainPending),
+            code = applied.code, detail = listOf("previousCode=${previous.code}", previous.detail, applied.detail)
+                .filter { it.isNotEmpty() }.joinToString("\n"))
+    }
+
     internal fun saveProfileDetailed(context: Context, profile: Natives.Profile): Natives.ProfileWriteResult {
-        val ultra = usesSdkOnly(context)
-        if (ultra) {
-            if (!matchesUltraPackage(context, profile.name, profile.currentUid)) return Natives.ProfileWriteResult(false, code = "PROFILE_IDENTITY_MISMATCH")
-        } else {
-            val identity = AndroidApplicationIdentities(context).read(profile.currentUid)
-                ?: return Natives.ProfileWriteResult(false, code = "PROFILE_IDENTITY_UNAVAILABLE")
-            if (profile.name !in identity.members.keys) return Natives.ProfileWriteResult(false, code = "PROFILE_IDENTITY_MISMATCH")
-        }
+        val activation = dev.maplesu.manager.workmode.ModeRuntime.activation
+        val identity = AndroidApplicationIdentities(context).read(profile.currentUid)
+            ?: return Natives.ProfileWriteResult(false, code = "PROFILE_IDENTITY_UNAVAILABLE")
+        if (profile.name !in identity.members.keys) return Natives.ProfileWriteResult(false, code = "PROFILE_IDENTITY_MISMATCH")
         val stored = try { ManagerSuProfiles.fromNative(profile) }
         catch (error: IllegalArgumentException) {
             return Natives.ProfileWriteResult(false, code = "PROFILE_INVALID", detail = error.message.orEmpty())
-        }
-        // The legacy SDK allowlist has no complete-profile transport or persistence.
-        if (ultra && stored != SuProfile.legacy(stored.name, stored.currentUid, stored.allowSu))
-            return Natives.ProfileWriteResult(false, code = "PROFILE_FIELDS_UNSUPPORTED")
-        // Ultra: one SDK call is the whole write. There is no image to deliver, no PATH to
-        // implant and no publication to refresh - the kernel consults the su_auth list on the
-        // next request, so the grant is effective as soon as addSuAuth returns. Skipping the
-        // delivery chain is not an optimisation: every step of it starts libmaplesu_runtime,
-        // which restarts the system on a Ultra kernel.
-        if (ultra) {
-            val attempt = UltraAuthorization.setUidGrantedExplicit(context, profile.currentUid, profile.name, profile.allowSu)
-            val decision = SuperuserControl.Result(attempt.decisionCommitted, code = attempt.error,
-                pendingApply = attempt.pendingApply, detail = attempt.diagnosticSummary)
-            val result = if (profile.allowSu) decision else
-                SuperuserControl.completeSessionRevocation(context, profile.currentUid, decision)
-            return Natives.ProfileWriteResult(result.ok, result.pendingApply,
-                attempt.commitUnknown, result.code, result.detail)
         }
         // Writes go through the one transaction (journal -> bin -> mirror -> applied), so
         // the UI, the resident restricted Binder and the Ultra endpoint all see the same
         // revision. A missing root transport answers SU_TRANSPORT_UNAVAILABLE and the row
         // stays unsaved; nothing is written locally to look successful.
-        val preparation = if (UltraSdkSession.current(context) != null ||
-            HookRootExecutor.production(context).available()) UltraAuthorization.prepareExplicitMutation(context) else null
+        val managerAuthority = usesManagerAuthority(context)
+        val scope = if (managerAuthority) when (val resolution = SuperuserControl.resolve(context)) {
+            is SuperuserControl.Resolution.OwnerSdk -> resolution.scope
+            SuperuserControl.Resolution.Unavailable -> return Natives.ProfileWriteResult(false,
+                code = SuCodes.SU_TRANSPORT_UNAVAILABLE)
+            else -> null
+        } else null
+        val preparation = if (managerAuthority) UltraAuthorization.prepareExplicitMutation(context, scope) else null
         if (preparation?.blockedCode != null) return Natives.ProfileWriteResult(false,
             code = preparation.blockedCode, detail = preparation.diagnosticSummary)
-        val written = SuperuserControl.saveProfile(context, stored)
+        if (dev.maplesu.manager.workmode.ModeRuntime.activation !== activation || scope?.current?.invoke() == false)
+            return Natives.ProfileWriteResult(false, code = "SU_AUTH_SCOPE_CHANGED")
+        val written = SuperuserControl.saveProfile(context, stored, scope)
         val result = Natives.ProfileWriteResult(written.ok, written.pendingApply,
-            commitUnknown = !written.ok, code = written.code,
+            commitUnknown = !written.ok && !written.rejectedBeforeSubmission, code = written.code,
             detail = listOfNotNull(preparation?.diagnosticSummary, written.detail)
-                .filter { it.isNotEmpty() }.joinToString("; "))
+                .filter { it.isNotEmpty() }.joinToString("; "),
+            authorityRevision = written.rev.takeIf { written.ok }, sessionDrainPending = written.sessionDrainPending)
         if (!result.succeeded) return result
-        // The SDK is the exec-su transport on a boot session; never launch Direct delivery.
-        if (UltraSdkSession.current(context) != null) return result
-        if (UltraEnvironmentProbe.currentSnapshot(context).managerOwnerIdentity != null) return result
+        // Ultra's selected transport already applied the saved authority; no Direct delivery follows it.
+        if (managerAuthority) return result
         // SuperuserControl already queued Hook publication after the decision.
         if (HookRootExecutor.production(context).available()) return result
         // Plan A: the authorization change carries the delivery with it, but the delivery
@@ -344,11 +314,6 @@ internal object ManagerAuthorizations {
         }
         return result
     }
-
-    private fun matchesUltraPackage(context: Context, name: String?, uid: Int): Boolean =
-        !name.isNullOrBlank() && uid >= 0 && runCatching {
-            context.packageManager.getPackagesForUid(uid)?.contains(name) == true
-        }.getOrDefault(false)
 
     /** Serial worker so two authorizations cannot deliver/wire the same application at once. */
     private val post = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->

@@ -23,7 +23,7 @@ class HiddenReadContract(unittest.TestCase):
         self.assertIn('LiteHiddenStateReader.read(', function(text, 'readState'))
         reader = source('dev/maplesu/manager/litehidden/LiteHiddenStateReader.kt')
         self.assertIn('ROOT_EXECUTION_BUSY', reader)
-        self.assertIn('PRO_ROOT_FAILED:MAPLESU_SDK_BUSY', reader)
+        self.assertIn('ULTRA_ROOT_FAILED:MAPLESU_SDK_BUSY', reader)
         self.assertIn('repeat(MAX_ATTEMPTS)', reader)
         self.assertIn('Thread.currentThread().interrupt()', reader)
 
@@ -39,41 +39,49 @@ class HiddenReadContract(unittest.TestCase):
         self.assertIn('awaitActivated(', refresh)
         self.assertNotIn('} ?: return@launch', refresh)
 
-    def test_unknown_can_be_retried_without_enabling(self):
+    def test_unknown_preserves_state_retry_and_actual_operations(self):
         text = source('dev/maplesu/manager/workmode/ui/LiteHiddenScreen.kt')
         self.assertIn('lite_hidden_retry_state', text)
         self.assertIn('viewModel::refresh', text)
-        self.assertIn('!checkingState', text)
+        self.assertIn('!ui.checkingState', text)
         viewmodel = source('dev/maplesu/manager/workmode/ui/LiteHiddenViewModel.kt')
         refresh = function(viewmodel, 'refresh')
         self.assertNotIn('card.webUiLinkAvailable) return', refresh)
         self.assertNotIn('ui.webUiLinkAvailable) return@launch', refresh)
-        self.assertIn('if (it.webUiLinkAvailable) it.webUiLink', refresh)
-        self.assertIn('if (it.webUiLinkAvailable) it.portText', refresh)
-        self.assertIn('if (it.webUiLinkAvailable) it.portValid', refresh)
+        self.assertIn('if (it.webUiLinkAvailable || !applyPort) it.webUiLink', refresh)
+        self.assertIn('if (it.webUiLinkAvailable || !applyPort) it.portText', refresh)
+        self.assertIn('if (it.webUiLinkAvailable || !applyPort) it.portValid', refresh)
         settings = source('com/maplesu/core/ui/viewmodel/SettingsViewModel.kt')
         self.assertNotIn('val hidden = status.masks', settings)
         self.assertIn('status == LiteHiddenStatus.ON || LiteHiddenRuntimeProxy.isMaskingLite()', settings)
 
-    def test_parasite_checks_live_root_not_environment_cache(self):
+    def test_parasite_operations_do_not_require_sdk_prechecks(self):
         bridge = source('dev/maplesu/manager/workmode/ui/LiteHiddenBridge.kt')
         can_enable = function(bridge, 'canEnable')
-        self.assertIn('val state = readState()', can_enable)
-        self.assertNotIn('rootAvailableForLite()', can_enable)
+        self.assertNotIn('readState()', can_enable)
+        self.assertNotIn('rootAvailable', can_enable)
         activate = function(bridge, 'activate')
-        self.assertNotIn('if (!rootAvailableForLite())', activate)
-        self.assertIn('val state = readState()', activate)
-        unknown = activate.split('if (state == LiteHiddenState.UNKNOWN)', 1)[1].split('if (state == LiteHiddenState.ON)', 1)[0]
-        hidden = activate.split('if (state == LiteHiddenState.ON)', 1)[1].split('HiddenModePolicy.validatePort', 1)[0]
-        self.assertIn('return HiddenActivateResult(false, HiddenFailure.ROOT_UNAVAILABLE', unknown)
-        self.assertIn('return HiddenActivateResult(false, HiddenFailure.VERIFY_FAILED', hidden)
-        self.assertLess(activate.index('if (state == LiteHiddenState.UNKNOWN)'), activate.index('HiddenModeBackends.activate('))
-        self.assertLess(activate.index('if (state == LiteHiddenState.ON)'), activate.index('HiddenModeBackends.activate('))
+        self.assertNotIn('readState()', activate)
+        self.assertNotIn('if (state == LiteHiddenState.UNKNOWN)', activate)
+        self.assertIn('HiddenModeBackends.activate(', activate)
+        backend = source('dev/maplesu/manager/litehidden/ProductionHiddenModeBackend.kt')
+        precheck = function(backend, 'precheck')
+        self.assertNotIn('rootAvailable', precheck)
+        self.assertNotIn('probeRoot()', precheck)
+        self.assertIn('ParasiteScripts.backupGuard(host)', precheck)
         environment = source('dev/maplesu/manager/litehidden/ProductionHiddenEnv.kt')
-        root_available = environment.split('val ultraDeps = HiddenModeDeps(', 1)[1].split('identity = identity', 1)[0]
-        self.assertIn('val result = ultraRoot.run("id -u")', root_available)
-        self.assertIn('result.code == 0 && result.output.trim() == "0"', root_available)
-        self.assertNotIn('UltraEnvironmentProbe.isRunning()', environment)
+        self.assertNotIn('rootAvailable =', environment)
+        self.assertNotIn('queryManagerOwnerIdentity()', environment)
+        viewmodel = source('dev/maplesu/manager/workmode/ui/LiteHiddenViewModel.kt')
+        hosts = function(viewmodel, 'loadHosts')
+        self.assertNotIn('canEnable(', hosts)
+        activation = function(viewmodel, 'onConfirmActivate')
+        self.assertNotIn('HttpHiddenDaemonProbe()', activation)
+        self.assertIn('LiteHiddenRuntimeProxy.activate(host, port)', activation)
+        port = source('dev/maplesu/manager/parasite/ParasiteSdkPort.kt')
+        linked = port.split('class UltraLinkedParasiteSdkPort(', 1)[1]
+        self.assertNotIn('availabilityProvider', linked)
+        self.assertNotIn('unavailable()', linked)
 
     def test_state_file_read_has_no_environment_preparation_side_effects(self):
         paths = source('dev/maplesu/manager/litehidden/LiteHiddenPaths.kt')

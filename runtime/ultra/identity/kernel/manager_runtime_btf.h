@@ -19,6 +19,7 @@ struct msu_runtime_btf_function {
 };
 
 int msu_runtime_btf_init(unsigned long (*lookup)(const char *));
+bool msu_runtime_btf_available(void);
 void msu_runtime_btf_release(void);
 int msu_runtime_btf_field(const char *structure, const char *member,
     struct msu_runtime_btf_field *output);

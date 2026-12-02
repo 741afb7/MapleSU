@@ -19,6 +19,12 @@ void check(const char* operation, KModErr error) {
         ":" + std::to_string(static_cast<int64_t>(error)));
 }
 class SdkIo final : public PolicyKernelIo {
+    const char* allocation_function = "vmalloc";
+    uint64_t native_lookup = 0;
+    void select_bundle(const KernelPolicyBundle& bundle) override {
+        if (bundle.compatibility) for (const auto& function : bundle.compatibility->functions)
+            if (function.name == "vmalloc_noprof") allocation_function = "vmalloc_noprof";
+    }
     void progress(std::string_view phase) noexcept override {
         try {
             Store::open(false).record_compatibility("schema=1 time=" + std::to_string(time(nullptr)) +
@@ -28,15 +34,42 @@ class SdkIo final : public PolicyKernelIo {
     }
     uint64_t lookup(const char* name) override {
         uint64_t address = 0;
-        check("LOOKUP", kernel_module::kallsyms_lookup_name(name, address));
+        const auto error = kernel_module::kallsyms_lookup_name(name, address);
+        if (error == KModErr::ERR_MODULE_SYMBOL_NOT_EXIST) return native_symbol(name);
+        check("LOOKUP", error);
+        return address;
+    }
+    uint64_t native_symbol(const char* name) override {
+        using namespace kernel_module;
+        using namespace asmjit::a64;
+        if (!native_lookup)
+            check("LOOKUP", kallsyms_lookup_name("kallsyms_lookup_name", native_lookup));
+        auto context = init_aarch64_asm();
+        auto a = context.assembler();
+        arm64_module_asm_func_start(a);
+        aarch64_asm_set_x_cstr_ptr(a, x0, name);
+        a->mov(x16, asmjit::Imm(native_lookup));
+        a->blr(x16);
+        arm64_module_asm_func_end(a, x0);
+        auto bytes = aarch64_asm_to_bytes(a);
+        if (context.has_error() || bytes.empty()) throw std::runtime_error("MODULE_POLICY_SDK_ASSEMBLY");
+        uint64_t address = 0;
+        check("LOOKUP", execute_kernel_asm_func(bytes, address));
+        if (!address) check("LOOKUP", KModErr::ERR_MODULE_SYMBOL_NOT_EXIST);
         return address;
     }
     uint64_t allocate(uint32_t size) override {
-        uint64_t address = 0;
-        check("ALLOCATE", kernel_module::alloc_kernel_mem(size, address));
-        return address;
+        // The installed dispatchers outlive this SDK worker. A normal SDK ALLOC
+        // is session staging and CLOSE would free their policy/activation image.
+        // Keep the loader's existing boot-retention contract in native vmalloc;
+        // its transient authenticated EXEC frame still belongs to the worker.
+        const std::array<uint64_t, 1> args{size};
+        return call(lookup(allocation_function), args);
     }
-    void release(uint64_t address) override { check("RELEASE", kernel_module::free_kernel_mem(address)); }
+    void release(uint64_t address) override {
+        const std::array<uint64_t, 1> args{address};
+        (void)call(lookup("vfree"), args);
+    }
     void read(uint64_t address, std::span<uint8_t> bytes) override {
         check("READ", kernel_module::read_kernel_mem(address, bytes.data(), bytes.size()));
     }

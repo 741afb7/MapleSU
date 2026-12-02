@@ -990,5 +990,73 @@ class ReleaseApkTest(unittest.TestCase):
 
 
 
+
+class ClaimSourcePackagingTest(unittest.TestCase):
+    def verify(self, mutate=lambda bootstrap, materializer: None):
+        prefix = 'assets/ultra-manager-claim/'
+        entries = {}
+
+        def put(name, body):
+            entries[prefix + name] = body
+            return dict(bytes=len(body), sha256=M.digest(body))
+
+        support = {name: put(name + '.bin', bytes(128))
+                   for name in ('bootstrap', 'materializer', 'permissions')}
+        support['materializer'].update(sourceEntryOffset=4, sourceProtocolVersion=4,
+                                       sourceHeaderBytes=56, sourceBytesOffset=52, sourceChunkBytes=8)
+        payloads = {}
+        for family in ('android12-5.10', 'android13-5.15', 'android14-6.1',
+                       'android15-6.6', 'android16-6.12', 'android17-6.18'):
+            bootstrap = dict(put(family + '/bootstrap.bin', bytes(128)),
+                path=family + '/bootstrap.bin', entryOffset=0, imports=[], relocations=0,
+                bootEntryOffset=8, deploymentBootEntryOffset=12, deploymentSourceBootEntryOffset=16,
+                sourceAnchorVersion=5, sourceAnchorBytes=96, sourceBindingBytes=56,
+                sourceConfigBytes=88, sourceRecordBytes=24)
+            mutate(bootstrap, support['materializer'])
+            payloads[family] = dict(put(family + '/claim.so', b'fixture claim'),
+                                    support=dict(bootstrap=bootstrap))
+        manifest = dict(schemaVersion=1, appVersion='5.2.1', versionCode=50201,
+                        support=support, payloads=payloads)
+        entries[prefix + 'manifest.json'] = json.dumps(manifest).encode()
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            manifest_path, sdk_path = directory / 'manifest.json', directory / 'SDK-RELEASE.json'
+            manifest_path.write_bytes(entries[prefix + 'manifest.json'])
+            sdk_path.write_text(json.dumps(dict(appVersion='5.2.1', versionCode=50201)))
+            archive_bytes = io.BytesIO()
+            with zipfile.ZipFile(archive_bytes, 'w') as archive:
+                for name, body in entries.items():
+                    archive.writestr(name, body)
+            with zipfile.ZipFile(archive_bytes) as archive:
+                receipt = {}
+                M.verify_claim_assets(archive, archive.namelist(),
+                    dict(claimManifest=M.record(manifest_path), sdkRelease=dict(path=str(sdk_path))), receipt)
+                return receipt
+
+    def test_complete_source_protocol_is_packaged_for_all_six_families(self):
+        self.assertEqual(15, len(self.verify()['claimAssetBindings']))
+
+    def test_partial_or_incorrect_source_protocol_and_entry_are_rejected(self):
+        mutations = [lambda b, m: b.pop('sourceAnchorBytes', None),
+                     lambda b, m: m.pop('sourceChunkBytes', None),
+                     lambda b, m: b.update(sourceAnchorVersion=4),
+                     lambda b, m: b.update(sourceRecordBytes=True),
+                     lambda b, m: m.update(sourceProtocolVersion=3),
+                     lambda b, m: b.update(deploymentSourceBootEntryOffset=8),
+                     lambda b, m: b.update(deploymentSourceBootEntryOffset=13),
+                     lambda b, m: b.update(deploymentSourceBootEntryOffset=128),
+                     lambda b, m: m.update(sourceEntryOffset=0),
+                     lambda b, m: m.update(sourceEntryOffset=128)]
+        for index, mutation in enumerate(mutations):
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, 'CLAIM_SOURCE_SUPPORT'):
+                self.verify(mutation)
+
+    def test_unknown_fields_and_different_family_paths_remain_rejected(self):
+        for mutation in (lambda b, m: b.update(unknownSourceFact=1),
+                         lambda b, m: b.update(path='android15-6.6/bootstrap.bin')):
+            with self.subTest(mutation=mutation), self.assertRaisesRegex(ValueError, 'CLAIM_BOOTSTRAP_PATH'):
+                self.verify(mutation)
+
+
 if __name__ == '__main__':
     unittest.main()

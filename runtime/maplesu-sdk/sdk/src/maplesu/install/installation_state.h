@@ -2,6 +2,7 @@
 
 #include "maplesu_storage_private.h"
 #include "executable_publish_result.h"
+#include "maplesu_operation_wait_private.h"
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -224,19 +225,55 @@ public:
         ErrnoGuard restore;
         if (!ready_) return {EBADF, Phase::Open, false};
         if (!active() && !authenticated_) return {};
+        bool applied = false;
         if (authenticated_ && (gateway_.record.active || gateway_.flags)) {
-            const auto result = kernel_module::maplesu_request_owner_installation(
-                MAPLESU_INSTALLATION_REVOKE, gateway_);
-            const auto receipt = kernel_module::maplesu_request_management_reply();
-            if (result != KModErr::OK) return {receipt.completed && receipt.status < 0 ?
-                -receipt.status : static_cast<int64_t>(result), Phase::Gateway,
-                receipt.completed && (receipt.effects & MAPLESU_EFFECT_COMMITTED)};
-            const auto read = kernel_module::maplesu_request_owner_installation(MAPLESU_INSTALLATION_READ, gateway_);
-            if (read != KModErr::OK) return {static_cast<int64_t>(read), Phase::Gateway, true};
+            for (;;) {
+                const auto expected = gateway_;
+                const auto result = kernel_module::maplesu_request_owner_installation(
+                    MAPLESU_INSTALLATION_REVOKE, gateway_);
+                const auto receipt = kernel_module::maplesu_request_management_reply();
+                applied |= receipt.completed && (receipt.effects & MAPLESU_EFFECT_COMMITTED);
+                // Only a completed drain can continue. An uncertain mutation or
+                // another native failure retains its original result.
+                const bool pending = result != KModErr::OK && receipt.completed &&
+                    receipt.command == MAPLESU_REQUEST_INSTALLATION_STATE &&
+                    receipt.status == -EINPROGRESS && (receipt.effects & MAPLESU_EFFECT_PENDING) &&
+                    !(receipt.effects & (MAPLESU_EFFECT_SESSION_CLOSED | MAPLESU_EFFECT_QUARANTINED));
+                if (result != KModErr::OK && !pending) return {receipt.completed && receipt.status < 0 ?
+                    -receipt.status : static_cast<int64_t>(result), Phase::Gateway, applied};
+                if (pending) {
+                    timespec remaining{}, pause{0, 1000000};
+                    if (!deadline::remaining(remaining)) return {errno, Phase::Gateway, applied};
+                    if (maplesu_request_operation_deadline_nanos() && !remaining.tv_sec &&
+                        remaining.tv_nsec < pause.tv_nsec) pause = remaining;
+                    if (ppoll(nullptr, 0, &pause, nullptr) < 0 || !deadline::available())
+                        return {errno, Phase::Gateway, applied};
+                }
+                auto current = gateway_;
+                const auto read = kernel_module::maplesu_request_owner_installation(MAPLESU_INSTALLATION_READ, current);
+                if (read != KModErr::OK) {
+                    const auto reply = kernel_module::maplesu_request_management_reply();
+                    return {reply.completed && reply.status < 0 ? -reply.status :
+                        static_cast<int64_t>(read), Phase::Gateway, applied};
+                }
+                // REVOKE advances revision only when it deactivates this exact
+                // generation. A new installation is never a continuation target.
+                if (current.host.low != expected.host.low || current.host.high != expected.host.high ||
+                    std::memcmp(current.name, expected.name, sizeof(current.name)) ||
+                    std::memcmp(current.record.generation, expected.record.generation, 16) ||
+                    current.device != expected.device || current.inode != expected.inode || current.record.active ||
+                    current.revision != expected.revision + (expected.record.active ? 1u : 0u))
+                    return {ESTALE, Phase::Identity, applied};
+                gateway_ = current;
+                if (!gateway_.flags) break;
+                if (!pending) return {EPROTO, Phase::Gateway, applied};
+            }
         }
-        if (!active()) return {};
+        if (!active()) return {0, Phase::None, applied};
         auto next = record_; next.active = 0;
-        return replace(next);
+        auto result = replace(next);
+        result.applied |= applied;
+        return result;
     }
     Result observe_version(const PublishResult& publication) {
         ErrnoGuard restore;

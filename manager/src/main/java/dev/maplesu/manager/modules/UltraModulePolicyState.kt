@@ -19,16 +19,19 @@ data class UltraModulePolicyState(
     val needsEnvironmentUpgrade: Boolean get() = loaded && error == null && effective == null && backend == UltraModulePolicyBackend.SDK
     val needsSessionPreparation: Boolean get() = loaded && error == null && effective == null && backend == UltraModulePolicyBackend.HOOK
     // Saving a preference does not claim that the current boot has applied it.
-    val operable: Boolean get() = loaded && error == null
-    val hideOperable: Boolean get() = operable && (capabilities and 2 != 0 || canTryUnverified || hideRequested)
-    val hideNeedsRiskConfirmation: Boolean get() = hideOperable && capabilities and 2 == 0 && !hideRequested
+    val operable: Boolean get() = backend == UltraModulePolicyBackend.SDK || loaded && error == null
+    val hideOperable: Boolean get() = backend == UltraModulePolicyBackend.SDK ||
+        operable && (capabilities and 2 != 0 || canTryUnverified || hideRequested)
+    val hideNeedsRiskConfirmation: Boolean get() = backend != UltraModulePolicyBackend.SDK &&
+        hideOperable && capabilities and 2 == 0 && !hideRequested
     val pendingReboot: Boolean get() = effective != null && requested != effective
     val effectiveLoadAllowed: Boolean get() = effective?.let { it and 1 != 0 } == true
 
     fun withLoad(enabled: Boolean): UltraModulePolicyState = copy(requested = if (enabled) requested or 1 else 0,
         unverifiedHide = enabled && unverifiedHide)
     fun withHide(enabled: Boolean, acceptUnverified: Boolean = false): UltraModulePolicyState =
-        if (loadRequested && (!enabled || hideOperable) && !(enabled && hideNeedsRiskConfirmation && !acceptUnverified))
+        if (loadRequested && (backend == UltraModulePolicyBackend.SDK ||
+                (!enabled || hideOperable) && !(enabled && hideNeedsRiskConfirmation && !acceptUnverified)))
             copy(requested = if (enabled) 3 else 1,
                 unverifiedHide = enabled && (unverifiedHide || acceptUnverified && canTryUnverified && capabilities and 2 == 0)) else this
 

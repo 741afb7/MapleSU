@@ -47,6 +47,11 @@ struct Event {
         return changed.wait_until(lock, deadline, [&] { return set; });
     }
 };
+Event* fork_entered = nullptr;
+Event* fork_release = nullptr;
+thread_local Event* close_requested = nullptr;
+std::atomic<int> fork_guarded_fd{-1};
+std::atomic<bool> fork_snapshot_complete{true}, close_before_snapshot{false};
 
 bool closed(int fd) { errno = 0; return fcntl(fd, F_GETFD) == -1 && errno == EBADF; }
 bool eventually_closed(int fd) {
@@ -115,15 +120,80 @@ void contended(Contention kind) {
         before_unlock = returned.until(Clock::now() + std::chrono::milliseconds(100));
     }
     caller.join();
-    CHECK(before_unlock);
+    CHECK(kind == Contention::Close ? !before_unlock : before_unlock);
     if (kind == Contention::Pipe) {
         CHECK(result == -1 && error == EAGAIN && pipe_calls == before);
     } else {
-        if (kind == Contention::Close) CHECK(result == -1 && error == EAGAIN);
+        if (kind == Contention::Close) CHECK(result == 0);
         CHECK(eventually_closed(fds[0]));
         CHECK(eventually_closed(fds[1]));
     }
     CHECK(workers_finished());
+}
+
+void contended_close_deadline() {
+    Event ready, start, returned;
+    int fds[2] = {-1, -1}, result = 0, error = 0;
+    maplesu::SdkCallCompletion completion;
+    int64_t elapsed = 0;
+    std::thread caller([&] {
+        operation_deadline = 0;
+        maplesu::SdkCallScope scope("probe_manager_owner_root");
+        __wrap_pipe2(fds, O_CLOEXEC);
+        ready.signal(); start.wait();
+        const auto begin = now_nanos();
+        operation_deadline = begin + INT64_C(40000000);
+        result = __wrap_close(fds[0]); error = errno;
+        elapsed = now_nanos() - begin;
+        completion = scope.finalize();
+        returned.signal();
+    });
+    ready.wait();
+    bool promptly;
+    {
+        std::unique_lock lock(query_pipes().mutex);
+        start.signal();
+        promptly = returned.until(Clock::now() + std::chrono::milliseconds(500));
+        CHECK(!closed(fds[0]) && !closed(fds[1]));
+    }
+    caller.join();
+    CHECK(promptly && result == -1 && error == ETIMEDOUT);
+    CHECK(elapsed >= INT64_C(25000000) && elapsed < INT64_C(200000000));
+    CHECK(completion.pending_fds == 2 && completion.cleanup_pending && !completion.cleanup_error);
+    CHECK(eventually_closed(fds[0]) && eventually_closed(fds[1]) && workers_finished());
+}
+
+void close_serializes_with_fork() {
+    CHECK(workers_finished());
+    operation_deadline = now_nanos() + INT64_C(2000000000);
+    maplesu::SdkCallScope scope("probe_manager_owner_root");
+    int fds[2];
+    CHECK(__wrap_pipe2(fds, O_CLOEXEC) == 0);
+    Event entered, release, requested;
+    fork_entered = &entered; fork_release = &release;
+    fork_guarded_fd = fds[0]; fork_snapshot_complete = false; close_before_snapshot = false;
+    int close_result = -1, child_status = -1;
+    std::thread forker([&] {
+        operation_deadline = now_nanos() + INT64_C(2000000000);
+        const auto child = __wrap_fork();
+        if (!child) _exit(closed(fds[0]) && closed(fds[1]) ? 0 : 42);
+        if (child > 0) __wrap_waitpid(child, &child_status, 0);
+    });
+    entered.wait();
+    std::thread closer([&] {
+        operation_deadline = now_nanos() + INT64_C(2000000000);
+        close_requested = &requested;
+        close_result = __wrap_close(fds[0]);
+    });
+    requested.wait();
+    CHECK(!closed(fds[0]) && !fork_snapshot_complete.load());
+    release.signal();
+    forker.join(); closer.join();
+    CHECK(close_result == 0 && !close_before_snapshot.load());
+    CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
+    fork_entered = fork_release = nullptr; fork_guarded_fd = -1;
+    CHECK(!scope.finalize().cleanup_pending);
+    operation_deadline = 0;
 }
 
 void completion_errors_and_idempotence() {
@@ -320,7 +390,14 @@ void child_process_domain() {
 }
 } // namespace fixture
 
-extern "C" int64_t maplesu_request_operation_deadline_nanos() noexcept { return fixture::operation_deadline; }
+extern "C" int64_t maplesu_request_operation_deadline_nanos() noexcept {
+    if (fixture::close_requested) {
+        auto* event = fixture::close_requested;
+        fixture::close_requested = nullptr;
+        event->signal();
+    }
+    return fixture::operation_deadline;
+}
 extern "C" int64_t maplesu_request_set_operation_deadline_nanos(int64_t value) noexcept {
     const auto previous = fixture::operation_deadline; fixture::operation_deadline = value; return previous;
 }
@@ -330,6 +407,8 @@ extern "C" int __real_pipe2(int* fds, int flags) {
     return pipe2(fds, flags);
 }
 extern "C" int __real_close(int fd) {
+    if (fd == fixture::fork_guarded_fd && !fixture::fork_snapshot_complete.load())
+        fixture::close_before_snapshot = true;
     ++fixture::close_calls;
     if (fd >= 0 && static_cast<size_t>(fd) < fixture::closes_by_fd.size()) ++fixture::closes_by_fd[fd];
     int result;
@@ -342,7 +421,16 @@ extern "C" int __real_close(int fd) {
     fixture::observed.notify_all();
     return result;
 }
-extern "C" pid_t __real_fork() { ++fixture::fork_calls; return fork(); }
+extern "C" pid_t __real_fork() {
+    ++fixture::fork_calls;
+    if (fixture::fork_entered) {
+        fixture::fork_entered->signal();
+        fixture::fork_release->wait();
+    }
+    const auto child = fork();
+    fixture::fork_snapshot_complete = true;
+    return child;
+}
 extern "C" pid_t __real_waitpid(pid_t child, int* status, int flags) { return waitpid(child, status, flags); }
 extern "C" int __real_pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 void* observed_cleanup(void* argument) {
@@ -368,6 +456,8 @@ int main() {
     fixture::expired_pipe();
     fixture::contended(fixture::Contention::Pipe);
     fixture::contended(fixture::Contention::Close);
+    fixture::contended_close_deadline();
+    fixture::close_serializes_with_fork();
     fixture::contended(fixture::Contention::Destructor);
     fixture::completion_errors_and_idempotence();
     fixture::partial_pipe_setup();

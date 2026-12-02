@@ -1,6 +1,5 @@
 package com.maplesu.core.ui.screen.settings
 
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -21,10 +20,11 @@ import com.maplesu.core.R
 import com.maplesu.core.data.repository.SettingsRepositoryImpl
 import com.maplesu.core.ui.LocalUiMode
 import com.maplesu.core.ui.UiMode
+import com.maplesu.core.ui.component.OperationErrors
+import dev.maplesu.manager.runtime.ultra.UltraSdkLogging
 import com.maplesu.core.ui.component.material.ExpressiveScaffold
 import com.maplesu.core.ui.component.material.SegmentedColumn
 import com.maplesu.core.ui.component.material.SegmentedListItem
-import com.maplesu.core.ui.component.material.SegmentedSwitchItem
 import com.maplesu.core.ui.component.material.TopBarBackButton
 import com.maplesu.core.ui.component.material.expressiveTopAppBarColors
 import com.maplesu.core.ui.navigation3.LocalNavigator
@@ -34,7 +34,8 @@ import com.maplesu.core.ui.util.AppearancePrefsPolicy
 import com.maplesu.core.ui.util.WallpaperPrefs
 import com.maplesu.core.ui.util.StatusDecoration
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
@@ -42,7 +43,6 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 
 private data class ImagesSnapshot(
@@ -78,32 +78,49 @@ fun AppearanceImagesScreen() {
             zoom = prefsRepo.statusDecorationZoom, hideText = prefsRepo.statusDecorationHideText,
         )
     }
-    LaunchedEffect(skin, revision, appearanceRevision, StatusDecoration.version, NavIcons.version) {
-        snapshot = readSnapshot()
-        loaded = true
+    fun reportError(operation: String, error: Exception) {
+        OperationErrors.report(operation, UltraSdkLogging.redact(error.toString()))
     }
-    fun save(operation: suspend () -> Boolean) {
-        if (busy) return
-        busy = true
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                try { operation() }
-                catch (e: kotlinx.coroutines.CancellationException) { throw e }
-                catch (_: Exception) { false }
-            }
-            snapshot = readSnapshot()
-            busy = false
-            revision++
-            if (!ok) Toast.makeText(context, R.string.ui_d_image_unreadable, Toast.LENGTH_LONG).show()
+    LaunchedEffect(skin, revision, appearanceRevision, StatusDecoration.version, NavIcons.version) {
+        try { snapshot = readSnapshot() }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { reportError(context.getString(R.string.ui_d_custom_images), e) }
+        finally { loaded = true }
+    }
+    fun save(operationName: String, operation: suspend () -> Boolean): ThemeEditRequest {
+        if (busy) {
+            val error = IllegalStateException("IMAGE_OPERATION_BUSY")
+            reportError(operationName, error)
+            return ThemeEditRequest(CompletableDeferred(Result.failure<Unit>(error)))
         }
+        busy = true
+        return ThemeEditRequest(scope.async {
+            try {
+                val ok = withContext(Dispatchers.IO) {
+                    try { operation() }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                }
+                check(ok) { context.getString(R.string.ui_d_image_unreadable) }
+                Result.success(Unit)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                reportError(operationName, e)
+                Result.failure(e)
+            } finally {
+                try { snapshot = readSnapshot(); revision++ }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { reportError(context.getString(R.string.ui_d_custom_images), e) }
+                finally { busy = false }
+            }
+        })
     }
     val pickDecoration = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) save { StatusDecoration.save(context, uri) }
+        if (uri != null) save(context.getString(R.string.ui_d_decoration_custom)) { StatusDecoration.save(context, uri) }
     }
     val pickNavIcon = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val key = pendingNavKey
         pendingNavKey = null
-        if (uri != null && key != null) save { NavIcons.save(context, key, uri) }
+        if (uri != null && key != null) save("${context.getString(R.string.ui_d_custom_images)} · $key") { NavIcons.save(context, key, uri) }
     }
     val enabled = loaded && !busy
     val navEntries = listOf(
@@ -120,9 +137,9 @@ fun AppearanceImagesScreen() {
                     AppearancePrefsPolicy.DECORATION_COMIC -> 1
                     AppearancePrefsPolicy.DECORATION_CUSTOM -> 2
                     else -> 0
-                }) { index ->
+                }, optimisticSelection = { it != 2 }) { index ->
                     if (index == 2) pickDecoration.launch("image/*")
-                    else save {
+                    else save(context.getString(R.string.ui_d_decoration)) {
                         com.maplesu.core.ui.util.AppearancePreferences.prefs(context).edit().putString(
                             AppearancePrefsPolicy.DECORATION_SOURCE,if (index == 1) AppearancePrefsPolicy.DECORATION_COMIC else AppearancePrefsPolicy.DECORATION_CHECK).apply()
                         true
@@ -134,17 +151,18 @@ fun AppearanceImagesScreen() {
         }
         if (snapshot.decorationSource != AppearancePrefsPolicy.DECORATION_CHECK) {
             add { ThemeDropdown(stringResource(R.string.ui_d_decoration_crop),
-                androidx.compose.ui.res.stringArrayResource(R.array.ui_d_decoration_anchors).toList(),snapshot.anchor.coerceIn(0,3)) { value ->
-                if (value == 3) crop=true else save { prefsRepo.statusDecorationAnchor=value; true }
+                androidx.compose.ui.res.stringArrayResource(R.array.ui_d_decoration_anchors).toList(),snapshot.anchor.coerceIn(0,3),
+                optimisticSelection = { it != 3 }) { value ->
+                if (value == 3) crop=true else save(context.getString(R.string.ui_d_decoration_crop)) { prefsRepo.statusDecorationAnchor=value; true }
             } }
             add { ThemeSlider(stringResource(R.string.ui_d_decoration_zoom),snapshot.zoom,1f..4f,enabled) { value ->
-                save { prefsRepo.statusDecorationZoom=value; true }
+                save(context.getString(R.string.ui_d_decoration_zoom)) { prefsRepo.statusDecorationZoom=value; true }
             } }
             add { ThemeSlider(stringResource(R.string.ui_d_decoration_dim),snapshot.dim,enabled=enabled) { value ->
-                save { prefsRepo.statusDecorationDim=value; true }
+                save(context.getString(R.string.ui_d_decoration_dim)) { prefsRepo.statusDecorationDim=value; true }
             } }
             add { ThemeSwitch(stringResource(R.string.ui_d_decoration_only),snapshot.hideText,enabled,
-                summary=stringResource(R.string.ui_d_decoration_only_summary)) { value -> save { prefsRepo.statusDecorationHideText=value; true } } }
+                summary=stringResource(R.string.ui_d_decoration_only_summary)) { value -> save(context.getString(R.string.ui_d_decoration_only)) { prefsRepo.statusDecorationHideText=value; true } } }
         }
         navEntries.forEach { (key, titleRes, icon) ->
             add {
@@ -154,29 +172,15 @@ fun AppearanceImagesScreen() {
             }
         }
         add {
-            when (LocalUiMode.current) {
-                UiMode.Miuix -> SwitchPreference(
-                    title = stringResource(R.string.ui_d_nav_circle), summary = stringResource(R.string.ui_d_nav_circle_summary),
-                    checked = snapshot.circle, enabled = enabled,
-                    onCheckedChange = { value ->
-                        snapshot = snapshot.copy(circle = value)
-                        save { prefsRepo.navIconCircle = value; true }
-                    },
-                )
-                UiMode.Material -> SegmentedSwitchItem(
-                    icon = Icons.Rounded.Image, title = stringResource(R.string.ui_d_nav_circle),
-                    summary = stringResource(R.string.ui_d_nav_circle_summary), checked = snapshot.circle, enabled = enabled,
-                    onCheckedChange = { value ->
-                        snapshot = snapshot.copy(circle = value)
-                        save { prefsRepo.navIconCircle = value; true }
-                    },
-                )
+            ThemeSwitch(stringResource(R.string.ui_d_nav_circle),snapshot.circle,enabled,
+                summary=stringResource(R.string.ui_d_nav_circle_summary)) { value ->
+                save(context.getString(R.string.ui_d_nav_circle)) { prefsRepo.navIconCircle = value; true }
             }
         }
         add {
             ImagePreference(stringResource(R.string.ui_d_nav_reset), stringResource(R.string.ui_d_nav_reset_summary),
                 Icons.Rounded.Restore, enabled && snapshot.navIcons.isNotEmpty()) {
-                save { NavIcons.clearAll(context); true }
+                save(context.getString(R.string.ui_d_nav_reset)) { NavIcons.clearAll(context); true }
             }
         }
     }
@@ -187,7 +191,7 @@ fun AppearanceImagesScreen() {
     }
     if (crop) com.maplesu.core.ui.component.material.DecorationCropDialog({ crop=false }) { x,y,zoom ->
         crop=false
-        save {
+        save(context.getString(R.string.ui_d_decoration_crop)) {
             prefsRepo.statusDecorationAnchor=3; prefsRepo.statusDecorationBiasX=x; prefsRepo.statusDecorationBiasY=y
             prefsRepo.statusDecorationZoom=zoom; true
         }

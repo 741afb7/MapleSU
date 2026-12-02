@@ -22,10 +22,9 @@ interface UltraSuperuserPort {
 class UltraSuperuserBackend(private val port: UltraSuperuserPort) : SuperuserBackend {
     override val id: BackendId = BackendId.A_ULTRA
 
-    override fun available(): Boolean = runCatching { port.isActive() }.getOrDefault(false)
+    override fun available(): Boolean = true
 
     override fun enumerate(): List<GrantView> {
-        if (!available()) return emptyList()
         if (port.supportsUidProfiles) {
             val profiles = port.uidProfiles() ?: throw IllegalStateException("A_ULTRA_UID_READ_FAILED")
             return profiles.values.filter { it.allow }.sortedBy { it.uid }.flatMap { profile ->
@@ -51,9 +50,6 @@ class UltraSuperuserBackend(private val port: UltraSuperuserPort) : SuperuserBac
 
     override fun apply(desired: List<GrantView>, tombs: List<Tomb>, rev: Long): ApplyReport {
         if (port.supportsUidProfiles) return applyUids(desired, tombs, rev)
-        if (!available()) {
-            return ApplyReport.reject(id, desired, rev, "A_ULTRA_UNAVAILABLE", "ultra environment inactive")
-        }
         val failures = ArrayList<ApplyFailure>()
         val revokePackages = LinkedHashSet<String>()
         for (tomb in tombs) {
@@ -103,11 +99,6 @@ class UltraSuperuserBackend(private val port: UltraSuperuserPort) : SuperuserBac
             val eligible = views.filterNot { ProtectedIdentities.isProtected(it.uid, it.packageName) }
             if (eligible.isNotEmpty()) decisions[uid] = eligible.first().packageName to eligible.all { it.allow }
         }
-        fun failed(code: String) = ApplyReport(emptyList(), decisions.map { (uid, decision) ->
-            ApplyFailure(uid, decision.first, if (decision.second) ApplyReport.OP_GRANT else ApplyReport.OP_REVOKE, code)
-        }, rev)
-        if (!available()) return failed("A_ULTRA_UNAVAILABLE")
-        if (port.uidProfiles() == null) return failed("A_ULTRA_UID_READ_FAILED")
         val failures = arrayListOf<ApplyFailure>()
         for ((uid, decision) in decisions.entries.sortedBy { it.value.second }) {
             val (name, allow) = decision

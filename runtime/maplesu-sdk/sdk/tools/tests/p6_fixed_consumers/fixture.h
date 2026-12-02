@@ -48,6 +48,7 @@ namespace kernel_module {
 struct RequestEarlyFixedResult { int64_t code=0; int32_t native_errno=0; uint32_t effects=0; uint64_t values[3]{}; };
 struct RequestSharedBool { uint64_t id=0,address=0; };
 static bool maplesu_request_helper_mode() { return fixture.helper; }
+static KModErr maplesu_hook_legacy_boot_selected(bool& selected) { selected=false;return KModErr::OK; }
 static KModErr maplesu_request_helper_fixed(uint32_t op,uint32_t mode,uint32_t exploit,
     uint64_t value,RequestEarlyFixedResult& out) {
     fixture.requests.push_back({op,mode,exploit,value});
@@ -116,7 +117,7 @@ static int fixture_prctl(int,...) { return 0; }
 #define getuid fixture_getuid
 #define prctl fixture_prctl
 constexpr int PR_GET_SECCOMP=21,PR_GET_SECUREBITS=27;
-struct SymbolLookupSilentGuard_c67c0e4fed21dd11b34c67e0a5b878c8 {};
+struct SymbolLookupSilentGuard_c67c0e4fed21dd11b34c67e0a5b878c8 {~SymbolLookupSilentGuard_c67c0e4fed21dd11b34c67e0a5b878c8(){}};
 struct KernelSymbolOffset {uint64_t avc_denied_ret_addr,filldir64_addr,compat_filldir_addr,hbt_filldir64_addr,iterate_dir_addr,audit_log_start_addr;};
 struct PatchBase {PatchBase(uint32_t,uint32_t,uint32_t,uint32_t){}};
 struct PatchAvcDenied {PatchAvcDenied(const PatchBase&,uint64_t){}KModErr patch_avc_denied(){++fixture.legacy_calls;return fixture.legacy_error;}};
@@ -125,7 +126,7 @@ struct PatchCompatFilldir {PatchCompatFilldir(const PatchBase&,uint64_t){}KModEr
 struct PatchAuditLogStart {PatchAuditLogStart(const PatchBase&,uint64_t){}KModErr patch_audit_log_start(){++fixture.legacy_calls;return fixture.legacy_error;}};
 struct PatchMtkHbtFilldir64 {PatchMtkHbtFilldir64(const PatchBase&,uint64_t){}KModErr generate_hook_fake_filldir64_owned(const std::vector<std::string>&,uint64_t&,kernel_module::OwnedHookActor&){++fixture.legacy_calls;return fixture.legacy_error;}};
 struct PatchIterateDir {PatchIterateDir(const PatchBase&,uint64_t){}KModErr patch_iterate_dir_owned(uint64_t,uint64_t,const kernel_module::OwnedHookActor&,bool&){++fixture.legacy_calls;return fixture.legacy_error;}};
-struct GeneratedActorStaging {struct Identity{bool capture(){return true;}bool matches(){return true;}}identity;kernel_module::OwnedHookActor actor;bool transferred=false;};
+struct GeneratedActorStaging {struct Identity{bool capture(){return true;}bool matches(){return true;}}identity;kernel_module::OwnedHookActor actor;bool transferred=false;bool boot_retained=false;};
 namespace maplesu::sdk {
 enum class InstallMode:uint32_t { Boot=0,HotLoad=1 };
 enum class ExploitMethod:uint32_t { None=0,Magica=1,CVE2026_43499=2 };
@@ -134,7 +135,7 @@ static KModErr get_kernel_file_dir_name(std::string& out) { out="ABCDEFGHIJKLMNO
 namespace selinux_procattr {static int setcon(const char*){return 0;}static int setexeccon(const char*){return 0;}}
 namespace resetprop::detail {static std::string& resetprop_bin_path_ref(){static std::string path;return path;}}
 struct selinux_kernel_status {uint32_t version=0,sequence=0,enforcing=0,policyload=0,deny_unknown=0;};
-struct SelinuxHookSwitch {bool fixed=false;uint64_t address=0;kernel_module::RequestSharedBool shared;};
+struct SelinuxHookSwitch {bool fixed=false;bool boot_retained=false;uint64_t address=0;kernel_module::RequestSharedBool shared;};
 struct SelinuxState {int32_t status=0;std::string boot_selinux;};
 static constexpr uint64_t kKernelAddressFloor=0xffff000000000000ULL;
 static constexpr char kDataDirFormat[]="/work/%s/",kResetpropBinName[]="resetprop";

@@ -2068,12 +2068,12 @@ function buildProfileSheet(g, p) {
     sync();
   };
   rootBox.appendChild(fieldRow("使用默认配置", swRd,
-    "默认 = uid/gid 都是 0、拥有全部能力、SELinux 域 u:r:ksu:s0"));
+    "默认 = uid/gid 都是 0、拥有全部能力，SELinux context 留空"));
 
   var inUid = textField(p.rootUid, "0", true);
   var inGid = textField(p.rootGid, "0", true);
   var inGroups = textField((p.groups || []).join(","), "例：3003,1028", false);
-  var inCtx = textField(p.context || "", "u:r:ksu:s0", false);
+  var inCtx = textField(p.context || "", "留空使用默认上下文，或填写自定义域", false);
   var selNs = selectField([
     { v: 0, t: "继承（推荐）" },
     { v: 1, t: "全局" },

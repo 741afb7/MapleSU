@@ -16,8 +16,6 @@ class UltraBootSdkInstallTest {
     private class Port : UltraBootSdkInstall.Port {
         val calls = mutableListOf<String>()
         var valid = true
-        var channel = true
-        var metadata = true
         var state: String? = "NotInstalled"
         var prepareOk = true
         var guardOk = true
@@ -36,14 +34,13 @@ class UltraBootSdkInstallTest {
             after(name)
         }
         override fun current() = valid && !Thread.currentThread().isInterrupted
-        override fun channelVerified() = observed("channel", channel)
-        override fun kernelBaseVerified() = observed("metadata", metadata)
         override fun environmentState() = observed("state", state)
         override fun prepare() = observed("prepare", prepareOk)
         override fun markSubmitted(): Boolean {
             if (guardOk) guardStored = true
             return observed("guard", guardOk)
         }
+        override fun clearUnsubmitted(): String? { guardStored = false; return null }
         override fun submit(): NativeReceipt {
             assertTrue("The guard must be durable before submitting", guardStored)
             submissions++
@@ -75,39 +72,52 @@ class UltraBootSdkInstallTest {
         assertTrue(result.submitted)
         assertEquals("RUNNING_VERIFIED", result.reason)
         assertTrue(requireNotNull(result.submission).succeeded)
-        assertEquals(listOf("channel", "metadata", "state", "prepare", "guard", "submit",
+        assertEquals(listOf("prepare", "guard", "submit",
             "state", "root", "whitelist", "manager-su", "modules"), port.calls)
         assertTrue(port.run().ready)
         assertEquals(1, port.submissions)
     }
 
-    @Test fun healthyEnvironmentDoesNotConsumeASubmission() {
+    @Test fun initialRunningStillSubmitsOnceBeforeActualReadbacks() {
         val port = Port().apply { state = "Running" }
         val result = port.run()
         assertTrue(result.ready)
-        assertFalse(result.submitted)
-        assertFalse(port.guardStored)
-        assertEquals(0, port.submissions)
+        assertTrue(result.submitted)
+        assertTrue(port.guardStored)
+        assertEquals(1, port.submissions)
+        assertEquals("prepare", port.calls.first())
     }
 
-    @Test fun faultAndUnknownStatesNeverInstall() {
+    @Test fun faultAndUnknownStatesAllowOneActualHotload() {
         for (state in listOf("Fault", "Unknown", null)) {
             val port = Port().apply { this.state = state }
-            assertFalse(port.run().ready)
-            assertFalse(port.guardStored)
-            assertEquals(0, port.submissions)
+            val result = port.run()
+            assertTrue(result.ready)
+            assertTrue(result.submitted)
+            assertTrue(port.guardStored)
+            assertEquals(1, port.submissions)
+            assertEquals(listOf("prepare", "guard", "submit", "state", "root",
+                "whitelist", "manager-su", "modules"), port.calls)
         }
     }
 
-    @Test fun unverifiedChannelOrMetadataNeverPreparesOrSubmits() {
-        for (failedProbe in listOf("channel", "metadata")) {
-            val port = Port().apply {
-                channel = failedProbe != "channel"
-                metadata = failedProbe != "metadata"
-            }
-            assertFalse(port.run().ready)
+    @Test fun installationDoesNotRunCapabilityProbesOrInitialStateReads() {
+        val port = Port()
+        assertTrue(port.run().ready)
+        assertFalse(port.calls.contains("channel"))
+        assertFalse(port.calls.contains("metadata"))
+        assertEquals(1, port.calls.count { it == "state" })
+        assertTrue(port.calls.indexOf("submit") < port.calls.indexOf("state"))
+        assertEquals(1, port.submissions)
+    }
+
+    @Test fun alreadySubmittedNonRunningStatesNeverReplay() {
+        for (state in listOf("NotInstalled", "Fault", "Unknown", null)) {
+            val port = Port().apply { this.state = state; guardStored = true }
+            assertEquals("HOTLOAD_RECONCILIATION_REQUIRED", port.run().reason)
+            assertTrue(port.guardStored)
+            assertEquals(0, port.submissions)
             assertFalse(port.calls.contains("prepare"))
-            assertFalse(port.guardStored)
         }
     }
 
@@ -199,7 +209,7 @@ class UltraBootSdkInstallTest {
     }
 
     @Test fun sessionOrAdmissionChangesDuringProbesAbortBeforeMutation() {
-        for (boundary in listOf("channel", "metadata", "state", "prepare")) {
+        for (boundary in listOf("prepare")) {
             val port = Port().apply { after = { if (it == boundary) valid = false } }
             assertEquals(boundary, "SESSION_CHANGED", port.run().reason)
             assertFalse(port.guardStored)
@@ -207,19 +217,22 @@ class UltraBootSdkInstallTest {
         }
     }
 
-    @Test fun sessionChangeAfterGuardKeepsTheGuardWithoutSubmitting() {
+    @Test fun sessionChangeAfterGuardReleasesOnlyTheUnenteredSubmission() {
         val port = Port().apply { after = { if (it == "guard") valid = false } }
         assertEquals("SESSION_CHANGED", port.run().reason)
-        assertTrue(port.guardStored)
+        assertFalse(port.guardStored)
         assertEquals(0, port.submissions)
         port.valid = true
-        assertEquals("HOTLOAD_RECONCILIATION_REQUIRED", port.run().reason)
+        port.after = {}
+        assertTrue(port.run().ready)
+        assertEquals(1, port.submissions)
     }
 
     @Test fun sessionChangesDuringReadyReadbacksNeverReportReady() {
         for (boundary in listOf("state", "root", "whitelist", "manager-su", "modules")) {
             val port = Port().apply {
                 state = "Running"
+                guardStored = true
                 after = { if (it == boundary) valid = false }
             }
             val result = port.run()
@@ -233,6 +246,7 @@ class UltraBootSdkInstallTest {
         for (boundary in listOf("root", "whitelist", "manager-su", "modules")) {
             val port = Port().apply {
                 state = "Running"
+                guardStored = true
                 root = boundary != "root"
                 whitelist = boundary != "whitelist"
                 managerSu = boundary != "manager-su"
@@ -254,6 +268,17 @@ class UltraBootSdkInstallTest {
         } finally {
             Thread.interrupted()
         }
+    }
+
+    @Test fun cancelledSubmissionPropagatesAndRetainsTheGuardWithoutReadbacks() {
+        val cancelled = java.util.concurrent.CancellationException("installation cancelled")
+        val port = Port().apply { submitError = cancelled }
+        assertSame(cancelled, assertThrows(java.util.concurrent.CancellationException::class.java) { port.run() })
+        assertTrue(port.guardStored)
+        assertEquals(1, port.submissions)
+        assertEquals(0, port.calls.count { it == "state" })
+        assertFalse(port.calls.contains("root"))
+        assertFalse(port.calls.contains("whitelist"))
     }
     @Test fun committedHotloadReplyLossDoesNotRollbackOrResubmitAcrossRefreshes() {
         val port = Port().apply {

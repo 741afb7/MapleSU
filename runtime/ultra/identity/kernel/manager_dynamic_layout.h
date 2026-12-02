@@ -145,9 +145,9 @@ struct msu_runtime_layout_table {
     struct msu_runtime_layout_field values[MSU_RUNTIME_LAYOUT_FIELD_COUNT];
 };
 extern struct msu_runtime_layout_table msu_runtime_layout;
-/* The provider must return actual target facts, including owner size. This
- * port also permits a read-only accessor provider when target BTF is absent.
- * A partial/error result never publishes ready or uses compiled offsets. */
+/* The provider returns bound layout facts, including owner size. Native KMI
+ * modules without BTF use their selected DDK ABI; other carriers require live
+ * target metadata/accessors. A partial/error result never publishes ready. */
 struct msu_runtime_btf_field;
 typedef int (*msu_runtime_field_query)(const char *, const char *, struct msu_runtime_btf_field *);
 int msu_runtime_layout_init(msu_runtime_field_query query);

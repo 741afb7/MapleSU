@@ -40,7 +40,8 @@ int msu_read_install_records(struct msu_record_bytes list,
     msu_rec_u32 real_full_uid, const char *manager_package,
     struct msu_record_workspace *workspace, struct msu_install_record *out);
 /* Same protected disk parser, permitting an ordinary application's sharedUID.
- * The caller must enumerate the complete same-appId member set separately. */
+ * The caller must enumerate the complete same-appId member set separately
+ * and resolve the returned PM codePath, which may be an APK or a directory. */
 int msu_read_observed_install_records(struct msu_record_bytes list,
     struct msu_record_bytes global, struct msu_record_bytes per_user,
     msu_rec_u32 real_full_uid, const char *package,

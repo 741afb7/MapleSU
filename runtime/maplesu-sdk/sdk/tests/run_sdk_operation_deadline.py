@@ -42,7 +42,8 @@ def main():
     if not args.baseline:
         inputs += [SDK / "include/maplesu_deadline_private.h",
                    SDK / "include/maplesu_operation_wait_private.h",
-                   SDK / "include/maplesu_operation_fork_private.h"]
+                   SDK / "include/maplesu_operation_fork_private.h",
+                   SDK / "include/maplesu_process_cleanup_private.h"]
     before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}
     wait_body = extract(environment_path.read_text(encoding="utf-8"),
                         'extern "C" pid_t maplesu_wait_environment_child(')

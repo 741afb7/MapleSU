@@ -3,7 +3,8 @@ package com.maplesu.core.ui.screen.settings
 import android.net.Uri
 import androidx.compose.ui.res.stringResource
 import com.maplesu.core.R
-import android.widget.Toast
+import com.maplesu.core.ui.component.OperationErrors
+import dev.maplesu.manager.runtime.ultra.UltraSdkLogging
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +24,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.maplesu.core.ksuApp
 import com.maplesu.core.theme.*
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -37,6 +41,8 @@ data class ThemeOperationState(
     val localeToApply: String? = null, val localeRequest: Long = 0L, val exportedUri: String? = null,
     val exportedName: String = "MapleSU.fpt",
 )
+
+internal class ThemeEditRequest(val result: Deferred<Result<Unit>>)
 
 class ThemeOperations(private val saved: SavedStateHandle) : ViewModel() {
     private val repository = ThemeRepository(ksuApp)
@@ -123,7 +129,6 @@ class ThemeOperations(private val saved: SavedStateHandle) : ViewModel() {
             mutable.value = mutable.value.copy(prepared = null,
                 localeToApply = applied.optString("appLanguage").takeIf { applied.has("appLanguage") },
                 localeRequest = if (applied.has("appLanguage")) mutable.value.localeRequest + 1 else mutable.value.localeRequest)
-            Toast.makeText(ksuApp, ksuApp.getString(R.string.theme_applied), Toast.LENGTH_SHORT).show()
         }
     }
     fun reset(comic: Boolean = false) = runOperation {
@@ -131,7 +136,6 @@ class ThemeOperations(private val saved: SavedStateHandle) : ViewModel() {
         ThemeMusic.requested = false
         ThemeSound.stop()
         mutable.value = mutable.value.copy(localeToApply = "", localeRequest = mutable.value.localeRequest + 1)
-        Toast.makeText(ksuApp, ksuApp.getString(R.string.theme_reset_done), Toast.LENGTH_SHORT).show()
     }
     fun export(metadata: ThemeMetadata) = runOperation {
         val uri = repository.export(metadata)
@@ -139,22 +143,38 @@ class ThemeOperations(private val saved: SavedStateHandle) : ViewModel() {
         val name = metadata.name.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_").take(80).ifBlank { "MapleSU" }
         mutable.value = mutable.value.copy(exportedUri = uri.toString(), exportedName = "$name.fpt")
     }
-    fun edit(changes: Map<String, Any>) {
-        if (mutable.value.busy) return
+    internal fun edit(changes: Map<String, Any>): ThemeEditRequest =
+        edit(changes.keys.joinToString(", ")) { repository.edit(changes) }
+    private fun edit(operationName: String, write: suspend () -> Unit): ThemeEditRequest {
+        if (mutable.value.busy) {
+            val error = IllegalStateException("THEME_OPERATION_BUSY")
+            reportError(operationName, error)
+            return ThemeEditRequest(CompletableDeferred(Result.failure<Unit>(error)))
+        }
         val previous = editOperation
         mutable.value = mutable.value.copy(error = null)
-        editOperation = viewModelScope.launch {
+        val result = viewModelScope.async {
             previous?.join()
-            try { repository.edit(changes) }
+            try { write(); Result.success(Unit) }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error(e) }
+            catch (e: Exception) {
+                reportError(operationName, e)
+                Result.failure(e)
+            }
         }
+        editOperation = result
+        return ThemeEditRequest(result)
     }
-    internal fun homeLayout(layout: ThemeHomeLayout) = runOperation { repository.homeLayout(layout) }
+    internal fun homeLayout(layout: ThemeHomeLayout): ThemeEditRequest =
+        edit(ksuApp.getString(R.string.theme_layout_title)) { repository.homeLayout(layout) }
     fun asset(base: String, uri: Uri, extension: String, changes: Map<String, Any>) = runOperation { repository.setAsset(base, uri, extension, changes) }
     fun clearAsset(base: String, changes: Map<String, Any> = emptyMap()) = runOperation { repository.setAsset(base, null, "png", changes) }
     fun dismissError() { mutable.value = mutable.value.copy(error = null) }
-    fun error(error: Throwable) { mutable.value = mutable.value.copy(error = error.message ?: error.javaClass.simpleName) }
+    fun error(error: Throwable) = reportError(ksuApp.getString(R.string.theme_error), error)
+    private fun reportError(operation: String, error: Throwable) {
+        mutable.value = mutable.value.copy(error = error.message ?: error.javaClass.simpleName)
+        OperationErrors.report(operation, UltraSdkLogging.redact(error.toString()))
+    }
     fun languageApplied() { mutable.value = mutable.value.copy(localeToApply = null, localeRequest = 0L) }
     fun dismissExport() { mutable.value = mutable.value.copy(exportedUri = null) }
     private fun runOperation(block: suspend () -> Unit) {
@@ -164,7 +184,7 @@ class ThemeOperations(private val saved: SavedStateHandle) : ViewModel() {
         operation = viewModelScope.launch {
             try { pendingEdits?.join(); block() }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { mutable.value = mutable.value.copy(error = e.message ?: e.javaClass.simpleName) }
+            catch (e: Exception) { error(e) }
             finally { mutable.value = mutable.value.copy(busy = false) }
         }
     }
@@ -232,9 +252,6 @@ fun ThemeOperationsHost(content: @Composable () -> Unit) {
                     }.onFailure(operations::error)
                 }
             }
-        }
-        state.error?.let { error ->
-            ThemeDialog(stringResource(R.string.theme_error), operations::dismissError, onConfirm = operations::dismissError) { ThemeText(error) }
         }
     }
 }

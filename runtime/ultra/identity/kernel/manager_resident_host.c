@@ -12,6 +12,7 @@
 #include <linux/user_namespace.h>
 #include "manager_claim_entry.h"
 #include "manager_management.h"
+#include "legacy_module_credential.h"
 #include "manager_early_fixed.h"
 #include "manager_owner_claim.h"
 #include "manager_resident_host.h"
@@ -467,6 +468,7 @@ static int msu_owner_request(unsigned long user)
     case MAPLESU_REQUEST_INSTALLATION_STATE:
     case MAPLESU_REQUEST_SU_RUNTIME_READ:
     case MAPLESU_REQUEST_EARLY_FIXED:
+    case MAPLESU_REQUEST_LEGACY_MODULE_CREDENTIAL:
         management = true;
         /* Authenticate restricted operations before touching their user body.
          * Helper OPEN authenticates its exact installed executable below, after

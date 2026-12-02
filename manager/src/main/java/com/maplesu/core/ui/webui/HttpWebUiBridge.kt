@@ -17,6 +17,7 @@ internal class HttpWebUiBridge(
     private val view: WebView,
     commands: WebViewInterface,
     downloads: WebUIDownloadInterface,
+    private val exposeCommands: Boolean = true,
 ) : AutoCloseable {
     private val dispatcher = WebUiBridgeDispatcher(commands, downloads)
     private val activation = ModeRuntime.activation
@@ -87,7 +88,7 @@ internal class HttpWebUiBridge(
                 });
                 return result;
             }
-            window.ksu=object('ksu',[],$COMMAND_TYPE);
+            ${if (exposeCommands) "window.ksu=object('ksu',[],$COMMAND_TYPE);" else ""}
             window.ksu_download=object('ksu_download',[],$DOWNLOAD_TYPE);
         })();""".trimIndent()
     }

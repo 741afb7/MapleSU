@@ -1,14 +1,24 @@
 package dev.maplesu.manager.runtime.authorization
 
 import dev.maplesu.manager.runtime.ultra.UltraAuthorizationAttempt
+import dev.maplesu.manager.runtime.ultra.NativeReceipt
+import dev.maplesu.manager.runtime.ultra.authorizationDiagnosticSummary
 import dev.maplesu.manager.runtime.ultra.suAuthLogCode
 import dev.maplesu.manager.runtime.ultra.SuUidProfile
+
+/** One read owns its profiles, original receipt and installation scope. */
+internal data class UltraAllowlistUidRead(
+    val profiles: Map<Int, SuUidProfile>?,
+    val receipt: NativeReceipt? = null,
+    val current: () -> Boolean = { true },
+)
 
 /** Fresh SDK list + live install identities; no cache may stand in for a readback. */
 internal interface UltraAllowlistPort {
     val supportsUidProfiles: Boolean get() = false
     fun beginIdentityRead(revision: Long): Boolean = true
     fun uidProfiles(): Map<Int, SuUidProfile>? = null
+    fun uidProfilesRead(): UltraAllowlistUidRead = UltraAllowlistUidRead(uidProfiles())
     fun reconcileUidMapping(): Boolean = false
     fun setAllowed(uid: Int, packageName: String, allowed: Boolean): UltraAuthorizationAttempt = setAllowed(packageName, allowed)
     fun packages(): Set<String>?
@@ -68,26 +78,30 @@ internal class UltraAllowlistMirror(
 
     private fun syncUids(snapshot: AuthorizationSnapshot): MirrorOutcome {
         if (!port.beginIdentityRead(snapshot.rev)) return MirrorOutcome.failure("SDK_CURRENT_IDENTITY_UNREADABLE")
-        val before = port.uidProfiles() ?: run {
+        val beforeRead = port.uidProfilesRead()
+        val before = beforeRead.profiles ?: run {
             // This explicit apply may rebuild the existing authority once. Ordinary
             // list/readback paths stay read-only and never replay a grant.
-            if (!port.reconcileUidMapping()) return MirrorOutcome.failure("SDK_UID_LIST_UNREADABLE")
-            port.uidProfiles() ?: return MirrorOutcome.failure("SDK_UID_LIST_UNREADABLE_AFTER_RECONCILE")
+            if (!port.reconcileUidMapping()) return uidReadFailure("SDK_UID_LIST_UNREADABLE", beforeRead)
+            val reconciledRead = port.uidProfilesRead()
+            reconciledRead.profiles ?: return uidReadFailure("SDK_UID_LIST_UNREADABLE_AFTER_RECONCILE", reconciledRead)
         }
         // Manager has a signed full-UID authority record too; disabling/revoking it
         // must close standard su while its authenticated Owner transport stays separate.
         val protectedUidPackages = protectedPackages intersect setOf("android", "com.android.shell")
-        val protectedUids = before.values.filter { it.packageName in protectedUidPackages }.mapTo(hashSetOf()) { it.uid }
         val desired = linkedMapOf<Int, SuUidProfile>()
         for (tomb in snapshot.tombs) {
             val name = tomb.packageName.takeIf { it.isNotBlank() } ?: before[tomb.uid]?.packageName ?: continue
-            if (name !in protectedUidPackages) desired[tomb.uid] = SuUidProfile(tomb.uid, false, name)
+            desired[tomb.uid] = SuUidProfile(tomb.uid, false, name)
         }
         for (identity in snapshot.grants.values) {
-            if (identity.packageName in protectedUidPackages) continue
             val allow = ManagerSuperuserPolicy.decide(snapshot, identity.uid, port.identity(identity.uid)).allowed
             desired[identity.uid] = SuUidProfile(identity.uid, allow, identity.packageName)
         }
+        // Preserve native system entries only while no explicit authority decision owns them.
+        val protectedUids = before.values.filter {
+            it.packageName in protectedUidPackages && it.uid !in desired
+        }.mapTo(hashSetOf()) { it.uid }
         for ((uid, profile) in before) {
             if (uid !in protectedUids && uid !in desired && profile.allow) desired[uid] = profile.copy(allow = false)
         }
@@ -99,13 +113,24 @@ internal class UltraAllowlistMirror(
             if (!attempt.succeeded || !attempt.decisionVerified) return MirrorOutcome.failure(
                 "SDK_UID_APPLY_FAILED:$uid ${attempt.diagnosticSummary}")
         }
-        val after = port.uidProfiles() ?: return MirrorOutcome.failure("SDK_UID_READBACK_UNREADABLE ${last?.diagnosticSummary.orEmpty()}")
+        val afterRead = port.uidProfilesRead()
+        val after = afterRead.profiles ?: return uidReadFailure("SDK_UID_READBACK_UNREADABLE", afterRead, last)
         val wanted = desired.values.filter { it.allow }.mapTo(hashSetOf()) { it.uid }
         val observed = after.values.filter { it.allow && it.uid !in protectedUids }.mapTo(hashSetOf()) { it.uid }
         val deniesMatch = desired.values.filter { !it.allow }.all { after[it.uid]?.allow == false }
         return if (wanted == observed && deniesMatch) MirrorOutcome(true, last?.diagnosticSummary.orEmpty())
             else MirrorOutcome.failure("SDK_UID_READBACK_MISMATCH ${last?.diagnosticSummary.orEmpty()}")
     }
+
+    private fun uidReadFailure(code: String, read: UltraAllowlistUidRead,
+                               last: UltraAuthorizationAttempt? = null): MirrorOutcome =
+        MirrorOutcome.failure(buildString {
+            append(code)
+            last?.let { append(' ').append(it.diagnosticSummary) }
+            read.receipt?.takeIf { read.current() }?.let {
+                append(" readReceipt=[").append(it.authorizationDiagnosticSummary()).append(']')
+            }
+        })
 
     companion object { const val BACKEND = "ULTRA_ALLOWLIST" }
 }

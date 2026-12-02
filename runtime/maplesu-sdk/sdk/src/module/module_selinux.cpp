@@ -137,7 +137,7 @@ static std::string get_system_property(const char* name) {
 // 用 calloc/realloc 维护 argv（初始 8 槽 + 1 个 NUL 位，倍增扩容），
 // 最后 execve(argv[0], argv, environ)，失败也照常释放并返回。
 static void execve_cmdline(const char* cmdline, char* const* /*envp*/) {
-    if (cmdline == nullptr || *cmdline == '\0') return;
+    if (cmdline == nullptr || *cmdline == '\0') { errno = EINVAL; return; }
 
     char* const text = strdup(cmdline);
     if (text == nullptr) return;
@@ -180,11 +180,13 @@ static void execve_cmdline(const char* cmdline, char* const* /*envp*/) {
             token = cursor + 1;
             char* scan = token;
             while (*scan != '\0' && *scan != quote) ++scan;
-            cursor = (*scan == quote) ? scan + 1 : scan;
+            if (*scan == quote) *scan++ = '\0';
+            cursor = scan;
         } else {
             char* scan = cursor;
             while (*scan != '\0' && !is_space(*scan)) ++scan;
-            cursor = (*scan != '\0') ? scan + 1 : scan;
+            if (*scan != '\0') *scan++ = '\0';
+            cursor = scan;
         }
         argv[argc++] = token;
     }
@@ -192,29 +194,54 @@ static void execve_cmdline(const char* cmdline, char* const* /*envp*/) {
     if (argc == 0) {
         free(argv);
         free(text);
+        errno = EINVAL;
         return;
     }
 
     argv[argc] = nullptr;
     execve(argv[0], argv, environ);
+    const int saved_errno = errno;
     free(argv);
     free(text);
+    errno = saved_errno;
 }
 
-//   fork 失败直接返回；子进程 execve_cmdline 后 _exit(127)；
-//   父进程 waitpid 回收（返回值实测被丢弃）。
-static void fork_execve_cmdline(const char* cmdline, char* const* /*envp*/) {
+//   fork/wait 失败返回 -1；子进程 execve 失败以 127 退出；
+//   父进程重试 EINTR，返回原始 wait status，并记录失败回执。
+static int fork_execve_cmdline(const char* cmdline, char* const* /*envp*/) {
     const pid_t pid = fork();
-    if (pid < 0) return;
+    if (pid < 0) {
+        const int saved_errno = errno;
+        fprintf(stderr, "[module_selinux] fork failed: errno=%d (%s)\n",
+                saved_errno, strerror(saved_errno));
+        errno = saved_errno;
+        return -1;
+    }
 
     if (pid == 0) {
         execve_cmdline(cmdline);
+        const int saved_errno = errno;
+        fprintf(stderr, "[module_selinux] execve failed: errno=%d (%s)\n",
+                saved_errno, strerror(saved_errno));
         _exit(127);
     }
 
     int status = 0;
-    const pid_t waited = waitpid(pid, &status, 0);
-    (void)((waited > -1) ? status : -1);
+    pid_t waited;
+    do { waited = waitpid(pid, &status, 0); } while (waited < 0 && errno == EINTR);
+    if (waited != pid) {
+        const int saved_errno = errno;
+        fprintf(stderr, "[module_selinux] waitpid failed: errno=%d (%s)\n",
+                saved_errno, strerror(saved_errno));
+        errno = saved_errno;
+        return -1;
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        const int saved_errno = errno;
+        fprintf(stderr, "[module_selinux] command status=%d\n", status);
+        errno = saved_errno;
+    }
+    return status;
 }
 
 // 匿名命名空间：SELinux status 页访问（mangling _ZN12_GLOBAL__N_1…）

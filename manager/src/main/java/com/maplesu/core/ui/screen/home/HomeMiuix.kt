@@ -1,9 +1,6 @@
 package com.maplesu.core.ui.screen.home
 
-import com.maplesu.core.ui.screen.settings.UltraEnvironmentInstallCardMiuix
-import com.maplesu.core.ui.screen.settings.rememberUltraEnvironmentInstallPanel
 import com.maplesu.core.ui.screen.settings.UltraEnvironmentUpdatePanel
-import com.maplesu.core.ui.screen.settings.UltraEnvironmentUpdateCardMiuix
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -87,6 +84,8 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.PullToRefresh
+import top.yukonga.miuix.kmp.basic.rememberPullToRefreshState
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
@@ -133,7 +132,7 @@ fun HomePagerMiuix(
     ultra: UltraWordmarkState? = null,
     // Ultra 环境版本与更新提示；非 Ultra / 隐藏时为 null。
     ultraEnvironment: UltraEnvironmentUpdatePanel? = null,
-    showInstalledKernelUpdate: Boolean = false,
+    sdkNotice: HomeSdkNoticeState? = null,
 ) {
     val scrollBehavior = MiuixScrollBehavior()
     val enableBlur = LocalEnableBlur.current
@@ -168,6 +167,20 @@ fun HomePagerMiuix(
         popupHost = { },
         contentWindowInsets = WindowInsets.systemBars.add(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
     ) { innerPadding ->
+        val pullToRefreshState = rememberPullToRefreshState()
+        val refreshTexts = listOf(
+            stringResource(R.string.refresh_pulling),
+            stringResource(R.string.refresh_release),
+            stringResource(R.string.refresh_refresh),
+            stringResource(R.string.refresh_complete),
+        )
+        PullToRefresh(
+            isRefreshing = state.manualEnvironmentChecking,
+            pullToRefreshState = pullToRefreshState,
+            onRefresh = actions.onEnvironmentRetry,
+            refreshTexts = refreshTexts,
+            contentPadding = innerPadding,
+        ) {
         Box(modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier) {
             LazyColumn(
                 modifier = Modifier
@@ -234,9 +247,6 @@ fun HomePagerMiuix(
                                 onClick = actions.onInstallClick,
                             )
                         }
-                        if (state.showRootWarning) {
-                            WarningCard(stringResource(id = R.string.grant_root_failed))
-                        }
                         // 🔴 D3(v2.2)：数据目录刚迁移过 → 提示"请重启一次设备"。
                         // 点一下 = 我知道了（以后不再提示，"不超过一次"）。
                         // 用卡片而不用弹窗的理由：① Miuix 的 WindowDialog 一次只能开一个
@@ -249,59 +259,15 @@ fun HomePagerMiuix(
                             )
                         }
                         }
-                        // P0：Lite 已安装但后台 root 获取失败 → 状态卡（图片）**上方**固定一行文案。
-                        // 与其它警告卡同一套风格（WarningCard 默认 Error），并吃 12dp 边距对齐状态卡。
-                        if (state.showLiteRootFailure) {
-                            Column(modifier = sideInset) {
-                                WarningCard(stringResource(R.string.home_lite_root_failure))
-                            }
-                        }
-                        if (state.showEnvironmentRefreshWarning) {
-                            val summary = stringResource(when (state.manualEnvironmentFailure) {
-                                HomeEnvironmentFailure.TIMED_OUT -> R.string.home_environment_check_timeout_summary
-                                HomeEnvironmentFailure.UNCONFIRMED -> R.string.home_environment_check_unconfirmed_summary
-                                HomeEnvironmentFailure.BUSY -> R.string.home_environment_check_busy_summary
-                                else -> R.string.home_environment_check_failed_summary
-                            })
-                            Column(modifier = sideInset) {
-                                WarningCard(
-                                    message = stringResource(R.string.home_environment_refresh_warning, summary),
-                                    level = WarningLevel.Notice,
-                                    onClick = actions.onEnvironmentRetry,
-                                )
-                            }
-                        }
-                        // 绿色状态卡:跟其它卡片一样吃 12dp 边距(卡宽 = 屏宽 − 24dp)。
-                        // 宽度沿革:v0.13.28 改成贴边(满屏宽) → v0.13.64 按用户要求改回原宽。
-                        ThemeHomeStatus(state, actions, Modifier.padding(horizontal = StatusDecoration.CARD_SIDE_INSET_DP.dp)) { StatusCard(
-                            state = state,
-                            actions = actions,
-                            flat = flatHome,
-                            modifier = Modifier.fillMaxWidth(),
-                            ultraVersionLabel = if (state.ultraBrandVisible) ultraEnvironment?.version else null,
-                        ) }
-                        if (state.showUltraObservationFailure) {
-                            val summary = stringResource(when (state.ultraObservationFailure) {
-                                HomeEnvironmentFailure.TIMED_OUT -> R.string.home_ultra_observation_timeout_summary
-                                HomeEnvironmentFailure.BUSY -> R.string.home_ultra_observation_busy_summary
-                                HomeEnvironmentFailure.UNCONFIRMED -> R.string.home_ultra_observation_unconfirmed_summary
-                                else -> R.string.home_ultra_observation_failed_summary
-                            })
-                            Column(modifier = sideInset) {
-                                WarningCard(
-                                    message = summary,
-                                    onClick = actions.onOpenEnvironmentSettings,
-                                )
-                            }
-                        }
-                        // 「发现 Ultra 环境更新」：紧贴状态卡下方，写法与交互同 KSU 的管理器更新卡。
-                        if (ultraEnvironment != null && !showInstalledKernelUpdate) {
-                            UltraEnvironmentUpdateCardMiuix(ultraEnvironment, modifier = sideInset)
-                        }
-                        if (showInstalledKernelUpdate) {
-                            Card(modifier = sideInset) {
-                                com.maplesu.core.ui.screen.settings.InstalledUltraUpgradeRowMiuix()
-                            }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            ThemeHomeStatus(state, actions, Modifier.padding(horizontal = StatusDecoration.CARD_SIDE_INSET_DP.dp)) { StatusCard(
+                                state = state,
+                                actions = actions,
+                                flat = flatHome,
+                                modifier = Modifier.fillMaxWidth(),
+                                ultraVersionLabel = if (state.ultraBrandVisible) ultraEnvironment?.version else null,
+                            ) }
+                            HomeSdkNotice(sdkNotice, modifier = sideInset.padding(top = 12.dp))
                         }
                         // 首页「切换工作模式」入口（Miuix）——紧贴状态卡下方，整行按钮。
                         // 与 Material 版共用 HomeWorkModeSwitchState 判据和同一个导航落点。
@@ -313,14 +279,6 @@ fun HomePagerMiuix(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
-                        }
-                        // 「安装 / 激活系统环境」：2026-10-29 按用户要求从设置页移到首页。
-                        // Ultra 模式统一提供随包 SDK 完整安装。
-                        Column(modifier = sideInset) {
-                            UltraEnvironmentInstallCardMiuix(
-                                rememberUltraEnvironmentInstallPanel(state.environmentMode, state.environmentConfirmedAbsent),
-                                onOpenDiagnostics = actions.onOpenEnvironmentSettings,
-                            )
                         }
                         // ⚠️ 「安装 / 更新内核」入口（2026-09-17 加）
                         // 以前只有绿卡本身可点，卡上又没写"安装"二字 —— 用户反馈"别的管理器有的基础功能
@@ -352,6 +310,7 @@ fun HomePagerMiuix(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -683,13 +642,13 @@ internal fun StatusCard(
                     //    所以隐身时必须弹它(而不是弹一句"什么都不漏"的自造提示)。
                     onClick = {
                         when {
-                            state.environmentUnknown -> actions.onEnvironmentRetry()
+                            state.environmentUnknown -> Unit
                             state.isLateLoadMode -> Unit
                             else -> actions.onInstallClick()
                         }
                     },
                     // 有按压反馈才像个能点的东西(以前这里也是 false,点了彻底没动静)
-                    showIndication = !state.isLateLoadMode,
+                    showIndication = !state.environmentUnknown && !state.isLateLoadMode,
                     pressFeedbackType = PressFeedbackType.Tilt,
                     colors = if (flat) CardDefaults.defaultColors(color = Color.Transparent)
                              else CardDefaults.defaultColors(),
@@ -698,18 +657,14 @@ internal fun StatusCard(
                     BasicComponent(
                         // 标题不再是「未安装」:装好了却写"没装"是误导。
                         // 有 root 时直接说「可以安装了」——把下一步摆在脸上。
-                        title = if (state.environmentNeedsConfirmation) {
-                            stringResource(R.string.home_environment_confirmation_title)
-                        } else if (state.environmentUnknown) {
+                        title = if (state.environmentUnknown) {
                             stringResource(R.string.home_environment_unknown_title)
                         } else if (state.managerNotRecognized && state.isRootAvailable) {
                             stringResource(R.string.home_can_install)
                         } else {
                             stringResource(R.string.home_not_installed)
                         },
-                        summary = if (state.environmentNeedsConfirmation) {
-                            stringResource(R.string.home_environment_confirmation_summary)
-                        } else if (state.environmentUnknown) {
+                        summary = if (state.environmentUnknown) {
                             stringResource(R.string.home_environment_unknown_summary)
                         } else if (state.managerNotRecognized && state.isRootAvailable) {
                             stringResource(R.string.home_can_install_summary)
@@ -720,7 +675,6 @@ internal fun StatusCard(
                             Icon(
                                 if (state.environmentUnknown) Icons.Rounded.Info else Icons.Rounded.ErrorOutline,
                                 stringResource(when {
-                                    state.environmentNeedsConfirmation -> R.string.home_environment_confirmation_title
                                     state.environmentUnknown -> R.string.home_environment_unknown_title
                                     else -> R.string.home_not_installed
                                 }),

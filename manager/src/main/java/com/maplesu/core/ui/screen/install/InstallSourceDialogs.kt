@@ -43,7 +43,6 @@ internal fun UltraModuleChoiceDialog(
     val dismiss = { if (!state.busy) onDismiss() }
     val message = body + when {
         state.busy -> "\n\n" + stringResource(R.string.install_modules_cleaning)
-        state.failed -> "\n\n" + stringResource(R.string.install_modules_cleanup_failed)
         else -> ""
     }
     when (LocalUiMode.current) {

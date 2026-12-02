@@ -76,6 +76,10 @@ def main():
     parser.add_argument("--runtime-successor", type=Path, action="append", default=[])
     parser.add_argument("--target-kmi", type=Path)
     parser.add_argument("--require-resident-text-owner-kmi", action="store_true")
+    parser.add_argument("--resident-text-owner", action="store_true",
+                        help="Select the management resident text publication backend")
+    parser.add_argument("--native-su-namespace", action="store_true",
+                        help="Select the current-task native SU mount namespace backend")
     parser.add_argument("--su-selection", type=Path, action="append", default=[])
     parser.add_argument("--runtime-layout-source-selection", type=Path)
     parser.add_argument("--runtime-layout-source-selection-sha256")
@@ -716,9 +720,9 @@ def main():
         if args.target_kmi:
             raise ValueError("ULTRA_BRIDGE_RUNTIME_FACTS_EXACT_TARGET_CONFLICT")
 
-    def select(relative, destination, overlays, included_by=None):
-        binding = bindings.get(relative)
-        if current_selection and not binding and relative != "fs/mount.h":
+    def select(relative, destination, overlays, included_by=None, native_header=False):
+        binding = None if native_header else bindings.get(relative)
+        if current_selection and not binding and relative != "fs/mount.h" and not native_header:
             raise ValueError("ULTRA_BRIDGE_CURRENT_MEMBER_MISSING:" + relative)
         if runtime_selection and relative.startswith("runtime/ultra/identity/kernel/") and not binding and not included_by:
             raise ValueError("ULTRA_BRIDGE_RUNTIME_MEMBER_MISSING:" + relative)
@@ -859,6 +863,7 @@ def main():
     # sources, retaining each selected file's identity. Conditional includes are
     # available to the compiler without enabling their native target provider.
     private_includes = {
+        "legacy_module_credential.h": ("runtime/ultra/authorization/legacy_module_credential.h", "legacy_module_credential.h"),
         "legacy_hook_private.h": ("runtime/ultra/authorization/legacy_hook_private.h", "legacy_hook_private.h"),
         "publication_return_private.h": ("runtime/ultra/authorization/publication_return_private.h", "publication_return_private.h"),
         "manager_legacy_hook.inc": (host + "manager_legacy_hook.inc", "host/manager_legacy_hook.inc"),
@@ -905,6 +910,30 @@ def main():
             "kernelSource": str(args.kernel_source.resolve()),
             "kernelBuild": str(args.kernel_build.resolve()),
             "config": native_config, "pageBytes": pages[0]})
+    with_domain = args.runtime_facts and "CONFIG_SECURITY_SELINUX=y" in config.splitlines()
+    if with_domain:
+        # Match SELinux's private include closure and its two genhdrs outputs.
+        domain_headers = ["objsec.h"]
+        for name in domain_headers:
+            generated = name in ("flask.h", "av_permissions.h")
+            relative = "security/selinux/" + ("" if generated else "include/") + name
+            staged = "native-private/selinux/" + name
+            select(relative, staged, [args.kernel_build, args.kernel_source] if generated else [args.kernel_source],
+                   native_header=True)
+            rows[-1]["selection"] = "native-kernel-private-header"
+            generated_from.append(rows[-1]["selected"])
+            native_private_headers.append({"repositoryPath": relative,
+                "source": rows[-1]["selected"], "staged": staged,
+                "kernelSource": str(args.kernel_source.resolve()),
+                "kernelBuild": str(args.kernel_build.resolve()),
+                "config": native_config, "pageBytes": pages[0]})
+            clean = re.sub(rb"/\*.*?\*/|//[^\n]*", b"", content[staged], flags=re.S)
+            for delimiter, included in re.findall(rb'^\s*#\s*include\s*([<"])([^>"\r\n]+)[>"]', clean, re.M):
+                included = included.decode("utf-8")
+                if "/" not in included and "\\" not in included and (delimiter == b'"' or
+                        (args.kernel_source / "security/selinux/include" / included).is_file()):
+                    if included not in domain_headers:
+                        domain_headers.append(included)
     if target_profile and kmi_contract:
         contract_reference = identity(args.target_kmi)
         if args.target_kmi.resolve().is_relative_to(args.repo_root.resolve()):
@@ -1046,6 +1075,61 @@ def main():
                 bool(re.search(r"\bset_cred_ucounts\b", cred)) != bool(helpers) or bool(fields) != bool(helpers)):
             raise ValueError("ULTRA_BRIDGE_CRED_UCOUNTS_CONTRACT")
         feature["MSU_MANAGEMENT_CRED_UCOUNTS"] = int(bool(fields))
+    namespace_backend = None
+    if args.native_su_namespace:
+        source = re.sub(r"/\*.*?\*/|//[^\n]*", "", content["host/su_profile_namespace.c"].decode("utf-8"), flags=re.S)
+        def namespace_body(name):
+            found = re.search(r"\b(?:static\s+)?int\s+" + name + r"\s*\([^;{}]*\)\s*\{", source)
+            if not found:
+                raise ValueError("ULTRA_BRIDGE_NAMESPACE_BACKEND_SOURCE:" + name)
+            depth, end = 1, found.end()
+            while depth and end < len(source):
+                depth += (source[end] == "{") - (source[end] == "}")
+                end += 1
+            if depth:
+                raise ValueError("ULTRA_BRIDGE_NAMESPACE_BACKEND_SOURCE:" + name)
+            return source[found.end():end - 1]
+        for name, calls in (
+                ("msu_su_namespace_global", ("ns_get_path", "__arm64_sys_setns", "__arm64_sys_close")),
+                ("msu_su_namespace_individual", ("__arm64_sys_unshare", "path_mount"))):
+            body = namespace_body(name)
+            if not all(re.search(r"\b" + called + r"\s*\(", body) for called in calls):
+                raise ValueError("ULTRA_BRIDGE_NAMESPACE_BACKEND_SOURCE:" + name)
+        if ("MSU_SU_NAMESPACE_NATIVE_VERIFIED" in source or
+                "MSU_SU_NAMESPACE_NATIVE" not in namespace_body("msu_su_profile_namespace_supported")):
+            raise ValueError("ULTRA_BRIDGE_NAMESPACE_BACKEND_SOURCE:support")
+        if not {"CONFIG_ARM64=y", "CONFIG_NAMESPACES=y", "CONFIG_PROC_FS=y"}.issubset(config.splitlines()):
+            raise ValueError("ULTRA_BRIDGE_NAMESPACE_BACKEND_CONFIG")
+        feature["MSU_SU_NAMESPACE_NATIVE"] = 1
+        selected = {row["staged"]: row["selected"] for row in rows}
+        namespace_backend = {"kind": "current-task-mount-namespace-v1",
+                             "source": selected["host/su_profile_namespace.c"],
+                             "nativeImports": {name: selected[name] for name in ("native_imports.c", "native_imports.h")},
+                             "typedFunctionImports": ["__arm64_sys_setns", "__arm64_sys_unshare", "__arm64_sys_close",
+                                                      "ns_get_path", "set_fs_pwd", "path_mount", "free_nsproxy"],
+                             "dataImports": ["init_cred", "init_pid_ns", "mntns_operations"]}
+    resident_backend = None
+    if args.resident_text_owner:
+        source = re.sub(r"/\*.*?\*/|//[^\n]*", "", content["host/manager_management.c"].decode("utf-8"), flags=re.S)
+        definition = re.search(r"\bstatic\s+int\s+msu_publication_resident_claim\s*\([^;{}]*\)\s*\{", source)
+        if not definition:
+            raise ValueError("ULTRA_BRIDGE_RESIDENT_BACKEND_SOURCE")
+        depth, end = 1, definition.end()
+        while depth and end < len(source):
+            depth += (source[end] == "{") - (source[end] == "}")
+            end += 1
+        body = source[definition.end():end - 1]
+        if (depth or not all(re.search(r"\b" + name + r"\s*\(", body) for name in
+                             ("get_kprobe", "msu_management_patch_text_locked")) or
+                not re.search(r"\bmsu_publication_resident_claim\s*\(", source[end:])):
+            raise ValueError("ULTRA_BRIDGE_RESIDENT_BACKEND_SOURCE")
+        if not {"CONFIG_KPROBES=y", "CONFIG_TASKS_RCU=y"}.issubset(config.splitlines()):
+            raise ValueError("ULTRA_BRIDGE_RESIDENT_BACKEND_CONFIG")
+        feature["MSU_MANAGEMENT_RESIDENT_TEXT_OWNER"] = 1
+        selected = next(row["selected"] for row in rows if row["staged"] == "host/manager_management.c")
+        resident_backend = {"kind": "management-direct-text-v1", "source": selected,
+                            "typedFunctionImports": ["__module_address", "get_kprobe"],
+                            "dataImports": ["kprobe_mutex", "text_mutex"]}
     content["host/msu_resolver_build_config.h"] = ("#ifndef MSU_INIT_BRIDGE_FEATURE_CONFIG\n#define MSU_INIT_BRIDGE_FEATURE_CONFIG\n" +
         "".join("#define %s %d\n" % row for row in feature.items()) +
         path_mount_tools["path_mount_qualifier_define"](path_mount_const) + "#endif\n").encode()
@@ -1059,6 +1143,10 @@ def main():
         core_objects.extend(nonroot_objects)
     content["selected-core.mk"] = ("# Fixed task-state and credential-domain dependencies, not a whole CORE snapshot.\n"
         "maplesu_ultra_bridge-y += " + " ".join(core_objects) + "\n").encode()
+    if with_domain:
+        content["selected-core.mk"] += (
+            "CFLAGS_host/manager_credential_domain.o += -DMSU_MANAGEMENT_PROFILE_DOMAIN_VERIFIED=1 "
+            "-I$(src)/native-private/selinux\n").encode()
     if with_session:
         content["selected-core.mk"] += ("ccflags-y += -DMSU_SU_EXEC_SESSION_NATIVE=1\nCFLAGS_" + session_object +
             " += -DMSU_INIT_BRIDGE_HOST_IMPORTS=1 -include $(src)/native_imports.h\n").encode()
@@ -1076,7 +1164,8 @@ def main():
             "CFLAGS_host/su_nonroot_mount_source.o += -I$(src)/native-private\n").encode()
     if kmi_contract and kmi_contract.get("abiEvidence", {}).get("method") == "same-kmi-module-loader":
         selected_features = {name: int(bool(feature.get(name, 0))) for name in
-                             ("MSU_MANAGEMENT_RESIDENT_TEXT_OWNER", "MSU_MANAGEMENT_CRED_UCOUNTS", "MSU_PATH_MOUNT_PATH_CONST")}
+                             ("MSU_MANAGEMENT_RESIDENT_TEXT_OWNER", "MSU_MANAGEMENT_CRED_UCOUNTS", "MSU_PATH_MOUNT_PATH_CONST",
+                              "MSU_SU_NAMESPACE_NATIVE")}
         selected_features.update(MSU_SU_EXEC_SESSION_NATIVE=int(with_session), MSU_SU_NONROOT_NATIVE=int(with_nonroot))
         if selected_features != kmi_contract.get("nativeImportsFeatures"):
             raise ValueError("ULTRA_BRIDGE_KMI_NATIVE_SELECTED_FEATURES")
@@ -1218,6 +1307,8 @@ int msu_init_bridge_installation_init(const maplesu_host_instance *host, const u
         raise ValueError("ULTRA_BRIDGE_GENERATION_INPUT_CHANGED:" + str(execmem_header))
     receipt = {"inputs": rows, "generatedFrom": generated_from,
                "seccompReleaseApi": seccomp_api, "pathMountApi": path_mount_api,
+               "residentTextOwnerBackend": resident_backend,
+               "nativeSuNamespaceBackend": namespace_backend,
                "formalDeploymentSelections": formal_selections,
                "formalRuntimeSelections": runtime_selection, "formalSuSelections": su_selections,
                "formalSuSourceEvolution": su_source_evolution,

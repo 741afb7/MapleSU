@@ -11,7 +11,7 @@ import org.junit.Test
 
 /** Actual Kotlin submission boundary; native resource-conflict tests own transaction ordering. */
 class UltraSdkParallelismTest {
-    private fun client(current: () -> Boolean = { true }): UltraRuntimeClient {
+    private fun client(): UltraRuntimeClient {
         val unsafe = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply {
             isAccessible = true
         }.get(null) as sun.misc.Unsafe
@@ -19,7 +19,6 @@ class UltraSdkParallelismTest {
             fun field(name: String, value: Any?) = UltraRuntimeClient::class.java.getDeclaredField(name).apply {
                 isAccessible = true
             }.set(it, value)
-            field("identityCurrent", current)
             field("lock", Any())
         }
     }
@@ -130,14 +129,16 @@ class UltraSdkParallelismTest {
         assertEquals(2, submissions.get())
     }
 
-    @Test fun changedCallerIdentityIsRejectedBeforeSubmission() {
+    @Test fun nativeIdentityFailureKeepsItsOriginalCodeWithoutReplay() {
         val submissions = AtomicInteger()
         val result = UltraRuntimeClient::class.java.getDeclaredMethod("callWithIdentity", String::class.java,
             kotlin.jvm.functions.Function0::class.java).apply { isAccessible = true }
-            .invoke(client { false }, "get_module_policy_settings", { ->
-                submissions.incrementAndGet(); raw("get_module_policy_settings")
+            .invoke(client(), "get_module_policy_settings", { ->
+                submissions.incrementAndGet(); raw("get_module_policy_settings", "ERR_TEST_CHANNEL", -19999)
             }) as NativeReceipt
-        assertEquals("SDK_IDENTITY_SCOPE_CHANGED", result.sdkError)
-        assertEquals(0, submissions.get())
+        assertFalse(result.succeeded)
+        assertEquals("ERR_TEST_CHANNEL", result.sdkError)
+        assertEquals(-19999, result.sdkErrorCode)
+        assertEquals(1, submissions.get())
     }
 }

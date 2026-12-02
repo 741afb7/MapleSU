@@ -19,3 +19,6 @@ internal fun UltraModulePolicyState.hideUnavailableRes(): Int = when {
     backend == UltraModulePolicyBackend.HOOK -> R.string.ultra_module_policy_hook_hide_unavailable
     else -> R.string.ultra_module_policy_hide_unavailable
 }
+
+internal fun UltraModulePolicyState.pendingSummaryRes(defaultSummaryRes: Int): Int =
+    if (pendingReboot && !hideFailed) R.string.ultra_module_policy_pending else defaultSummaryRes

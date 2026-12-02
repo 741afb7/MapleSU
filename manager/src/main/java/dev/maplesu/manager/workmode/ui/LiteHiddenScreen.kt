@@ -124,13 +124,13 @@ data class LiteHiddenPageUi(
     val canActivate: Boolean
         get() = LiteHiddenRecoveryLinkPolicy.canActivate(hostPicker.canConfirm, webUiLinkAvailable, recoveryLinkSaved, preparingLink)
 
-    /** 「解除寄生」入口：有宿主且当前未处于隐藏生效态（ON/UNKNOWN 都不给入口）。 */
+    /** 「解除寄生」入口：有宿主且当前未确认隐藏生效。 */
     val showDeactivate: Boolean
-        get() = HiddenHostPolicy.deactivateVisible(activeHost, status != LiteHiddenStatus.OFF)
+        get() = HiddenHostPolicy.deactivateVisible(activeHost, status == LiteHiddenStatus.ON)
 
-    /** 「开启隐藏模式」按钮：只有**明确 OFF** 才可点（UNKNOWN 先解决读取失败，避免重复开启）。 */
+    /** 状态观察失败仍允许实际操作，由后端回执决定结果。 */
     val enableButtonEnabled: Boolean
-        get() = !checkingState && phase != HiddenCardPhase.ENABLING && status == LiteHiddenStatus.OFF
+        get() = phase != HiddenCardPhase.ENABLING && status != LiteHiddenStatus.ON
 }
 
 /**
@@ -262,9 +262,10 @@ private fun LiteHiddenScreenMiuix(
 
 @Composable
 private fun HiddenPageBody(ui: LiteHiddenPageUi, viewModel: LiteHiddenViewModel) {
-    val colors = hiddenFlowColors()
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        HiddenFlowText(stringResource(ui.statusRes), secondary = true)
+        if (ui.checkingState || ui.status != LiteHiddenStatus.UNKNOWN) {
+            HiddenFlowText(stringResource(ui.statusRes), secondary = true)
+        }
         if (ui.status == LiteHiddenStatus.UNKNOWN && !ui.checkingState) {
             HiddenFlowButton(stringResource(R.string.lite_hidden_retry_state), viewModel::refresh,
                 Modifier.fillMaxWidth(), enabled = !ui.preparingLink && !ui.stoppingWebUi &&
@@ -277,14 +278,13 @@ private fun HiddenPageBody(ui: LiteHiddenPageUi, viewModel: LiteHiddenViewModel)
         ValueRow(ui, viewModel::onPortChange)
         WebUiLinkRow(ui, viewModel::copyPreviewLink)
         RecoveryLinkActions(ui, viewModel)
-        WebUiServiceActions(ui, viewModel::requestStopWebUi, viewModel::refreshWebUiStatus)
+        WebUiServiceActions(ui, viewModel::requestStopWebUi, viewModel::retryWebUiStatus)
         if (ui.showDeactivate) {
             HiddenFlowButton(stringResource(R.string.lite_hidden_deactivate), viewModel::onDeactivateClick,
                 Modifier.fillMaxWidth(), enabled = !ui.preparingLink && !ui.stoppingWebUi &&
                     !ui.hostPicker.visible && !ui.confirmStopWebUi)
             HiddenFlowText(ui.activeHost, secondary = true, maxLines = 2)
         }
-        ui.failureRes?.let { HiddenFlowText(stringResource(it), color = colors.error, secondary = true) }
     }
 }
 
@@ -332,7 +332,6 @@ private fun RecoveryLinkActions(ui: LiteHiddenPageUi, viewModel: LiteHiddenViewM
             secondary = true, color = if (ui.recoveryLinkSaved) colors.primary else colors.secondary)
         if (ui.linkPortAdjusted) HiddenFlowText(stringResource(R.string.ui_polish_link_actual_port, ui.portText), secondary = true)
     }
-    if (ui.linkFailure) HiddenFlowText(stringResource(R.string.ui_polish_link_failed), color = colors.error, secondary = true)
 }
 
 @Composable
@@ -378,8 +377,7 @@ private fun HiddenDeactivateDialog(ui: LiteHiddenPageUi, viewModel: LiteHiddenVi
         HiddenFlowText(stringResource(R.string.lite_hidden_deactivate_body), secondary = true)
         if (state.hostPackage.isNotBlank()) HiddenFlowText(state.hostPackage, secondary = true)
         if (state.running) HiddenFlowProgress(state.progress, R.string.lite_hidden_deactivate_running)
-        if (state.showSteps) HostStepList(state.steps)
-        state.failureRes?.let { HiddenFlowText(stringResource(it), color = colors.error, secondary = true) }
+        if (state.showSteps) HostStepList(state.steps.filter { it.ok })
         state.doneRes?.let { HiddenFlowText(stringResource(it), color = colors.primary, secondary = true) }
     }
 }
@@ -387,7 +385,6 @@ private fun HiddenDeactivateDialog(ui: LiteHiddenPageUi, viewModel: LiteHiddenVi
 /** Listener controls share the current skin, without changing hidden mode or recovery data. */
 @Composable
 internal fun WebUiServiceActions(ui: LiteHiddenPageUi, onStop: () -> Unit, onRefresh: () -> Unit) {
-    val colors = hiddenFlowColors()
     val busy = ui.stoppingWebUi || ui.preparingLink || ui.hostPicker.isRunning || ui.deactivate.running
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         HiddenFlowText(stringResource(R.string.webui_control_title), title = true)
@@ -398,7 +395,9 @@ internal fun WebUiServiceActions(ui: LiteHiddenPageUi, onStop: () -> Unit, onRef
             ui.webUiState == RecoveryWebUiState.STOPPED -> R.string.webui_control_stopped
             else -> R.string.webui_control_unknown
         }
-        HiddenFlowText(stringResource(status), secondary = true)
+        if (ui.stoppingWebUi || ui.checkingWebUi || ui.webUiState != RecoveryWebUiState.UNKNOWN) {
+            HiddenFlowText(stringResource(status), secondary = true)
+        }
         if (ui.webUiState == RecoveryWebUiState.RUNNING || ui.stoppingWebUi) {
             HiddenFlowButton(stringResource(if (ui.stoppingWebUi) R.string.webui_control_stopping else R.string.webui_control_stop),
                 onStop, Modifier.fillMaxWidth(), enabled = !busy && !ui.checkingWebUi)
@@ -409,8 +408,6 @@ internal fun WebUiServiceActions(ui: LiteHiddenPageUi, onStop: () -> Unit, onRef
         if (ui.webUiState == RecoveryWebUiState.STOPPED && !ui.checkingWebUi) {
             HiddenFlowText(stringResource(R.string.webui_control_restart_hint), secondary = true)
         }
-        if (ui.webUiStopFailed) HiddenFlowText(stringResource(R.string.webui_control_stop_failed),
-            color = colors.error, secondary = true)
     }
 }
 

@@ -9,8 +9,9 @@ int msu_runtime_accessor_init(unsigned long (*lookup)(const char *),
     int (*resolve_cfi)(const char *, const void *, unsigned long *));
 int msu_runtime_accessor_field(const char *owner, const char *member,
     struct msu_runtime_btf_field *output);
-/* Consumer entry points: preserve authoritative BTF errors, otherwise accept
- * independently witnessed native facts. No type IDs are fabricated. */
+/* Consumer entry points: native KMI modules without BTF use the selected DDK
+ * ABI. Otherwise preserve BTF errors and independently witnessed accessors.
+ * Compiled facts and accessor facts never fabricate BTF type IDs. */
 int msu_runtime_facts_field(const char *owner, const char *member,
     struct msu_runtime_btf_field *output);
 /* Exact type sizes still require type metadata. A slab's object extent is

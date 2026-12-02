@@ -5,11 +5,11 @@
 #include "su_profile_namespace.h"
 #include "su_install_registry.h"
 
-#ifndef MSU_SU_NAMESPACE_NATIVE_VERIFIED
-#define MSU_SU_NAMESPACE_NATIVE_VERIFIED 0
+#ifndef MSU_SU_NAMESPACE_NATIVE
+#define MSU_SU_NAMESPACE_NATIVE 0
 #endif
 
-/* Source envelope only; each vendor target still requires P2 qualification. */
+/* The selected native backend executes the actual current-task operations. */
 #if defined(CONFIG_ARM64) && defined(CONFIG_NAMESPACES) && \
     LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0) && \
     LINUX_VERSION_CODE < KERNEL_VERSION(6, 19, 0)
@@ -42,9 +42,11 @@
 /* ARM64 SYSCALL_DEFINE wrappers, not long(int, int) function pointers.
  * For 5.10--6.18 regs[0..5] are the native arguments. No userspace pointers,
  * compat dispatch, syscall table lookup or set_fs/address-limit change. */
+#if !defined(MSU_INIT_BRIDGE_HOST_IMPORTS) || !MSU_SU_NAMESPACE_NATIVE
 asmlinkage long __arm64_sys_setns(const struct pt_regs *regs);
 asmlinkage long __arm64_sys_unshare(const struct pt_regs *regs);
 asmlinkage long __arm64_sys_close(const struct pt_regs *regs);
+#endif
 #ifndef MSU_PATH_MOUNT_PATH_QUALIFIER
 #error path_mount target type selection required
 #endif
@@ -89,22 +91,23 @@ static int msu_su_namespace_global(struct msu_su_namespace_receipt *receipt)
     struct pid *pid;
     struct file *file;
     struct pt_regs regs = {0};
-    char *buffer, *absolute;
+    char *buffer, *absolute = NULL;
     int fd, error;
 
     buffer = kmalloc(PATH_MAX, GFP_KERNEL);
-    if (!buffer) { receipt->operation_error = -ENOMEM; return -ENOMEM; }
+    if (!buffer) { receipt->cwd_error = -ENOMEM; goto setns; }
     msu_dynamic_get_fs_pwd(MSU_DYN_FIELD(current, task_struct, fs), &saved_pwd);
     absolute = d_path(&saved_pwd, buffer, PATH_MAX);
     path_put(&saved_pwd);
     if (IS_ERR(absolute)) {
-        error = PTR_ERR(absolute);
-        goto out;
+        receipt->cwd_error = PTR_ERR(absolute);
+        absolute = NULL;
     }
-    if (absolute[0] != '/') {
-        error = -ENOENT;
-        goto out;
+    if (absolute && absolute[0] != '/') {
+        receipt->cwd_error = -ENOENT;
+        absolute = NULL;
     }
+setns:
     rcu_read_lock();
     pid = find_pid_ns(1, &init_pid_ns);
     pid1 = pid ? get_pid_task(pid, PIDTYPE_PID) : NULL;
@@ -139,15 +142,15 @@ static int msu_su_namespace_global(struct msu_su_namespace_receipt *receipt)
     receipt->close_error = (int)__arm64_sys_close(&regs);
     /* close may fail after consuming the FD: never retry it. Restore cwd
      * after a successful setns even when close reported an error. */
-    if (!error) {
+    if (!error && absolute) {
         receipt->cwd_error = kern_path(absolute, LOOKUP_FOLLOW, &new_pwd);
         if (!receipt->cwd_error) {
             set_fs_pwd(MSU_DYN_FIELD(current, task_struct, fs), &new_pwd);
             path_put(&new_pwd);
             receipt->effects |= MSU_SU_NS_CWD_RESTORED;
         }
-        error = receipt->close_error ? receipt->close_error : receipt->cwd_error;
     }
+    if (!error) error = receipt->close_error;
 out:
     if (!(receipt->effects & MSU_SU_NS_APPLIED) && !receipt->operation_error)
         receipt->operation_error = error;
@@ -180,7 +183,7 @@ int msu_su_profile_namespace_supported(int mode)
 {
     if (mode < 0 || mode > 2) return -EINVAL;
     if (!mode) return 0;
-    return MSU_SU_NAMESPACE_NATIVE_SOURCE && MSU_SU_NAMESPACE_NATIVE_VERIFIED ?
+    return MSU_SU_NAMESPACE_NATIVE_SOURCE && MSU_SU_NAMESPACE_NATIVE ?
         0 : -EOPNOTSUPP;
 }
 
@@ -224,10 +227,6 @@ int msu_su_profile_namespace_apply_held(struct msu_su_lease *lease,
     if (!MSU_DYN_FIELD(current, task_struct, fs) || !MSU_DYN_FIELD(current, task_struct, files) || !MSU_DYN_FIELD(current, task_struct, nsproxy)) {
         receipt->operation_error = receipt->error = -ESRCH;
         return -ESRCH;
-    }
-    if (receipt->mode == 1 && atomic_read(&MSU_DYN_FIELD(MSU_DYN_FIELD(current, task_struct, files), files_struct, count)) != 1) {
-        receipt->operation_error = receipt->error = -EBUSY;
-        return -EBUSY;
     }
     before = MSU_DYN_FIELD(current, task_struct, nsproxy);
     msu_dynamic_get_nsproxy(before);

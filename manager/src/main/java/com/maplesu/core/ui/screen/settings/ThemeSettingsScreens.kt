@@ -220,11 +220,16 @@ fun ThemeFontScreen() {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) operations.asset("font",uri,"ttf",mapOf("fontMode" to "custom", "isFontEnabled" to true))
     }
+    val (fontMode, changeFontMode) = rememberThemeSetting(stringResource(R.string.theme_font),
+        j.optString("fontMode","app"), onChange = { mode ->
+            if (mode == "custom") picker.launch(arrayOf("*/*"))
+            else operations.edit(mapOf("fontMode" to mode,"isFontEnabled" to false))
+        }, optimistic = { it != "custom" })
     ThemePage(stringResource(R.string.theme_font), { nav.pop() }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             ThemeCard { listOf("app" to stringResource(R.string.theme_font_app), "system" to stringResource(R.string.theme_font_system), "custom" to stringResource(R.string.theme_font_custom)).forEach { (mode,title) ->
-                ThemeRow((if (j.optString("fontMode","app") == mode) "✓ " else "")+title, if (mode == "custom") "TTF / OTF" else "", Icons.Rounded.FontDownload) {
-                    if (mode == "custom") picker.launch(arrayOf("*/*")) else operations.edit(mapOf("fontMode" to mode,"isFontEnabled" to false))
+                ThemeRow((if (fontMode == mode) "✓ " else "")+title, if (mode == "custom") "TTF / OTF" else "", Icons.Rounded.FontDownload) {
+                    changeFontMode(mode)
                 }
             } }
             if (ThemeRuntime.file(context,"font") != null) ThemeButton(stringResource(R.string.theme_font_remove)) {
@@ -239,13 +244,15 @@ fun ThemeFontScreen() {
 fun ThemeLayoutScreen() {
     val nav = LocalNavigator.current; val operations = LocalThemeOperations.current; val j = ThemeRuntime.observe()
     val layout = com.maplesu.core.ui.screen.home.rememberThemeHomeLayout()
+    val (selectedLayout, changeLayout) = rememberThemeSetting(stringResource(R.string.theme_layout_title),
+        layout, operations::homeLayout)
     ThemePage(stringResource(R.string.theme_layout_title), { nav.pop() }) { padding ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { ThemeCard(Modifier.padding(12.dp)) {
                 listOf(ThemeHomeLayout.Large to stringResource(R.string.theme_home_large),
                     ThemeHomeLayout.Small to stringResource(R.string.theme_home_small),
                     ThemeHomeLayout.Three to stringResource(R.string.theme_home_three)).forEach { (value,title) ->
-                    ThemeChoice(title,layout == value) { operations.homeLayout(value) }
+                    ThemeChoice(title,selectedLayout == value) { changeLayout(value) }
                 }
                 ThemeText(stringResource(R.string.theme_home_layout_scope),Modifier.padding(16.dp),secondary=true)
             } }
@@ -262,7 +269,8 @@ fun ThemeMediaScreen() {
     val nav = LocalNavigator.current; val operations = LocalThemeOperations.current; val j = ThemeRuntime.observe()
     val context = LocalContext.current
     val generation = ThemeRuntime.generation(context)?.name
-    var titleMode by rememberSaveable(generation) { mutableStateOf(j.optString("titleTextMode","default")) }
+    val (titleMode, changeTitleMode) = rememberThemeSetting(stringResource(R.string.theme_title_text),
+        j.optString("titleTextMode","default"), { operations.edit(mapOf("titleTextMode" to it)) })
     var titleText by rememberSaveable(generation) { mutableStateOf(j.optString("titleCustomText")) }
     var slot by rememberSaveable { mutableStateOf("title_image") }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) {
@@ -284,8 +292,7 @@ fun ThemeMediaScreen() {
                     ThemeSwitch(title,j.optBoolean(key)) { operations.edit(mapOf(key to it)) }
                 }
                 ThemeRow(stringResource(R.string.theme_title_text), when(titleMode) { "kernelsu" -> "KernelSU"; "custom" -> stringResource(R.string.theme_custom); else -> "MapleSU" }, Icons.Rounded.Title) {
-                    titleMode = when(titleMode) { "default" -> "kernelsu"; "kernelsu" -> "custom"; else -> "default" }
-                    operations.edit(mapOf("titleTextMode" to titleMode))
+                    changeTitleMode(when(titleMode) { "default" -> "kernelsu"; "kernelsu" -> "custom"; else -> "default" })
                 }
                 if (titleMode == "custom") {
                     ThemeInput(stringResource(R.string.theme_title_custom),titleText) { titleText = it }
@@ -315,13 +322,17 @@ fun ThemeMediaScreen() {
 internal fun ThemeColorOptions() {
     val j = ThemeRuntime.observe()
     val operations = LocalThemeOperations.current
+    val (colorGeneration, changeColorGeneration) = rememberThemeSetting(stringResource(R.string.theme_color_generation),
+        j.optString("colorGenerationMode","custom"), { operations.edit(mapOf("colorGenerationMode" to it)) })
+    val (colorContrast, changeColorContrast) = rememberThemeSetting(stringResource(R.string.theme_color_contrast),
+        j.optString("colorContrast","STANDARD"), { operations.edit(mapOf("colorContrast" to it)) })
     ThemeCard(Modifier.fillMaxWidth().padding(horizontal=12.dp)) {
-        ThemeRow(stringResource(R.string.theme_color_generation),j.optString("colorGenerationMode","custom"),Icons.Rounded.Palette) {
-            operations.edit(mapOf("colorGenerationMode" to if (j.optString("colorGenerationMode","custom") == "classic") "custom" else "classic"))
+        ThemeRow(stringResource(R.string.theme_color_generation),colorGeneration,Icons.Rounded.Palette) {
+            changeColorGeneration(if (colorGeneration == "classic") "custom" else "classic")
         }
-        ThemeRow(stringResource(R.string.theme_color_contrast),j.optString("colorContrast","STANDARD"),Icons.Rounded.Contrast) {
+        ThemeRow(stringResource(R.string.theme_color_contrast),colorContrast,Icons.Rounded.Contrast) {
             val values = listOf("STANDARD","MEDIUM","HIGH")
-            operations.edit(mapOf("colorContrast" to values[(values.indexOf(j.optString("colorContrast","STANDARD"))+1)%values.size]))
+            changeColorContrast(values[(values.indexOf(colorContrast)+1)%values.size])
         }
     }
 }

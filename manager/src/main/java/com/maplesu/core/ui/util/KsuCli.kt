@@ -489,6 +489,7 @@ fun install() {
  * - Normal（KSU）→ `ksud module list` 的映射结果（`KsuBackendRegistry.moduleListJson()`）。
  *   未接线或读取失败时向调用方传播错误；合法空列表才返回 `[]`，不回落到 Lite 的列表；
  * - Ultra（LITE/未判定）→ 合并 Lite 脚本后端与 Ultra 后端的已安装模块。
+ * - Hook 纯脚本 → 只读取脚本列表；已有本次开机 SDK session 时沿用 Ultra 路由。
  */
 fun listModules(): String {
     val mode = dev.maplesu.manager.workmode.ModeRuntime.active
@@ -496,9 +497,9 @@ fun listModules(): String {
         return dev.maplesu.manager.workmode.backend.KsuBackendRegistry.moduleListJson()
             ?: error("KSU_MODULE_BACKEND_UNAVAILABLE")
     }
-    // Hook owns its script tree without an SDK identity. A verified SDK owner
-    // retains that identity in safe mode, and its list failure must remain visible.
-    val ultraItems = if (dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.usesUltraBackend(ksuApp)) {
+    // Hook owns its script tree without a boot SDK session. Other routes retain
+    // required SDK list failures, including unresolved modes.
+    val ultraItems = if (!dev.maplesu.manager.runtime.ultra.UltraSdkCredentials.hookWithoutSdk(ksuApp)) {
         dev.maplesu.manager.modules.MapleSuModuleBackend(ksuApp).listItems(required = true)
     } else null
     val merged = JSONArray()
@@ -533,8 +534,7 @@ fun listModules(): String {
             put("action", false)
             put("metamodule", false)
             put("runtimeStatus", item.runState.name.lowercase())
-            put("canToggle", item.isEnableToggleSupported &&
-                dev.maplesu.manager.workmode.ModeRuntime.active == dev.maplesu.manager.workmode.WorkMode.LITE)
+            put("canToggle", true)
             put("stages", JSONObject())
             put("props", JSONObject().apply {
                 put("applied", JSONArray())
@@ -1078,16 +1078,22 @@ fun installBoot(
 
 /** Explicit environment repair keeps the proven carrier in the protected install transaction. */
 internal fun installUltraKernelUpdate(taskId: String, onTaskSelected: (String) -> Unit = {},
+                                    preflight: dev.maplesu.manager.installer.UltraKernelUpdatePreflight? = null,
                                     verifyScope: () -> Unit): FlashResult {
     val (observed, partition, signingOptions) = try {
         verifyScope()
         check(ModeRuntime.active.let { it == null || it == dev.maplesu.manager.workmode.WorkMode.LITE }) {
             "ULTRA_KERNEL_UPGRADE_MODE_CHANGED"
         }
-        val observed = InstallerServiceClient.observeBootChain(ksuApp)
-        val carrier = InstallerServiceClient.installedPartition(ksuApp, observed)
+        val observed = preflight?.snapshot ?: InstallerServiceClient.observeBootChain(ksuApp)
+        val carrier = preflight?.partition ?: InstallerServiceClient.installedPartition(ksuApp, observed)
         verifyScope()
-        Triple(observed, carrier, dev.maplesu.manager.installer.UltraKernelEnvironmentUpgrade.signingOptions(ksuApp))
+        val signing = if (preflight == null) {
+            dev.maplesu.manager.installer.UltraKernelEnvironmentUpgrade.signingOptions(ksuApp)
+        } else {
+            dev.maplesu.manager.installer.UltraKernelEnvironmentUpgrade.signingOptions(ksuApp, preflight)
+        }
+        Triple(observed, carrier, signing)
     } catch (error: Exception) {
         dev.maplesu.manager.installer.rethrowInstallerCancellation(error)
         val message = "EXCEPTION:" + generateSequence(error as Throwable) { it.cause }
@@ -2007,48 +2013,66 @@ fun deleteAppProfileTemplate(id: String): Boolean {
 }
 
 fun forceStopApp(packageName: String, userId: Int? = null) {
-    // Ultra 环境：`am force-stop` 只能由 root/ADB 执行，而这里每一条 root 命令都会落到
-    // `libmaplesu_runtime`（Ultra 内核上会重启系统）。所以不做，只留一行日志 ——
-    // 与应用里其它 Ultra 分支一致：宁可少一个便利功能，也不碰那条会重启系统的路径。
-    if (isUltraEnvironmentRunning()) {
-        Log.i(TAG, "force stop $packageName skipped: Ultra environment has no root shell")
-        return
-    }
-    val shell = getRootShell()
-    val userArg = userId?.let { " --user $it" } ?: ""
-    val result = shell.newJob().add("am force-stop$userArg $packageName").exec()
-    Log.i(TAG, "force stop $packageName result: $result")
+    forceStopAppResult("强行停止应用", packageName, userId)
 }
 
 fun launchApp(packageName: String, userId: Int? = null) {
-    // 🟢 Ultra 环境：拉起应用**不需要 root**，用 PackageManager 的启动 Intent 就够了。
-    //    这保住了既有 UI 的「启动应用」便利入口，也顺带让刚授权的应用立刻重新发起
-    //    su 请求（Ultra 的授权是内核在请求时按 su_auth 白名单判定的）。
-    if (isUltraEnvironmentRunning()) {
-        val started = runCatching {
-            val intent = ksuApp.packageManager.getLaunchIntentForPackage(packageName)
-                ?: return@runCatching false
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            ksuApp.startActivity(intent)
-            true
-        }.getOrDefault(false)
-        Log.i(TAG, "launch $packageName via PackageManager started=$started (Ultra)")
-        return
-    }
-    val shell = getRootShell()
-    val userArg = userId?.let { " --user $it" } ?: ""
-    val result =
-        shell.newJob()
-            .add("cmd package resolve-activity --brief$userArg $packageName | tail -n 1 | xargs cmd activity start-activity$userArg -n")
-            .exec()
-    Log.i(TAG, "launch $packageName result: $result")
+    launchAppResult("启动应用", packageName, userId)
 }
 
-/** Cache-only Ultra check; shared by the Ultra fallbacks in this file (never starts a process). */
-private fun isUltraEnvironmentRunning(): Boolean =
-    runCatching { dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.usesUltraBackend(ksuApp) }.getOrDefault(false)
-
 fun restartApp(packageName: String, userId: Int? = null) {
-    forceStopApp(packageName, userId)
-    launchApp(packageName, userId)
+    if (forceStopAppResult("重启应用（强行停止）", packageName, userId)) {
+        launchAppResult("重启应用（启动）", packageName, userId)
+    }
+}
+
+private fun forceStopAppResult(operation: String, packageName: String, userId: Int?): Boolean {
+    val userArg = userId?.let { " --user $it" } ?: ""
+    return executeAppAction(operation, packageName, userId, "am force-stop$userArg ${packageName.shellQuote()}")
+}
+
+private fun launchAppResult(operation: String, packageName: String, userId: Int?): Boolean {
+    val userArg = userId?.let { " --user $it" } ?: ""
+    val script = """
+        resolved=${'$'}(cmd package resolve-activity --brief$userArg ${packageName.shellQuote()})
+        result=${'$'}?
+        if [ "${'$'}result" -ne 0 ]; then
+            printf '%s\n' "${'$'}resolved"
+            exit "${'$'}result"
+        fi
+        component=${'$'}(printf '%s\n' "${'$'}resolved" | tail -n 1)
+        case "${'$'}component" in
+            */*) ;;
+            *) printf 'LAUNCH_ACTIVITY_NOT_FOUND: %s\n' "${'$'}resolved"; exit 1 ;;
+        esac
+        cmd activity start-activity$userArg -n "${'$'}component"
+    """.trimIndent()
+    return executeAppAction(operation, packageName, userId, script)
+}
+
+private fun executeAppAction(
+    operation: String,
+    packageName: String,
+    userId: Int?,
+    script: String,
+): Boolean {
+    val target = "package=$packageName user=${userId ?: "current"}"
+    val detail = if (packageName.isBlank() || (userId != null && userId < 0)) {
+        "$target\nINVALID_APP_TARGET"
+    } else {
+        try {
+            val result = dev.maplesu.manager.runtime.RootExec.execute(ksuApp, script)
+            if (result.ok) return true
+            "$target\nbackend=${result.backend} code=${result.code}\n${result.detail}\n${result.output}".trimEnd()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            "$target\n$error"
+        }
+    }
+    com.maplesu.core.ui.component.OperationErrors.report(
+        operation = operation,
+        detail = dev.maplesu.manager.runtime.ultra.UltraSdkLogging.redact(detail),
+    )
+    return false
 }

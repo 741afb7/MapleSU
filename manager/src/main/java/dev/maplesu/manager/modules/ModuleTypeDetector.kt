@@ -127,14 +127,13 @@ object ModuleInstallRouter {
     const val MODE_UNRESOLVED = "MODE_UNRESOLVED_NO_MODULE_ROUTE"
 
     fun route(mode: WorkMode?, type: ModuleType, ambiguousConfirmed: Boolean = false): ModuleRouting = when {
-        mode == null -> ModuleRouting(false, code = MODE_UNRESOLVED)
         type == ModuleType.UNKNOWN -> ModuleRouting(false, code = UNKNOWN_TYPE)
         type == ModuleType.AMBIGUOUS && !ambiguousConfirmed ->
             ModuleRouting(false, code = CONFIRM_REQUIRED, reason = "mixed ultra/ksu features; ask user")
         type == ModuleType.AMBIGUOUS -> ModuleRouting(false, code = CONFIRM_REQUIRED, reason = "resolve type explicitly")
-        mode == WorkMode.LITE && type == ModuleType.MAPLESU ->
+        mode != WorkMode.KSU && type == ModuleType.MAPLESU ->
             ModuleRouting(true, ModuleInstallBackend.MAPLESU_ULTRA)
-        mode == WorkMode.LITE && type == ModuleType.KERNELSU ->
+        mode != WorkMode.KSU && type == ModuleType.KERNELSU ->
             ModuleRouting(true, ModuleInstallBackend.LITE_SCRIPT)
         mode == WorkMode.KSU && type == ModuleType.KERNELSU ->
             ModuleRouting(true, ModuleInstallBackend.KSU_DAEMON)

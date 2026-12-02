@@ -23,6 +23,8 @@ object LiteHiddenRuntimeProxy {
 
     fun readState(): LiteHiddenState = com.maplesu.core.ui.security.LiteHiddenController.readState()
 
+    internal fun queryReadState() = com.maplesu.core.ui.security.LiteHiddenController.queryReadState()
+
     /** 进程内已知的隐藏状态（不发起 root 读取；UNKNOWN 表示读失败，绝不当"已开启"文案）。 */
     fun currentState(): LiteHiddenState = com.maplesu.core.ui.security.LiteHiddenRuntime.currentState()
 
@@ -68,13 +70,10 @@ object LiteHiddenRuntimeProxy {
 
     fun canEnable(port: dev.maplesu.manager.litehidden.PortInput): HiddenFailure? {
         val mode = dev.maplesu.manager.workmode.ModeRuntime.active
-        val state = readState()
-        // 入口可见性（A/B 一致，隐藏生效后不可再开）与端口/根/恢复通道全部走纯策略。
-        if (!HiddenHostPolicy.canOpenHostPicker(mode, state)) return HiddenFailure.VERIFY_FAILED
+        val state = currentState()
         val channels = dev.maplesu.manager.litehidden.RecoveryChannels(
             dialCodeAvailable = true,
             webUiRecoveryLink = webUiRecoveryLink(),
-            rootAvailable = state != LiteHiddenState.UNKNOWN,
         )
         return dev.maplesu.manager.litehidden.HiddenModePolicy.canEnable(mode, state, port, channels)
     }
@@ -83,7 +82,7 @@ object LiteHiddenRuntimeProxy {
      * 以用户选择的宿主执行激活事务：前置校验 → 后端校验状态并移除管理器。
      *
      * 失败语义（不假装成功）：
-     * - 非 LITE / 已隐藏 / 端口非法 / 无根 → 结构化失败码，**不调后端**；
+     * - 非 LITE / 已隐藏 / 端口非法 → 结构化失败码，**不调后端**；
      * - 宿主不可寄生 / 未选择 → HOST_REJECTED / HOST_NOT_SELECTED；
      * - 后端未接线 → BACKEND_UNAVAILABLE；
      * - 后端完成写入与回读后才移除管理器；成功回执同步进程内状态，不再经已移除的 App 回读。
@@ -100,10 +99,7 @@ object LiteHiddenRuntimeProxy {
         if (!HiddenHostPolicy.isValidPackage(host) || host in HiddenHostPolicy.SELF_PACKAGES) {
             return HiddenActivateResult(false, HiddenFailure.HOST_REJECTED, HiddenFailure.HOST_REJECTED.wire, host)
         }
-        val state = readState()
-        if (state == LiteHiddenState.UNKNOWN) {
-            return HiddenActivateResult(false, HiddenFailure.ROOT_UNAVAILABLE, HiddenFailure.ROOT_UNAVAILABLE.wire, host)
-        }
+        val state = currentState()
         if (state == LiteHiddenState.ON) {
             return HiddenActivateResult(false, HiddenFailure.VERIFY_FAILED, HiddenFailure.VERIFY_FAILED.wire, host)
         }

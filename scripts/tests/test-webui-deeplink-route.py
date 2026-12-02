@@ -46,8 +46,8 @@ def main():
     if frontend.returncode:
         raise SystemExit(frontend.returncode)
     names = [
+        "com/maplesu/core/theme/ThemeImportPolicy.kt",
         "com/maplesu/core/ui/navigation3/IntentDispatcher.kt",
-        "com/maplesu/core/ui/navigation3/IntentManagerReadiness.kt",
         "com/maplesu/core/ui/navigation3/WebUiOpenPolicy.kt",
         "dev/maplesu/manager/modules/webui/ModuleWebUiPlan.kt"]
     sources = [source / name if (source / name).is_file() else ROOT / "manager/src/main/java" / name for name in names]

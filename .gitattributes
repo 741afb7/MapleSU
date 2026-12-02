@@ -32,6 +32,7 @@ runtime/ultra/reference/ export-ignore
 maplesu-theme-market/ export-ignore
 maplesu-module-market/ export-ignore
 docs/development/ export-ignore
+docs/sdk-repair-20261128/ export-ignore
 docs/dual-mode/ export-ignore
 docs/research/ export-ignore
 docs/opensource/ export-ignore

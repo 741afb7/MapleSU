@@ -73,7 +73,8 @@ for _case in ("callback-no-peer", "rt-producer", "bind-no-tasklist", "rt-open", 
               "clone", "leader-exit", "de-thread", "probe-register-error", "trace-register-error",
               "close-order", "close-error", "closed-no-scan", "private-fact-error",
               "unused-lock-receipt", "irrelevant-tracepoint", "probe-missed",
-              "subscriber-remove", "close-other-subscriber"):
+              "subscriber-remove", "close-other-subscriber", "cached-bind-error", "cached-bind-unsupported",
+              "unready-without-bind-error"):
     setattr(TaskProfileNativeLifecycleTest, "test_" + _case.replace("-", "_"),
             lambda self, case=_case: self.check_case(case))
 

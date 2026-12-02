@@ -306,7 +306,7 @@ fun ModulePagerMaterial(
                 navigationIcon = {
                     IconButton(
                         onClick = { actions.onOpenRepo() },
-                        enabled = uiState.modeResolved,
+                        enabled = true,
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Cloud,
@@ -829,7 +829,7 @@ private fun ModuleItem(
         val toggle: @Composable () -> Unit = {
             ExpressiveSwitch(
                 modifier = Modifier.heightIn(min = 48.dp),
-                enabled = !recoveryOnly && module.canToggle && !module.remove && !isPending,
+                enabled = (module.id.startsWith(ULTRA_ID_PREFIX) || module.canToggle) && !module.remove && !isPending,
                 checked = module.enabled,
                 onCheckedChange = {
                     haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -900,13 +900,13 @@ private fun ModuleItem(
             ModuleCardInformation(module = module, isPending = isPending)
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), thickness = Dp.Hairline)
             val actionsAvailable = (module.enabled && !module.remove && !module.update) ||
-                (module.id.startsWith(ULTRA_ID_PREFIX) && module.hasWebUi && environmentWebUiAvailable)
+                (module.id.startsWith(ULTRA_ID_PREFIX) && module.hasWebUi)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!recoveryOnly && actionsAvailable && module.hasActionScript) {
+                if (actionsAvailable && module.hasActionScript) {
                     CombinedClickableButton(
                         onClick = { onExecuteAction(); closeSearch() },
                         onLongClick = { onAddShortcut(ShortcutType.Action) },
@@ -921,7 +921,7 @@ private fun ModuleItem(
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (!recoveryOnly && actionsAvailable && module.hasWebUi) {
+                if (actionsAvailable && module.hasWebUi) {
                     CombinedClickableButton(
                         onClick = { onOpenWebUi(); closeSearch() },
                         onLongClick = { onAddShortcut(ShortcutType.WebUI) },
@@ -935,7 +935,7 @@ private fun ModuleItem(
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (!recoveryOnly && hasUpdate) {
+                if (hasUpdate) {
                     Button(
                         modifier = Modifier.defaultMinSize(48.dp, 48.dp),
                         enabled = !module.remove && !isPending,

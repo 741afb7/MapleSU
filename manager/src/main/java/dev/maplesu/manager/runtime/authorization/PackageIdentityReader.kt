@@ -121,7 +121,7 @@ internal class PackageIdentityReader(
 ) : AuthorizationPolicy.TrustedIdentityProvider {
 
     override fun read(callingUid: Int): ApplicationIdentity? {
-        if (callingUid < 0 || callingUid % 100_000 !in 10_000..19_999) return null
+        if (!ApplicationIdentity.validTargetUid(callingUid)) return null
         return try {
             val names = packageNames(callingUid) ?: return null
             val first = installations(callingUid, names) ?: return null

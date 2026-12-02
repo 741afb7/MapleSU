@@ -343,7 +343,7 @@ fun ModulePagerMiuix(
                         navigationIcon = {
                             IconButton(
                                 onClick = actions.onOpenRepo,
-                                enabled = uiState.modeResolved,
+                                enabled = true,
                             ) {
                                 Icon(
                                     imageVector = MiuixIcons.Download,
@@ -873,7 +873,7 @@ fun ModuleItem(
     val toggle: @Composable () -> Unit = {
         Switch(
             modifier = Modifier.heightIn(min = 48.dp),
-            enabled = !recoveryOnly && module.canToggle && !module.remove && !isPending,
+            enabled = (module.id.startsWith(ULTRA_ID_PREFIX) || module.canToggle) && !module.remove && !isPending,
             checked = module.enabled,
             onCheckedChange = { if (it != module.enabled) onCheckChanged(it) },
         )
@@ -954,13 +954,13 @@ fun ModuleItem(
             color = colorScheme.outline.copy(alpha = 0.5f),
         )
         val actionsAvailable = (module.enabled && !module.remove && !module.update) ||
-            (module.id.startsWith(ULTRA_ID_PREFIX) && module.hasWebUi && environmentWebUiAvailable)
+            (module.id.startsWith(ULTRA_ID_PREFIX) && module.hasWebUi)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (!recoveryOnly && actionsAvailable && module.hasActionScript) {
+            if (actionsAvailable && module.hasActionScript) {
                 ModuleCardActionMiuix(
                     label = stringResource(R.string.action), icon = Icons.Rounded.PlayArrow,
                     background = secondaryContainer, tint = actionIconTint,
@@ -968,7 +968,7 @@ fun ModuleItem(
                     onLongClick = { onAddActionShortcut(ShortcutType.Action) },
                 )
             }
-            if (!recoveryOnly && actionsAvailable && module.hasWebUi) {
+            if (actionsAvailable && module.hasWebUi) {
                 ModuleCardActionMiuix(
                     label = stringResource(R.string.module_open_webui), icon = Icons.Rounded.Code,
                     background = secondaryContainer, tint = actionIconTint,
@@ -976,7 +976,7 @@ fun ModuleItem(
                     onLongClick = { onAddActionShortcut(ShortcutType.WebUI) },
                 )
             }
-            if (!recoveryOnly && hasUpdate) {
+            if (hasUpdate) {
                 ModuleCardActionMiuix(
                     label = stringResource(R.string.module_update), icon = MiuixIcons.UploadCloud,
                     background = updateBg, tint = updateTint,

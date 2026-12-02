@@ -198,9 +198,9 @@ object SuCodes {
 }
 
 object ManagerSuperuserPolicy {
-    /** The AUTH code a normalized numeric app uid must live in (same domain as identities). */
+    /** SDK target UID domain; a decision still requires the complete current installation identity. */
     @JvmStatic
-    fun validUserDomain(uid: Int): Boolean = uid >= 0 && uid % 100_000 in 10_000..19_999
+    fun validUserDomain(uid: Int): Boolean = ApplicationIdentity.validTargetUid(uid)
 
     /**
      * The one decision (design §1.2).

@@ -1,5 +1,6 @@
 #include "module_err_def.h"
 #include "maplesu_operation_wait_private.h"
+#include "maplesu_process_cleanup_private.h"
 #include "maplesu_storage_worker_private.h"
 #include <tuple>
 #include "maplesu_sdk/maplesu_installer.h"
@@ -102,15 +103,20 @@ extern "C" uint32_t maplesu_environment_state() noexcept {
 }
 
 extern "C" pid_t maplesu_wait_environment_child(pid_t child, int* status) {
-    const pid_t waited = maplesu::deadline::wait_child(child, status);
-    if (waited >= 0 || !maplesu_request_operation_deadline_nanos()) return waited;
-    const int error = errno;
-    if (error == ETIMEDOUT) {
-        (void)kill(child, SIGKILL);
-        // Never extend the caller's budget for a grace period. A pending reap
-        // remains an unconfirmed cleanup; task exit still retires its lease.
-        if (waitpid(child, status, WNOHANG) == child) { errno = error; return child; }
+    if (child <= 0) { errno = ECHILD; return -1; }
+    // ABI compatibility for already-started legacy workers. Current installer
+    // channels reserve this owner before fork and call their own wait method.
+    maplesu::process::ChildOwner owner;
+    if (!owner.prepare()) {
+        const int error = errno;
+        maplesu::process::CleanupSnapshot unaccepted;
+        unaccepted.child = child;
+        unaccepted.pending = true;
+        unaccepted.schedule_error = error;
+        maplesu::process::cleanup_detail::observe(nullptr, unaccepted);
+        errno = error; // No accepted handoff or fabricated completion on ENOMEM.
+        return -1;
     }
-    errno = error;
-    return -1;
+    owner.bind(child);
+    return owner.wait(status);
 }

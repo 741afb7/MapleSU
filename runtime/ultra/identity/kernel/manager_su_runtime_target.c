@@ -196,6 +196,15 @@ static int msu_su_runtime_prototype(const char *name, bool exec)
 {
     struct msu_runtime_btf_function function;
     int error;
+#ifdef MODULE
+    if (!msu_runtime_btf_available()) {
+        unsigned long native_address;
+        /* Exec is a patch site, not an indirect call. Its aggregate ABI is
+         * compiled from the selected DDK; syscall targets retain typed CFI. */
+        if (exec) return msu_init_bridge_lookup(name) ? 0 : -ENOENT;
+        return msu_init_bridge_resolve_cfi(name, msu_su_syscall_reference, &native_address);
+    }
+#endif
 #if MSU_INIT_BRIDGE_CFI_KCFI
     unsigned long address;
     /* The real compiler type word can bind function types without BTF.

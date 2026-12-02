@@ -3,6 +3,7 @@
 #include <linux/errno.h>
 #include <linux/irqflags.h>
 #include <linux/preempt.h>
+#include <linux/printk.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/task.h>
 #include <linux/slab.h>
@@ -37,6 +38,7 @@ struct msu_su_nonroot_work {
 static DEFINE_SPINLOCK(msu_nonroot_work_lock);
 static enum { MSU_WORK_NEW, MSU_WORK_OPEN, MSU_WORK_CLOSED } msu_work_state;
 static unsigned int msu_work_count;
+static atomic_t msu_nonroot_result_logs = ATOMIC_INIT(0);
 
 #if MSU_SU_NONROOT_WORK_RAW_RESIDENT
 static struct {
@@ -170,6 +172,7 @@ static void msu_nonroot_work_resume(struct callback_head *head)
     struct msu_su_nonroot_receipt receipt = {0};
     const struct pt_regs *regs;
     long result;
+    int error;
 
     /* exit_task_work runs even after exit_mm. Retain mm_count, not mm_users,
      * so neither exit nor an exec is held hostage by a queued notification. */
@@ -184,7 +187,16 @@ static void msu_nonroot_work_resume(struct callback_head *head)
     if (result || __kuid_val(msu_dynamic_current_uid()) == work->old_uid) goto out;
     /* Synchronous side action only. The real endpoint reacquires runtime and
      * current policy/source; its error never replaces the syscall result. */
-    msu_su_runtime_nonroot_complete(work->old_uid, result, &receipt);
+    error = msu_su_runtime_nonroot_complete(work->old_uid, result, &receipt);
+    /* Bound diagnostics to eight records per runtime image. Exhausting them
+     * changes neither the action nor its original syscall result. */
+    if (atomic_add_unless(&msu_nonroot_result_logs, 1, 8))
+        pr_info("MSU_NONROOT uid=%u policy=%u rc=%d operation=%d validation=%d "
+            "effects=%u attempted=%u unmounted=%u index=%u completed=%u\n",
+            receipt.full_uid, receipt.policy, error, receipt.operation_error,
+            receipt.validation_error, receipt.effects, receipt.attempted,
+            receipt.unmounted, receipt.index,
+            !!(receipt.effects & MSU_SU_NONROOT_COMPLETED));
 out:
     msu_nonroot_work_put(work);
 }

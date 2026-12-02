@@ -35,8 +35,8 @@ class LiteHiddenStateReaderTest {
             execute = { calls++; RootExecResult(RootBackend.NONE, -1, "", "ROOT_EXECUTION_BUSY") },
             pause = { pauses += it },
         )
-        assertEquals(4, calls)
-        assertEquals(3, pauses.size)
+        assertEquals(3, calls)
+        assertEquals(2, pauses.size)
         assertEquals(LiteHiddenState.UNKNOWN, read.state)
         assertEquals("ROOT_EXECUTION_BUSY", read.failure)
     }

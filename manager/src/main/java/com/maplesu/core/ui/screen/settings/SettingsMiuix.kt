@@ -47,7 +47,6 @@ import androidx.compose.material.icons.rounded.SystemUpdateAlt
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,6 +65,7 @@ import com.maplesu.core.ui.theme.LocalEnableBlur
 import com.maplesu.core.ui.util.BlurredBar
 import com.maplesu.core.ui.util.miuixBarColor
 import com.maplesu.core.ui.util.rememberBlurBackdrop
+import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.workmode.ui.KsuRowId
 import dev.maplesu.manager.workmode.ui.SettingsSection
 import dev.maplesu.manager.workmode.ui.SettingsStatusCopy
@@ -108,6 +108,7 @@ fun SettingPagerMiuix(
     onBack: (() -> Unit)? = null,
     listState: LazyListState,
     topBarState: TopAppBarState,
+    isCurrentPage: Boolean = true,
 ) {
     val scrollBehavior = MiuixScrollBehavior(topBarState)
     val enableBlur = LocalEnableBlur.current
@@ -117,24 +118,11 @@ fun SettingPagerMiuix(
     val loadingDialog = rememberLoadingDialog()
     var showSendLogDialog by rememberSaveable { mutableStateOf(false) }
     var showUninstall by rememberSaveable { mutableStateOf(false) }
-    // 2026-10-31 模式独立性：设置页只按 uiState.modePolicy 渲染；
-    // 完整环境面板由 Ultra section 许可；受限诊断只消费已确认 owner 的当前观察，
-    // 隐藏/隐身生效时不构造：这张卡带模式字样（不变量 §2.1）。
+    // Explicit SDK actions remain available while component detection is unknown.
     val modePolicy = uiState.modePolicy
-    val fullUltraPanel = rememberUltraEnvironmentPanel(
-        enabled = !appearanceOnly && modePolicy.shows(SettingsSection.ULTRA_ULTRA_ENV) && !uiState.hiddenMasked,
-    )
-    val diagnosticPanel = rememberUltraComponentDiagnosticsPanel(
-        if (appearanceOnly || fullUltraPanel != null) null else uiState.ultraComponentDiagnostic,
-    )
-    val ultraPanel = fullUltraPanel ?: diagnosticPanel
-    val homeDiagnostic = rememberHomeUltraComponentDiagnostic(
-        enabled = !appearanceOnly && !uiState.hiddenMasked,
-    )
-    LaunchedEffect(ultraPanel, homeDiagnostic) { ultraPanel?.updateHomeDiagnostic(homeDiagnostic) }
-    val standaloneDiagnostic = homeDiagnostic.takeIf { ultraPanel == null }
-    val savedInstallFailure = rememberSavedUltraInstallFailureDiagnostic(
-        enabled = !appearanceOnly && ultraPanel == null && modePolicy.mode == null && !uiState.hiddenMasked,
+    val ultraPanel = rememberUltraEnvironmentPanel(
+        enabled = !appearanceOnly && modePolicy.mode != WorkMode.KSU && !uiState.hiddenMasked,
+        foreground = isCurrentPage,
     )
     val workModeEntry = uiState.workModeEntry
     val bf = uiState.bFeatures
@@ -226,25 +214,11 @@ fun SettingPagerMiuix(
                     }
                 }
 
-                // Ultra 专属：MapleSU_Ultra工作环境（panel 为 null 时说明未获许可，连组合都不发生）。
+                // Ultra environment follows the selected backend and explicit hidden state.
                 ultraPanel?.let { panel ->
                     item(key = "ultra-env") {
                         Box(Modifier.animateItem(fadeInSpec = tween(120), placementSpec = tween(160), fadeOutSpec = null)) {
                             UltraEnvironmentSectionMiuix(panel, uiState.installedKernelUpdateRequired)
-                        }
-                    }
-                }
-                standaloneDiagnostic?.let { detail ->
-                    item(key = "ultra-component-diagnostic") {
-                        SettingsCardMiuix {
-                            HomeUltraComponentDiagnosticMiuix(detail)
-                        }
-                    }
-                }
-                savedInstallFailure?.let { detail ->
-                    item(key = "ultra-install-failure-diagnostic") {
-                        SettingsCardMiuix(Modifier.animateItem(fadeInSpec = tween(120), placementSpec = tween(160), fadeOutSpec = null)) {
-                            SavedUltraInstallFailureDiagnosticMiuix(detail)
                         }
                     }
                 }
@@ -261,8 +235,7 @@ fun SettingPagerMiuix(
                         SettingsCardMiuix(Modifier.animateItem()) {
                             SwitchRowMiuix(
                                 title = stringResource(R.string.jailbreak_selinux_hide),
-                                summary = stringResource(R.string.jailbreak_selinux_hide_summary) + "\n" +
-                                    stringResource(uiState.jailbreakSelinuxHide.statusRes()),
+                                summary = stringResource(R.string.jailbreak_selinux_hide_summary),
                                 icon = Icons.Rounded.VisibilityOff,
                                 checked = uiState.jailbreakSelinuxHide.requested,
                                 onCheckedChange = actions.onSetJailbreakSelinuxHide,
@@ -271,16 +244,15 @@ fun SettingPagerMiuix(
                     }
                 }
 
-                if (modePolicy.shows(SettingsSection.ULTRA_MODULE_POLICY) && !uiState.hiddenMasked) {
+                if (modePolicy.mode != WorkMode.KSU && !uiState.hiddenMasked) {
                     item(key = "ultra-module-policy") {
                         val policy = uiState.ultraModulePolicy
                         SettingsCardMiuix(Modifier.animateItem()) {
                             SwitchRowMiuix(
                                 title = stringResource(R.string.ultra_module_policy_load),
-                                summary = stringResource(R.string.ultra_module_policy_load_summary) +
-                                    policy.statusRes()?.let { "\n" + stringResource(it) }.orEmpty(),
+                                summary = stringResource(policy.pendingSummaryRes(R.string.ultra_module_policy_load_summary)),
                                 icon = Icons.Rounded.Shield, checked = policy.loadRequested,
-                                enabled = policy.operable, onCheckedChange = actions.onSetUltraModulePolicyLoad,
+                                enabled = true, onCheckedChange = actions.onSetUltraModulePolicyLoad,
                             )
                             AnimatedVisibility(
                                 visible = policy.loadRequested,
@@ -289,13 +261,9 @@ fun SettingPagerMiuix(
                             ) {
                                 SwitchRowMiuix(
                                     title = stringResource(R.string.ultra_module_policy_hide),
-                                    summary = stringResource(R.string.ultra_module_policy_hide_summary) +
-                                        if (policy.hideNeedsRiskConfirmation) "\n" +
-                                            stringResource(R.string.ultra_module_policy_hide_try)
-                                        else if (policy.hideOperable) "" else "\n" +
-                                            stringResource(policy.hideUnavailableRes()),
+                                    summary = stringResource(policy.pendingSummaryRes(R.string.ultra_module_policy_hide_summary)),
                                     icon = Icons.Rounded.VisibilityOff, checked = policy.hideRequested,
-                                    enabled = policy.hideOperable, onCheckedChange = actions.onSetUltraModulePolicyHide,
+                                    enabled = true, onCheckedChange = actions.onSetUltraModulePolicyHide,
                                 )
                             }
                         }
@@ -410,7 +378,7 @@ fun SettingPagerMiuix(
                 item(key = "last") {
                     if (ultraPanel != null || showNormalUninstall || modePolicy.shows(SettingsSection.LOG_AND_ABOUT)) {
                         SettingsCardMiuix(Modifier.animateItem(fadeInSpec = tween(120), placementSpec = tween(160), fadeOutSpec = null)) {
-                            fullUltraPanel?.let { panel -> UltraUninstallRowMiuix(panel) }
+                            ultraPanel?.let { panel -> UltraUninstallRowMiuix(panel) }
                             if (showNormalUninstall) {
                                 ArrowRowMiuix(
                                     title = stringResource(R.string.uninstall),

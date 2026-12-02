@@ -265,7 +265,7 @@ static int installed(const struct value *v)
     if (!strcmp(buf, "false") || !strcmp(buf, "0")) return 0;
     return -1;
 }
-static int valid_path(char *path)
+static int valid_path(char *path, int append_base)
 {
     size_t i = 1, start = 1, n = strlen(path);
     if (n < 2 || path[0] != '/' || path[n - 1] == '/') return -1;
@@ -278,7 +278,7 @@ static int valid_path(char *path)
             start = i + 1;
         }
     }
-    if (n >= 4 && !strcmp(path + n - 4, ".apk")) return 0;
+    if (!append_base || (n >= 4 && !strcmp(path + n - 4, ".apk"))) return 0;
     if (n + 10 > MSU_RECORD_PATH) return -1;
     memcpy(path + n, "/base.apk", 10); return 0;
 }
@@ -359,7 +359,7 @@ static int document(struct msu_record_bytes b, int user, msu_rec_u32 appid,
                     if ((!uid && !(shared_allowed && shared)) ||
                         number(uid ? uid : shared, &id) || id != appid) return -2;
                     v = get(ep, "codePath");
-                    if (!v || ascii(*v, apk, MSU_RECORD_PATH) || valid_path(apk)) return -1;
+                    if (!v || ascii(*v, apk, MSU_RECORD_PATH) || valid_path(apk, !shared_allowed)) return -1;
                 }
             }
         }

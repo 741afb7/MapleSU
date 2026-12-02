@@ -63,7 +63,8 @@ bool valid_memory_range(uint64_t kaddr, const void* buffer, uint32_t size) {
 //       v0/v1     帧偏移 10 / 14 处的 32 位实参
 // 返回: 0 成功；负值为 KModErr
 static int64_t dispatch_kernel_request(KernelCmdFlag flag, uint8_t sub, uint64_t addr,
-                                       uint32_t v0, uint32_t v1, const char* key_snapshot = nullptr) {
+                                       uint32_t v0, uint32_t v1, const char* key_snapshot = nullptr,
+                                       int* syscall_error = nullptr) {
     if (!maplesu::deadline::available()) return to_num(KModErr::ERR_MODULE_TEST_CHANNEL);
     std::array<uint8_t, kFrameSize> request{};
     std::array<uint8_t, kMaskSize> mask{};
@@ -114,7 +115,8 @@ static int64_t dispatch_kernel_request(KernelCmdFlag flag, uint8_t sub, uint64_t
         std::memcpy(base + key_len + kMaskSize, request.data(), kFrameSize);
 
         if (!maplesu::deadline::available()) return to_num(KModErr::ERR_MODULE_TEST_CHANNEL);
-        ::syscall(kKernelRequestSyscall, base, nullptr, nullptr);
+        const auto result = ::syscall(kKernelRequestSyscall, base, nullptr, nullptr);
+        if (syscall_error) *syscall_error = result == -1 ? errno : 0;
     } catch (const std::bad_alloc&) {
         return to_num(KModErr::ERR_NO_MEM);
     }
@@ -404,8 +406,9 @@ KModErr owner_raw_exchange(uint32_t command, uint64_t arg0, uint64_t arg1,
     if (query_rejected) *query_rejected = false;
     if (command != MAPLESU_REQUEST_QUERY && command != MAPLESU_REQUEST_ECHO64 &&
         command != MAPLESU_REQUEST_READ &&
-        !(management && command >= MAPLESU_REQUEST_SESSION_OPEN && command <= MAPLESU_REQUEST_SU_RUNTIME_READ &&
-          command != MAPLESU_REQUEST_VENDOR_STATE))
+        !(management && ((command >= MAPLESU_REQUEST_SESSION_OPEN && command <= MAPLESU_REQUEST_SU_RUNTIME_READ) ||
+          command == MAPLESU_REQUEST_EARLY_FIXED ||
+          command == MAPLESU_REQUEST_LEGACY_MODULE_CREDENTIAL) && command != MAPLESU_REQUEST_VENDOR_STATE))
         return KModErr::ERR_MODULE_PARAM;
     if (!owner_identity_matches(binding)) { errno = ESTALE; return KModErr::ERR_MODULE_ROOT_KEY; }
     if (maplesu_request_auth_helper(binding.auth_state) && command == MAPLESU_REQUEST_QUERY) {
@@ -415,6 +418,7 @@ KModErr owner_raw_exchange(uint32_t command, uint64_t arg0, uint64_t arg1,
     maplesu_response_owner_v3 candidate{};
     const bool key_management = maplesu_request_auth_legacy(binding.auth_state);
     KModErr transport_error = KModErr::OK;
+    int syscall_error = 0;
     maplesu_request_owner_v3 request{};
     request.magic = MAPLESU_REQUEST_MAGIC;
     request.version = MAPLESU_OWNER_PROTOCOL_VERSION;
@@ -438,9 +442,21 @@ KModErr owner_raw_exchange(uint32_t command, uint64_t arg0, uint64_t arg1,
         std::atomic_thread_fence(std::memory_order_release);
         const auto error = dispatch_kernel_request(KernelCmdFlag::SET_SUID_SGID,
             MAPLESU_REQUEST_SELECTOR_SUB, 0, static_cast<uint32_t>(pointer),
-            static_cast<uint32_t>(pointer >> 32), MAPLESU_OWNER_ENVELOPE_PREFIX);
+            static_cast<uint32_t>(pointer >> 32), MAPLESU_OWNER_ENVELOPE_PREFIX, &syscall_error);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (error) return static_cast<KModErr>(error);
+    }
+    // A cold discovery may reach ordinary execve without any channel response.
+    // Partial replies and every bound/mutating operation remain uncertain errors.
+    if (!management && maplesu_request_auth_manager(binding.auth_state) &&
+        command == MAPLESU_REQUEST_QUERY && arg0 == MAPLESU_OWNER_TASK_QUERY && !arg1 &&
+        !binding.epoch && syscall_error == ENOENT && maplesu::deadline::available() &&
+        owner_identity_matches(binding)) {
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&candidate);
+        if (std::all_of(bytes, bytes + sizeof(candidate), [](uint8_t byte) { return byte == 0; })) {
+            errno = ENOENT;
+            return KModErr::ERR_MODULE_NO_BOOT;
+        }
     }
     if (!key_management && (candidate.completion_magic != MAPLESU_RESPONSE_MAGIC ||
         candidate.version != MAPLESU_OWNER_PROTOCOL_VERSION || candidate.length != sizeof(candidate) ||
@@ -475,8 +491,10 @@ KModErr owner_raw_exchange(uint32_t command, uint64_t arg0, uint64_t arg1,
             MAPLESU_EFFECT_RELEASED | MAPLESU_EFFECT_SHARED_RETAINED;
         if (command == MAPLESU_REQUEST_UID_CREATE) effects |= MAPLESU_EFFECT_ALLOCATED | MAPLESU_EFFECT_COMMITTED;
         if (command == MAPLESU_REQUEST_UID_PREPARE) effects |= MAPLESU_EFFECT_ALLOCATED | MAPLESU_EFFECT_REFERENCE_DROPPED;
-        if (command == MAPLESU_REQUEST_UID_COMMIT) effects |= MAPLESU_EFFECT_COMMITTED |
-            MAPLESU_EFFECT_REFERENCE_DROPPED | MAPLESU_EFFECT_PENDING;
+        // Runtime mirror sync includes its internal PREPARE allocation. The
+        // typed validator below still rejects ALLOCATED for nonzero handles.
+        if (command == MAPLESU_REQUEST_UID_COMMIT) effects |= MAPLESU_EFFECT_ALLOCATED |
+            MAPLESU_EFFECT_COMMITTED | MAPLESU_EFFECT_REFERENCE_DROPPED | MAPLESU_EFFECT_PENDING;
         if (command == MAPLESU_REQUEST_UID_CANCEL) effects |= MAPLESU_EFFECT_REFERENCE_DROPPED;
         if (command == MAPLESU_REQUEST_UID_SHUTDOWN) effects |= MAPLESU_EFFECT_RELEASED | MAPLESU_EFFECT_PENDING;
         if (command == MAPLESU_REQUEST_CRED_PROCATTR)
@@ -484,7 +502,8 @@ KModErr owner_raw_exchange(uint32_t command, uint64_t arg0, uint64_t arg1,
         if (command == MAPLESU_REQUEST_TASK_STATE)
             effects = MAPLESU_EFFECT_SESSION_CLOSED | MAPLESU_EFFECT_TASK_STATE_CHANGED |
                 MAPLESU_EFFECT_TASK_STATE_COMPLETED;
-        if (command == MAPLESU_REQUEST_DEPLOYMENT_READ || command == MAPLESU_REQUEST_SU_RUNTIME_READ)
+        if (command == MAPLESU_REQUEST_DEPLOYMENT_READ || command == MAPLESU_REQUEST_SU_RUNTIME_READ ||
+            command == MAPLESU_REQUEST_LEGACY_MODULE_CREDENTIAL)
             effects = MAPLESU_EFFECT_SESSION_CLOSED;
         if (command == MAPLESU_REQUEST_INSTALLATION_STATE)
             effects = MAPLESU_EFFECT_SESSION_CLOSED | MAPLESU_INSTALLATION_LIFECYCLE_EFFECTS;
@@ -858,6 +877,9 @@ bool management_error_shape(uint32_t command, const maplesu_management_v3& opera
     case MAPLESU_REQUEST_SU_RUNTIME_READ:
         return !response.metadata_address && !effects &&
             (!response.result || response.result == sizeof(maplesu_su_runtime_status_v3));
+    case MAPLESU_REQUEST_LEGACY_MODULE_CREDENTIAL:
+        return !response.metadata_address && !effects &&
+            (!response.result || response.result == sizeof(maplesu_legacy_module_credential_v3));
     case MAPLESU_REQUEST_EARLY_FIXED:
         return !response.metadata_address &&
             (!response.result || response.result == sizeof(RequestEarlyFixedResult)) &&
@@ -1140,6 +1162,10 @@ KModErr management_exchange(uint32_t command, const maplesu_management_v3& opera
             break;
         case MAPLESU_REQUEST_SU_RUNTIME_READ:
             valid = response.result == sizeof(maplesu_su_runtime_status_v3) &&
+                !response.metadata_address && !response.metadata_length;
+            break;
+        case MAPLESU_REQUEST_LEGACY_MODULE_CREDENTIAL:
+            valid = response.result == sizeof(maplesu_legacy_module_credential_v3) &&
                 !response.metadata_address && !response.metadata_length;
             break;
         case MAPLESU_REQUEST_EARLY_FIXED:
@@ -1571,6 +1597,40 @@ KModErr maplesu_request_owner_deployment(RequestDeploymentNamespace& output) {
     candidate.binding = owner_management.binding;
     if (!maplesu_request_owner_binding_matches(candidate.binding))
         return owner_failed(KModErr::ERR_MODULE_ROOT_KEY, candidate.binding.auth_state);
+    output = candidate;
+    return KModErr::OK;
+}
+KModErr maplesu_request_owner_legacy_module_credential(
+        maplesu_legacy_module_credential_v3& output) {
+    maplesu_legacy_module_credential_v3 candidate{};
+    struct EraseCredential {
+        maplesu_legacy_module_credential_v3& record;
+        ~EraseCredential() {
+            volatile char* bytes = record.credential;
+            for (size_t i = 0; i < sizeof(record.credential); ++i) bytes[i] = 0;
+        }
+    } erase{candidate};
+    const auto error = owner_manage(MAPLESU_REQUEST_LEGACY_MODULE_CREDENTIAL, 0, 0,
+        &candidate, sizeof(candidate));
+    if (management_reply.completed && management_reply.status < 0)
+        errno = -management_reply.status;
+    if (is_failed(error)) return error;
+    bool valid = candidate.schema == MAPLESU_LEGACY_MODULE_CREDENTIAL_SCHEMA &&
+        candidate.bytes == sizeof(candidate) &&
+        strnlen(candidate.credential, sizeof(candidate.credential)) == MAPLESU_LEGACY_MODULE_KEY_BYTES;
+    for (const auto byte : candidate.reserved) valid = valid && byte == 0;
+    for (size_t i = 0; i < MAPLESU_LEGACY_MODULE_KEY_BYTES; ++i) {
+        const auto byte = candidate.credential[i];
+        valid = valid && ((byte >= '0' && byte <= '9') ||
+            (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z'));
+    }
+    if (!valid) {
+        owner_management.uncertain = true;
+        errno = EPROTO;
+        return KModErr::ERR_MODULE_TEST_CHANNEL;
+    }
+    if (!maplesu_request_owner_binding_matches(owner_management.binding))
+        return owner_failed(KModErr::ERR_MODULE_ROOT_KEY, owner_management.binding.auth_state);
     output = candidate;
     return KModErr::OK;
 }

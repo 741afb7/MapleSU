@@ -2,7 +2,7 @@
   "schema": 1,
   "product": "MapleSU",
   "branchSpec": "docs/dual-mode/impl/03-ksu-contract.md §1/§7",
-  "generatedAt": "2026-11-28T12:59:39Z",
+  "generatedAt": "2026-12-02T09:58:46Z",
   "generator": "third_party/kernelsu/scripts/gen_manifest.py@1",
   "upstream": {
     "repo": "https://github.com/tiann/KernelSU",
@@ -13639,7 +13639,7 @@
     ],
     "seriesSha256": "91a318716efe54fce84ffaa5bcb79862b0d9204807cd2ae8323f949e1556f1cf",
     "seriesFile": "patches/7k/series",
-    "aggregateSha256": "ff4a77815370bf588c93bb2f9db55b071c3b093a69f0ba056a088e50c8ba566a",
+    "aggregateSha256": "405d97f8389e64f7bcc478ab8275b46b508656f798b06c4f159f802fd264582e",
     "aggregateRule": "sha256(concat(sha256(patch_i) for i in order))",
     "entries": [
       {
@@ -14194,8 +14194,8 @@
       },
       {
         "name": "0028-native-current-info.patch",
-        "sha256": "bcec656b1abc3d18bd17c30dc60978c9d4dde49223b20f4bb614992d7e1cae4a",
-        "size": 7547,
+        "sha256": "1113989e7b0f30e247d5baa9db12421e999bed3a847ff3549ea5e6eb9a48f13a",
+        "size": 10243,
         "status": "implemented",
         "summary": "Read current Normal identity and profile ioctl results without cached or default-profile success",
         "touches": [
@@ -14271,10 +14271,10 @@
     ]
   },
   "applied": {
-    "treeSha256": "1ee03f8243a1f3ec915992d4226a20dc767ceecba237e41dc905b9e56ab11ead",
+    "treeSha256": "338677b2fa42afe1db547fed1b35507878ea5fec41ae61054da983465fed9fb2",
     "fileCount": 841,
     "builtBy": "third_party/kernelsu/scripts/apply_patches.py@1",
-    "rebuiltAt": "2026-11-28T08:33:02Z",
+    "rebuiltAt": "2026-12-02T09:58:36Z",
     "uapiVersion": 7,
     "uapiSyncTargets": [
       "kernel/include/uapi",

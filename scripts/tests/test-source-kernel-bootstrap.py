@@ -179,6 +179,101 @@ with tempfile.TemporaryDirectory(prefix='run-', dir=work) as raw:
     change_receipt('kernelContractReceipt', lambda r: r.pop('dependencyReceipt'), 'compiler dependency receipt')
     assert SB.bundle_inputs(bundle)
 
+
+    assert set(SB.BUNDLE_HOST_REVALIDATABLE_SOURCES) == {
+        'runtime/ultra/policy/kernel_payload_loader.cpp',
+        'runtime/ultra/policy/kernel_payload_loader.h'}
+    passed('host drift exception covers only the executed production loader pair')
+    host_source = directory / 'host-loader.cpp'
+    host_source.write_text('fixture host before\n', encoding='utf-8')
+    host_name = SB.S.rel(host_source)
+    built_path = ROOT / metadata['kernelBuildReceipt']['path']
+    retained_build = json.loads(built_path.read_text())
+    retained_build['sourceSha256'][host_name] = SB.S.sha256_file(host_source)
+    write(built_path, retained_build)
+    retained_metadata = copy.deepcopy(metadata)
+    retained_metadata['kernelBuildReceipt'] = SB.P.file_record(built_path, ROOT)
+    original_bundle = bundle.parent / 'retained-policy-bundles.cpp'
+    original_bundle.write_bytes(bundle.read_bytes())
+    write(original_bundle.with_suffix('.json'), retained_metadata)
+    host_source.write_text('fixture host current\n', encoding='utf-8')
+    replay_directory = directory / 'host-replay'
+    replay_directory.mkdir()
+    host_report_path = replay_directory / 'loader-host.json'
+    host_receipt_path = replay_directory / 'host-revalidation.json'
+    host_report = dict(passed=True, exitCode=0, inputsUnchanged=True,
+        sourceSha256={host_name: SB.S.sha256_file(host_source)},
+        payloadSha256={row['kernel']: row['picPayload']['sha256'] for row in retained_build['results']},
+        layoutSha256={}, btfSha256={family: SB.S.sha256_file(bundle.parent / family / 'vmlinux.btf')
+            for family in families if (bundle.parent / family / 'vmlinux.btf').is_file()},
+        dynamicPayload={family: False for family in families}, sanitizers=['ASan', 'UBSan'])
+    write(host_report_path, host_report)
+    for name in ('stdout.log', 'stderr.log'):
+        (replay_directory / name).write_text('fixture replay log\n', encoding='utf-8')
+    host_receipt = dict(schema='maplesu-policy-bundle-host-revalidation/1', exitCode=0,
+        inputsUnchanged=True, originalBundle=SB.P.file_record(original_bundle, ROOT),
+        originalMetadata=SB.P.file_record(original_bundle.with_suffix('.json'), ROOT),
+        kernelBuildReceipt=retained_metadata['kernelBuildReceipt'],
+        kernelContractReceipt=retained_metadata['kernelContractReceipt'],
+        dependencyReceipt=json.loads((ROOT / retained_metadata['kernelContractReceipt']['path']).read_text())['dependencyReceipt'],
+        sourceSha256={name: SB.S.sha256_file(ROOT / name) for name in retained_build['sourceSha256']},
+        producer=SB.P.file_record(ROOT / 'scripts/revalidate-ultra-policy-bundle-host.py', ROOT),
+        testProducer=SB.P.file_record(ROOT / 'scripts/tests/test-ultra-policy-loader.py', ROOT),
+        python=SB.P.file_record(Path(sys.executable).resolve(), ROOT),
+        hostReport=SB.P.file_record(host_report_path, ROOT),
+        stdout=SB.P.file_record(replay_directory / 'stdout.log', ROOT),
+        stderr=SB.P.file_record(replay_directory / 'stderr.log', ROOT))
+    host_receipt['command'] = [str(Path(sys.executable).resolve()), '-B', '-X', 'utf8',
+        str(ROOT / 'scripts/tests/test-ultra-policy-loader.py'), '--payloads', str(original_bundle.parent),
+        '--output', str(host_report_path)]
+
+    def install_host_fixture(receipt=host_receipt, report=host_report):
+        write(host_report_path, report)
+        updated_receipt = copy.deepcopy(receipt)
+        updated_receipt['hostReport'] = SB.P.file_record(host_report_path, ROOT)
+        write(host_receipt_path, updated_receipt)
+        updated = dict(retained_metadata, hostRevalidation=SB.P.file_record(host_receipt_path, ROOT))
+        write(bundle.with_suffix('.json'), updated)
+
+    with patch.object(SB, 'BUNDLE_HOST_TEST_SOURCES', (host_name,)), \
+         patch.object(SB, 'BUNDLE_HOST_REVALIDATABLE_SOURCES', (host_name,)):
+        write(bundle.with_suffix('.json'), retained_metadata)
+        rejects('host drift without current replay', lambda: SB.bundle_inputs(bundle), 'Kbuild source changed')
+        install_host_fixture()
+        assert SB.bundle_inputs(bundle)
+        passed('current host replay inherits exact unchanged six-family payloads')
+        for name, mutate, message in (
+                ('failed replay', lambda r: r.update(exitCode=1), 'revalidation is incomplete'),
+                ('unstable replay', lambda r: r.update(inputsUnchanged=False), 'revalidation is incomplete'),
+                ('wrong invocation', lambda r: r['command'].append('--unexpected'), 'producer differs'),
+                ('stale source map', lambda r: r['sourceSha256'].update({host_name: '0' * 64}), 'source coverage differs'),
+                ('wrong retained receipt', lambda r: r['kernelBuildReceipt'].update(sha256='0' * 64), 'inheritance differs')):
+            changed = copy.deepcopy(host_receipt)
+            mutate(changed)
+            install_host_fixture(changed)
+            rejects(name, lambda: SB.bundle_inputs(bundle), message)
+        for name, mutate, message in (
+                ('failed host result', lambda r: r.update(exitCode=1), 'source/payload/result differs'),
+                ('missing family', lambda r: r['payloadSha256'].pop(families[-1]), 'source/payload/result differs'),
+                ('wrong payload', lambda r: r['payloadSha256'].update({families[0]: '0' * 64}), 'source/payload/result differs'),
+                ('uncovered host input', lambda r: r['sourceSha256'].update({host_name: '0' * 64}), 'source/payload/result differs'),
+                ('missing dynamic family', lambda r: r['dynamicPayload'].pop(families[0]), 'source/payload/result differs'),
+                ('wrong BTF', lambda r: r['btfSha256'].update({families[-1]: '0' * 64}), 'layout/BTF differs')):
+            changed = copy.deepcopy(host_report)
+            mutate(changed)
+            install_host_fixture(report=changed)
+            rejects(name, lambda: SB.bundle_inputs(bundle), message)
+        install_host_fixture()
+        prior_source = source.read_bytes()
+        source.write_text('changed actual kernel input\n', encoding='utf-8')
+        rejects('host replay never overrides kernel compiler drift', lambda: SB.bundle_inputs(bundle), 'receipt input changed')
+        source.write_bytes(prior_source)
+        prior_log = (replay_directory / 'stdout.log').read_bytes()
+        (replay_directory / 'stdout.log').write_text('changed evidence\n', encoding='utf-8')
+        rejects('host replay log identity drift', lambda: SB.bundle_inputs(bundle), 'receipt input changed')
+        (replay_directory / 'stdout.log').write_bytes(prior_log)
+        assert SB.bundle_inputs(bundle)
+
 result = dict(passed=True, cases=cases, deviceAccess=False, kernelCompiled=False,
               scope='Isolated fixture files and mocked Kbuild commands; no runtime or actual Kbuild acceptance')
 output = args.json or work / 'test-result.json'

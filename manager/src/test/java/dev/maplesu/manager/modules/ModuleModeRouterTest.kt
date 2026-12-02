@@ -5,13 +5,14 @@ import dev.maplesu.manager.workmode.WorkMode
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * W13 模块后端模式路由表驱动测试（纯 JVM，无 Android 依赖）。
  *
- * 覆盖：LITE 原实现路径、KSU 路由、未判定阻断、端口缺失/不可用、异常降级。
+ * 覆盖：LITE/未判定直调、KSU 路由、端口缺失、实际操作结果与异常。
  */
 class ModuleModeRouterTest {
 
@@ -21,10 +22,16 @@ class ModuleModeRouterTest {
         private val available: Boolean = true,
         private val result: Boolean = true,
         private val failWith: Throwable? = null,
+        private val availabilityFailure: Throwable? = null,
     ) : ModuleOpsPort {
         val calls = mutableListOf<String>()
+        var availabilityReads = 0
 
-        override fun isAvailable(): Boolean = available
+        override fun isAvailable(): Boolean {
+            availabilityReads++
+            availabilityFailure?.let { throw it }
+            return available
+        }
 
         override fun listJson(): String {
             record("listJson")
@@ -119,29 +126,30 @@ class ModuleModeRouterTest {
         assertTrue(lite.calls.isEmpty())
     }
 
-    // ── 未判定：禁止任一后端 ───────────────────────────────────────────
+    // ── 未判定：调用已有 Lite/SDK 端口 ────────────────────────────────
 
     @Test
-    fun unresolvedBlocksEveryOperationAndCallsNoPort() {
+    fun unresolvedCallsLitePortForEveryOperation() {
         val r = router({ null })
-        assertEquals(ModuleRouteResult.Unresolved, r.listJson())
-        assertEquals(ModuleRouteResult.Unresolved, r.toggle("m1", true))
-        assertEquals(ModuleRouteResult.Unresolved, r.uninstall("m1"))
-        assertEquals(ModuleRouteResult.Unresolved, r.undoUninstall("m1"))
-        assertEquals(ModuleRouteResult.Unresolved, r.install(File("m1.zip")))
-        assertTrue(lite.calls.isEmpty())
+        assertEquals(ModuleRouteResult.Ok("[]"), r.listJson())
+        assertEquals(ModuleRouteResult.Ok(true), r.toggle("m1", true))
+        assertEquals(ModuleRouteResult.Ok(true), r.uninstall("m1"))
+        assertEquals(ModuleRouteResult.Ok(true), r.undoUninstall("m1"))
+        assertEquals(ModuleRouteResult.Ok(true), r.install(File("m1.zip")))
+        assertEquals(listOf("listJson", "toggle:m1:true", "uninstall:m1", "undoUninstall:m1", "install:m1.zip"), lite.calls)
         assertTrue(ksu.calls.isEmpty())
     }
 
     @Test
-    fun modeProviderFailureIsUnresolvedNotLite() {
+    fun modeProviderFailureStillCallsLitePort() {
         val r = ModuleBackendRouter(
             mode = { error("probe crashed") },
             litePort = { lite },
             ksuPort = { ksu },
         )
-        assertEquals(ModuleRouteResult.Unresolved, r.listJson())
-        assertTrue(lite.calls.isEmpty())
+        assertEquals(ModuleRouteResult.Ok("[]"), r.listJson())
+        assertEquals(listOf("listJson"), lite.calls)
+        assertTrue(ksu.calls.isEmpty())
         assertNull(r.routedMode())
     }
 
@@ -155,10 +163,38 @@ class ModuleModeRouterTest {
     }
 
     @Test
-    fun unavailablePortIsReportedAsUnavailable() {
+    fun unavailableFlagDoesNotPreventActualOperation() {
         val port = FakePort("ksu-down", available = false)
         val result = router({ WorkMode.KSU }, ksuPort = port).toggle("m1", true)
-        assertTrue(result is ModuleRouteResult.Unavailable)
+        assertEquals(ModuleRouteResult.Ok(true), result)
+        assertEquals(listOf("toggle:m1:true"), port.calls)
+        assertEquals(0, port.availabilityReads)
+    }
+
+    @Test
+    fun availabilityProbeExceptionIsNotReadBeforeOperation() {
+        val port = FakePort("lite-probe", availabilityFailure = IllegalStateException("stale health"))
+        assertEquals(ModuleRouteResult.Ok("[]"), router({ null }, litePort = port).listJson())
+        assertEquals(listOf("listJson"), port.calls)
+        assertEquals(0, port.availabilityReads)
+    }
+
+    @Test
+    fun failedOperationKeepsFalseWithoutHealthProbe() {
+        val port = FakePort("lite-false", available = false, result = false)
+        assertEquals(ModuleRouteResult.Ok(false), router({ null }, litePort = port).uninstall("m1"))
+        assertEquals(listOf("uninstall:m1"), port.calls)
+        assertEquals(0, port.availabilityReads)
+    }
+
+    @Test
+    fun factoryExceptionKeepsOriginalFailure() {
+        val failure = IllegalStateException("factory failed")
+        val r = ModuleBackendRouter(mode = { WorkMode.KSU }, litePort = { lite }, ksuPort = { throw failure })
+        val result = r.listJson()
+        assertTrue(result is ModuleRouteResult.Failed)
+        assertSame(failure, (result as ModuleRouteResult.Failed).error)
+        assertTrue(lite.calls.isEmpty())
     }
 
     @Test

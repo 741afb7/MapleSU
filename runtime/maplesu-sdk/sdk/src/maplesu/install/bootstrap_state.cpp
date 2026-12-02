@@ -15,7 +15,6 @@
 #include <string>
 
 extern "C" uint32_t maplesu_environment_state();
-extern "C" pid_t maplesu_wait_environment_child(pid_t child, int* status);
 
 namespace maplesu::install {
 
@@ -47,7 +46,7 @@ EnvironmentState environment_state() {
 
     int child_status = 0;
     const int child_pid = pipe.child_pid();
-    const pid_t waited = maplesu_wait_environment_child(static_cast<pid_t>(child_pid), &child_status);
+    const pid_t waited = pipe.wait(&child_status);
 
     const bool reply_ok = read_ok && waited == child_pid && child_pid > 0 &&
                           child_status == 0 && static_cast<unsigned int>(state) < 4u;

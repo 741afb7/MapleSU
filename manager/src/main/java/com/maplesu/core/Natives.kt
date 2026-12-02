@@ -1,6 +1,7 @@
 package com.maplesu.core
 
 import android.os.Parcelable
+import kotlinx.coroutines.CancellationException
 import androidx.annotation.Keep
 import androidx.compose.runtime.Immutable
 import kotlinx.parcelize.Parcelize
@@ -187,6 +188,7 @@ object Natives {
             NativesFacadeTarget.BLOCKED -> ProfileReadResult(null, code = "PROFILE_BACKEND_UNAVAILABLE")
         }
     }.getOrElse {
+        it.rethrowProfileCancellation()
         ProfileReadResult(null, code = "PROFILE_READ_EXCEPTION",
             detail = listOfNotNull(it.javaClass.simpleName, it.message).joinToString(": "))
     }
@@ -197,8 +199,10 @@ object Natives {
         val commitUnknown: Boolean = false,
         val code: String? = null,
         val detail: String = "",
+        val authorityRevision: Long? = null,
+        val sessionDrainPending: Boolean = false,
     ) {
-        val succeeded: Boolean get() = decisionCommitted && !pendingApply && !commitUnknown
+        val succeeded: Boolean get() = decisionCommitted && !pendingApply && !commitUnknown && !sessionDrainPending
     }
 
     fun setAppProfile(profile: Profile?): Boolean = setAppProfileDetailed(profile).succeeded
@@ -207,11 +211,25 @@ object Natives {
         NativesFacadeTarget.LITE -> when {
             profile == null -> ProfileWriteResult(false, code = "PROFILE_REQUIRED")
             else -> runCatching { ManagerAuthorizations.saveProfileDetailed(ksuApp, profile) }
-                .getOrElse { ProfileWriteResult(false, commitUnknown = true,
-                    code = "PROFILE_WRITE_EXCEPTION", detail = it.javaClass.simpleName) }
+                .getOrElse {
+                    it.rethrowProfileCancellation()
+                    ProfileWriteResult(false, commitUnknown = true,
+                        code = "PROFILE_WRITE_EXCEPTION", detail = it.javaClass.simpleName,
+                        sessionDrainPending = !profile.allowSu)
+                }
         }
         NativesFacadeTarget.KSU -> ProfileWriteResult(NativesFacade.ksuPort().setAppProfile(profile))
         NativesFacadeTarget.BLOCKED -> ProfileWriteResult(NativesFacade.blockedPort().setAppProfile(profile))
+    }
+
+    private fun Throwable.rethrowProfileCancellation() {
+        if (this is CancellationException) throw this
+        if (this is InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw CancellationException("PROFILE_OPERATION_INTERRUPTED").apply {
+                initCause(this@rethrowProfileCancellation)
+            }
+        }
     }
 
     // Reads and writes both go through the one-shot tool (DirectPolicy), so listing

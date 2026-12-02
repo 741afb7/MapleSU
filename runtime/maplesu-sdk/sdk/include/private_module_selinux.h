@@ -122,7 +122,7 @@ inline int setexeccon(const char* con) { return detail::write_attr("exec", con);
 // 后两者带第 2 个参数（mangling 里有 PKPc）但所有调用点只传 1 个实参，
 static std::string get_system_property(const char* name);
 static void execve_cmdline(const char* cmdline, char* const* envp = nullptr);
-static void fork_execve_cmdline(const char* cmdline, char* const* envp = nullptr);
+static int fork_execve_cmdline(const char* cmdline, char* const* envp = nullptr);
 
 // c67c0e4fed21dd11b34c67e0a5b878c8（与 private_mod_api_runtime_helper.h 里
 // 8dfccc5c… 那份同构，只是类名不同）。语义：
@@ -252,8 +252,7 @@ static bool check_and_set_property(const char* name,
     puts(cmd.c_str());
     // fork_execve_cmdline 是 module_selinux.cpp 里的文件级 static 函数
     // （mangling _ZL19fork_execve_cmdlinePKcPKPc），在上面前置声明。
-    fork_execve_cmdline(cmd.c_str());
-    return true;
+    return fork_execve_cmdline(cmd.c_str()) == 0;
 }
 
 }  // namespace resetprop

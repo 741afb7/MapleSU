@@ -445,4 +445,5 @@
     <string name="ultra_sdk_install_summary">Install the bundled SDK and update authorization automatically. The device may restart.</string>
     <string name="ultra_sdk_install_action">Install / upgrade</string>
     <string name="ultra_sdk_install_submitted">SDK installation submitted. Setup will continue automatically after restart.</string>
+    <string name="su_retry_saved_authorization">Retry saved authorization</string>
 </resources>

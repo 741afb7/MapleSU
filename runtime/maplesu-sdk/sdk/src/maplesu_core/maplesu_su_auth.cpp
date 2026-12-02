@@ -5,7 +5,7 @@
 #include "closure_fork_pipe.h"
 #include "maplesu_request_private.h"
 #include "maplesu_storage_worker_private.h"
-#include "maplesu_operation_wait_private.h"
+#include "maplesu_process_cleanup_private.h"
 #include "../module/su_redirect_tu/su_auth_result_private.h"
 #include "../module/su_redirect_tu/su_uid_profile_private.h"
 #include <cerrno>
@@ -13,13 +13,9 @@
 #include <utility>
 
 namespace {
-pid_t wait_su_worker(pid_t child, int& status, int& error_number) {
-    const auto reaped = maplesu::deadline::wait_child(child, &status);
-    error_number = reaped < 0 ? errno : 0;
-    if (reaped < 0 && error_number == ETIMEDOUT) {
-        (void)kill(child, SIGKILL);
-        if (waitpid(child, &status, WNOHANG) == child) return child;
-    }
+pid_t wait_su_worker(maplesu::process::ChildOwner& child, int& status, int& error_number) {
+    const auto reaped = child.wait(&status);
+    error_number = reaped < 0 ? errno : child.snapshot().wait_error;
     errno = error_number;
     return reaped;
 }
@@ -116,6 +112,8 @@ template<class Item, class Reader> static KModErr read_su_auth_over_pipe(
     const auto admission = kernel_module::maplesu_request_worker_admission();
     if (is_failed(admission)) return admission;
     fork_pipe_info pipe;
+    maplesu::process::ChildOwner child;
+    if (!child.prepare()) return KModErr::ERR_READ_CHILD_ERRCODE;
     KModErr err = KModErr::OK;
     if (fork_pipe_child_process(pipe)) {
         // Preserve the explicitly selected protocol. WorkerScope opens only this child's session.
@@ -131,6 +129,7 @@ template<class Item, class Reader> static KModErr read_su_auth_over_pipe(
         pipe.close_all();
         _exit(sent ? 0 : 1);
     }
+    child.bind(pipe.child_pid);
     if (pipe.child_pid <= 0) return KModErr::ERR_READ_CHILD_ERRCODE;
     if (!read_errcode_from_child(pipe, err)) err = KModErr::ERR_READ_CHILD_ERRCODE;
     std::vector<uint8_t> bytes;
@@ -140,7 +139,7 @@ template<class Item, class Reader> static KModErr read_su_auth_over_pipe(
     pipe.close_all();
     int status = 0;
     int wait_errno = 0;
-    const auto reaped = wait_su_worker(pipe.child_pid, status, wait_errno);
+    const auto reaped = wait_su_worker(child, status, wait_errno);
     if (err == KModErr::OK &&
         (reaped != pipe.child_pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0))
         err = KModErr::ERR_READ_CHILD_ERRCODE;
@@ -186,6 +185,11 @@ KModErr mutate(const char* package, Operation operation, ResultV1& result,
     const auto admission = kernel_module::maplesu_request_worker_admission();
     if (is_failed(admission)) return fail(result, admission, Phase::EntryRoot);
     maplesu::sdk::fork_pipe_info pipe;
+    maplesu::process::ChildOwner child;
+    if (!child.prepare()) {
+        result = unavailable(operation, KModErr::ERR_READ_CHILD_ERRCODE, Transport::ForkFailed, errno);
+        return KModErr::ERR_READ_CHILD_ERRCODE;
+    }
     if (maplesu::sdk::fork_pipe_child_process(pipe)) {
         maplesu::storage::WorkerScope worker;
         auto error = worker.root();
@@ -203,6 +207,7 @@ KModErr mutate(const char* package, Operation operation, ResultV1& result,
         pipe.close_all();
         _exit(sent ? 0 : 1);
     }
+    child.bind(pipe.child_pid);
     if (pipe.child_pid <= 0) {
         const int error_number = errno;
         result = unavailable(operation, KModErr::ERR_READ_CHILD_ERRCODE, Transport::ForkFailed, error_number);
@@ -225,7 +230,7 @@ KModErr mutate(const char* package, Operation operation, ResultV1& result,
     pipe.close_all();
     int status = 0;
     int wait_errno = 0;
-    const auto reaped = wait_su_worker(pipe.child_pid, status, wait_errno);
+    const auto reaped = wait_su_worker(child, status, wait_errno);
     const bool completed = reaped == pipe.child_pid;
     if (completed) {
         result.childWaitStatus = status;
@@ -317,6 +322,11 @@ KModErr get_uid_profiles_with_cb(void (*callback)(const UidProfileV1*), ReadResu
     const auto admission = kernel_module::maplesu_request_worker_admission();
     if (is_failed(admission)) return read_failure(result, admission, ReadPhase::Admission, errno);
     maplesu::sdk::fork_pipe_info pipe;
+    maplesu::process::ChildOwner child;
+    if (!child.prepare()) {
+        result.transportStatus = static_cast<uint32_t>(Transport::ForkFailed);
+        return read_failure(result, KModErr::ERR_READ_CHILD_ERRCODE, ReadPhase::Fork, errno);
+    }
     if (maplesu::sdk::fork_pipe_child_process(pipe)) {
         result.flags = kReadResultAvailable;
         maplesu::storage::WorkerScope worker;
@@ -351,6 +361,7 @@ KModErr get_uid_profiles_with_cb(void (*callback)(const UidProfileV1*), ReadResu
         pipe.close_all();
         _exit(sent ? 0 : 1);
     }
+    child.bind(pipe.child_pid);
     if (pipe.child_pid <= 0) {
         result.transportStatus = static_cast<uint32_t>(Transport::ForkFailed);
         return read_failure(result, KModErr::ERR_READ_CHILD_ERRCODE, ReadPhase::Fork, errno);
@@ -388,7 +399,7 @@ KModErr get_uid_profiles_with_cb(void (*callback)(const UidProfileV1*), ReadResu
     }
     pipe.close_all();
     int status = 0, wait_errno = 0;
-    const auto reaped = wait_su_worker(pipe.child_pid, status, wait_errno);
+    const auto reaped = wait_su_worker(child, status, wait_errno);
     if (reaped == pipe.child_pid) {
         result.childWaitStatus = status;
         result.childWaitStatusValid = 1;

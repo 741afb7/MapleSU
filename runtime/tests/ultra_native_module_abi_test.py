@@ -7,8 +7,11 @@ import subprocess
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--out', type=Path, required=True)
+parser.add_argument('--baseline-repo', type=Path,
+    help='Git repository containing the fixed 3f14fa9 compatibility baseline')
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
+baseline_repo = args.baseline_repo.resolve() if args.baseline_repo else root
 out = args.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
 relative_inputs = [
@@ -17,19 +20,25 @@ relative_inputs = [
     'runtime/tests/ultra_native_module_abi_fixture.cpp',
     'runtime/tests/ultra_webui_handoff_test.cpp',
     'runtime/tests/ultra_webui_payload_fixture.cpp',
+    'runtime/maplesu-sdk/include/module_err_def.h',
     'runtime/maplesu-sdk/include/maplesu/compat/native_module_abi.h',
     'runtime/maplesu-sdk/sdk/src/maplesu/compat/module_runtime_legacy_abi.h',
-    'runtime/maplesu-sdk/sdk/src/maplesu/module/runtime.cpp',
-    'runtime/maplesu-sdk/sdk/src/maplesu/module/callback.cpp',
-    'runtime/maplesu-sdk/sdk/src/maplesu/webui/module_loader.cpp',
     'runtime/maplesu-sdk/sdk/src/maplesu/webui/loader_compatibility.h',
+    'runtime/maplesu-sdk/sdk/include/maplesu_request_private.h',
+    'runtime/ultra/authorization/legacy_module_credential.h',
+    'runtime/ultra/authorization/request_protocol.h',
+    'runtime/maplesu-sdk/sdk/src/payload/common/payload_support.h',
+    'runtime/maplesu-sdk/sdk/src/payload/common/feature_token.h',
+    'runtime/maplesu-sdk/sdk/src/maplesu/module/path_contract.h',
+    'runtime/maplesu-sdk/sdk/src/maplesu/module/types.h',
     *['runtime/maplesu-sdk/sdk/src/payload/webui_loader/src/' + name for name in (
         'module_host.h', 'module_host.cpp', 'startup_receipt.h', 'contract.h',
-        'main.cpp', 'root_grant.h', 'root_grant.cpp', 'root_key.h')],
+        'main.cpp', 'root_grant.h', 'root_grant.cpp', 'root_key.h',
+        'parent_watch.h', 'webroot_server.h')],
 ]
 hashes = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in relative_inputs}
 baseline = subprocess.run(['git', 'show', '3f14fa9:runtime/maplesu-sdk/include/maplesu/compat/native_module_abi.h'],
-    cwd=root, capture_output=True, check=True).stdout
+    cwd=baseline_repo, capture_output=True, check=True).stdout
 (out / 'baseline_native_module_abi.h').write_bytes(baseline)
 baseline_prefix = 'runtime/maplesu-sdk/'
 baseline_paths = ['include/maplesu/compat/native_module_abi.h',
@@ -39,7 +48,7 @@ baseline_paths = ['include/maplesu/compat/native_module_abi.h',
         'root_grant.h', 'root_grant.cpp', 'root_key.h', 'parent_watch.h', 'webroot_server.h')]]
 baseline_hashes = {}
 for name in baseline_paths:
-    data = subprocess.run(['git', 'show', '3f14fa9:' + baseline_prefix + name], cwd=root,
+    data = subprocess.run(['git', 'show', '3f14fa9:' + baseline_prefix + name], cwd=baseline_repo,
         capture_output=True, check=True).stdout
     target = out / 'baseline' / name
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -53,7 +62,7 @@ docker = ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none', '--re
     'sha256:272ada1e61c525116032246df2a790d1ccec1804b7a9e0b09203c5e650dcb78e',
     '-c', 'exec "$@"', 'sh']
 flags = ['-std=c++20', '-O1', '-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
-    '-I/work', '-I/repo/runtime/maplesu-sdk/include',
+    '-I/work', '-I/repo/runtime/maplesu-sdk/include', '-I/repo/runtime/maplesu-sdk/sdk/include',
     '-I/repo/runtime/maplesu-sdk/sdk/src/payload/common']
 fixture = '/repo/runtime/tests/ultra_native_module_abi_fixture.cpp'
 payload = '/repo/runtime/maplesu-sdk/sdk/src/payload/webui_loader/src/'
@@ -110,8 +119,9 @@ for name, command in commands:
 stable = all(hashlib.sha256((root / name).read_bytes()).hexdigest() == sha for name, sha in hashes.items())
 passed = len(rows) == len(commands) and all(not row['exit'] for row in rows) and stable
 (out / 'receipt.json').write_text(json.dumps({'passed': passed, 'sourceInputsStable': stable,
-    'inputs': hashes, 'baselineAbi': {'commit': '3f14fa9', 'sha256': hashlib.sha256(baseline).hexdigest(), 'inputs': baseline_hashes},
+    'inputs': hashes, 'baselineAbi': {'commit': '3f14fa9', 'repository': str(baseline_repo),
+        'sha256': hashlib.sha256(baseline).hexdigest(), 'inputs': baseline_hashes},
     'commands': rows, 'patchedPayloads': patches,
-    'scope': 'Actual Linux dlopen and fork/exec of current and fixed old payload main/host/root-grant; only HTTP listener and owner wait are fixtures. No SDK release or device evidence.'},
+    'scope': 'Actual Linux dlopen and fork/exec of current and fixed old payload main/host/root-grant; credential issuance is an explicit host boundary fixture, alongside HTTP listener and owner wait. No raw legacy kernel protocol, SDK release or device evidence.'},
     indent=2), encoding='utf-8')
 raise SystemExit(0 if passed else 1)

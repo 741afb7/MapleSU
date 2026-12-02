@@ -6,6 +6,10 @@ import dev.maplesu.manager.jailbreak.JailbreakStatus
 import dev.maplesu.manager.jailbreak.carrierBindsAttempt
 import dev.maplesu.manager.runtime.DirectRoot
 import dev.maplesu.manager.runtime.HookRootExecutor
+import dev.maplesu.manager.runtime.SU_AUTH_LOCK_DEADLINE_EXCEEDED
+import dev.maplesu.manager.runtime.SU_AUTH_LOCK_INTERRUPTED
+import dev.maplesu.manager.runtime.withPageDeadline
+import dev.maplesu.manager.runtime.PageReadDeadline
 
 import dev.maplesu.manager.runtime.JailbreakGrantStore
 import dev.maplesu.manager.runtime.NativeSu
@@ -14,11 +18,15 @@ import dev.maplesu.manager.runtime.SuGate
 import dev.maplesu.manager.runtime.ultra.UltraAuthorization
 import dev.maplesu.manager.runtime.ultra.UltraRuntimeClient
 import dev.maplesu.manager.runtime.ultra.UltraSdkSession
+import dev.maplesu.manager.runtime.ultra.UltraSdkCredentials
 import dev.maplesu.manager.runtime.ultra.UltraBootSdkSession
 import dev.maplesu.manager.runtime.UltraRootCommandReceipt
 import dev.maplesu.manager.workmode.superuser.SuperuserMirrors
 import java.io.File
 import java.util.Base64
+import java.util.concurrent.locks.ReentrantLock
+
+internal val superuserTransactionLock = ReentrantLock()
 
 /**
  * The Manager's side of the authorization transaction (design §3.2).
@@ -31,11 +39,11 @@ import java.util.Base64
  *    resident root transport on this route, and inventing one is out of scope; if the
  *    gate is not armed the operation answers `SU_TRANSPORT_UNAVAILABLE` and the UI shows
  *    a failure. It never reports a success it did not get.
- *  - **Normal / Lite**: `DirectRoot`'s one-shot privileged process (the same mechanism
+ *  - **Normal**: `DirectRoot`'s one-shot privileged process (the same mechanism
  *    `DirectPolicy` already uses to read and write the store).
  *  - **Current boot SDK**: SDK `runRootCommand` executes this same authority tool when
  *    the original Hook gate is absent, including after a same-boot manager restore.
- *  - **Permanent Ultra**: authorization stays on its existing SDK-only path.
+ *  - **Ultra SDK**: the same authority tool runs through the selected SDK scope.
  *
  * <p>Mirroring is orchestrated here - on the app side - because the kernel backends
  * (`KsuSuperuserAdapter`) are app-process JNI, not something the one-shot root tool may
@@ -52,8 +60,13 @@ object SuperuserControl {
         val code: String? = null,
         val pendingApply: Boolean = false,
         val detail: String = "",
+        val sessionDrainPending: Boolean = false,
+        internal val submissionPrevented: Boolean = false,
     ) {
-        val succeeded: Boolean get() = ok && !pendingApply
+        val succeeded: Boolean get() = ok && !pendingApply && !sessionDrainPending
+        internal val rejectedBeforeSubmission: Boolean get() =
+            !ok && rev == 0L && !pendingApply &&
+                (submissionPrevented || code == SU_AUTH_LOCK_DEADLINE_EXCEEDED || code == SU_AUTH_LOCK_INTERRUPTED)
 
         fun requireApplied() {
             if (!succeeded) throw IllegalStateException(listOfNotNull(
@@ -158,26 +171,32 @@ object SuperuserControl {
     }
 
     @JvmStatic
-    fun saveProfile(context: Context, profile: SuProfile): Result {
+    fun saveProfile(context: Context, profile: SuProfile): Result = saveProfile(context, profile, null)
+
+    internal fun saveProfile(context: Context, profile: SuProfile, scope: UltraAuthorization.Scope?): Result {
         val encoded = try { SuperuserProfileWire.encode(profile) }
         catch (error: IllegalArgumentException) { return Result.failure("PROFILE_INVALID", error.message.orEmpty()) }
-        val result = commit(context, "save-profile", encoded)
-        return if (profile.allowSu) result else completeSessionRevocation(context, profile.currentUid, result)
+        val (result, captured) = commitWithScope(context, scope, "save-profile", encoded)
+        return if (profile.allowSu) result else completeSessionRevocation(context, profile.currentUid, result, captured)
     }
 
     @JvmStatic
-    fun revoke(context: Context, uid: Int): Result =
-        completeSessionRevocation(context, uid, commit(context, "revoke", uid.toString()))
+    fun revoke(context: Context, uid: Int): Result {
+        val (decision, scope) = commitWithScope(context, null, "revoke", uid.toString())
+        return completeSessionRevocation(context, uid, decision, scope)
+    }
 
     @JvmStatic
     fun setEnabled(context: Context, enabled: Boolean): Result {
-        val result = commit(context, "set-enabled:$enabled")
-        if (enabled) return result
-        val current = snapshot(context)
+        val (result, scope) = commitWithScope(context, null, "set-enabled:$enabled")
+        if (enabled || result.rejectedBeforeSubmission) return result
+        if (!scopeCurrent(scope)) return withSessionReceipt(result,
+            SessionRevocation(false, 0, null, "global-session-uids-unknown:scope-changed"))
+        val current = snapshot(context, scope)
         if (current == null || current.corrupt) return withSessionReceipt(result,
             SessionRevocation(false, 0, null, "global-session-uids-unknown"))
         val uids = current.grants.keys + current.profiles.keys + current.tombs.map { it.uid }
-        return uids.sorted().fold(result) { receipt, uid -> completeSessionRevocation(context, uid, receipt) }
+        return uids.sorted().fold(result) { receipt, uid -> completeSessionRevocation(context, uid, receipt, scope) }
     }
 
     /**
@@ -190,25 +209,26 @@ object SuperuserControl {
 
     internal fun migrate(context: Context, scope: UltraAuthorization.Scope): Result = migrateInternal(context, scope)
 
-    private fun migrateInternal(context: Context, scope: UltraAuthorization.Scope?): Result = synchronized(this) {
-        if (!scopeCurrent(scope)) return@synchronized Result.failure("SU_AUTH_SCOPE_CHANGED")
+    private fun migrateInternal(context: Context, scope: UltraAuthorization.Scope?): Result =
+        superuserTransactionLock.withPageDeadline({ Result.failure(it) }) {
+        if (!scopeCurrent(scope)) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED")
         val current = when (val reply = runTool(context, scope, "snapshot")) {
             is RootToolOutcome.Ok -> snapshotOf(reply)
-                ?: return@synchronized Result.failure(SuCodes.SU_TRANSPORT_UNAVAILABLE)
-            is RootToolOutcome.Failed -> return@synchronized reply.result()
+                ?: return@withPageDeadline Result.failure(SuCodes.SU_TRANSPORT_UNAVAILABLE)
+            is RootToolOutcome.Failed -> return@withPageDeadline reply.result()
         }
         // The status read is the transport probe the old code performed inside
         // legacySources(); it must not be collapsed into "no legacy sources", or a
         // seccomp-blocked tool would look like a clean no-op.
         when (val status = runTool(context, scope, "status")) {
-            is RootToolOutcome.Failed -> return@synchronized status.result()
+            is RootToolOutcome.Failed -> return@withPageDeadline status.result()
             is RootToolOutcome.Ok -> Unit
         }
         val sources = legacySources(context, current, scope)
-            ?: return@synchronized Result.failure(
+            ?: return@withPageDeadline Result.failure(
                 if (scopeCurrent(scope)) SuCodes.SU_TRANSPORT_UNAVAILABLE else "SU_AUTH_SCOPE_CHANGED")
-        if (!scopeCurrent(scope)) return@synchronized Result.failure("SU_AUTH_SCOPE_CHANGED")
-        if (sources.isEmpty()) return@synchronized Result(true, current.rev, detail = "no-legacy-sources")
+        if (!scopeCurrent(scope)) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED")
+        if (sources.isEmpty()) return@withPageDeadline Result(true, current.rev, detail = "no-legacy-sources")
         val identities = AndroidApplicationIdentities(context)
         val packageManager = context.packageManager
         val plan = SuperuserMigration.plan(
@@ -219,17 +239,17 @@ object SuperuserControl {
                 runCatching { packageManager.getApplicationInfo(name, 0).uid }.getOrNull()
             },
         )
-        if (!scopeCurrent(scope)) return@synchronized Result.failure("SU_AUTH_SCOPE_CHANGED")
-        if (plan.empty) return@synchronized Result(true, current.rev, detail = "already-migrated")
+        if (!scopeCurrent(scope)) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED")
+        if (plan.empty) return@withPageDeadline Result(true, current.rev, detail = "already-migrated")
         val payload = SuperuserWire.encodePlan(plan)
-            ?: return@synchronized Result.failure(SuCodes.SU_TRANSPORT_UNAVAILABLE)
+            ?: return@withPageDeadline Result.failure(SuCodes.SU_TRANSPORT_UNAVAILABLE)
         val reply = when (val outcome = runTool(context, scope, "migrate", payload)) {
             is RootToolOutcome.Ok -> outcome.payload
-            is RootToolOutcome.Failed -> return@synchronized outcome.result()
+            is RootToolOutcome.Failed -> return@withPageDeadline outcome.result()
         }
         val outcome = parseOutcome(reply, defaultRev = current.rev)
-        if (!outcome.ok) return@synchronized outcome
-        if (!scopeCurrent(scope)) return@synchronized outcome.copy(pendingApply = true)
+        if (!outcome.ok) return@withPageDeadline outcome
+        if (!scopeCurrent(scope)) return@withPageDeadline outcome.copy(pendingApply = true)
         snapshot(context)
         if (scopeCurrent(scope)) outcome else outcome.copy(pendingApply = true)
     }
@@ -249,21 +269,49 @@ object SuperuserControl {
     }
 
     @JvmStatic
-    fun killSessionsDetailed(context: Context, uid: Int): SessionRevocation = try {
+    fun killSessionsDetailed(context: Context, uid: Int): SessionRevocation {
+        return killSessionsDetailed(context, uid, null)
+    }
+
+    /**
+     * A scoped revoke must not cross an Ultra activation boundary while draining sessions.
+     * The provider is still the session registry's real receipt source; the scope checks
+     * bracket that call so a stale request never acts on the next activation.
+     */
+    private fun killSessionsDetailed(
+        context: Context,
+        uid: Int,
+        scope: UltraAuthorization.Scope?,
+    ): SessionRevocation {
+        if (!scopeCurrent(scope)) {
+            return SessionRevocation(false, 0, null, "uid=$uid receipt=unknown:scope-changed")
+        }
+        val deadline = PageReadDeadline.currentNanos()
+        if (deadline?.let { it - System.nanoTime() <= 0 } == true)
+            return SessionRevocation(false, 0, null, "uid=$uid receipt=unknown:deadline-exceeded")
+        return try {
         require(uid >= 0) { "SU_SESSION_UID_INVALID" }
-        val reply = com.maplesu.core.ui.util.ProviderCall.call(context.contentResolver,
-            android.net.Uri.parse("content://dev.maplesu.manager.root_directory"),
-            "revokeSessions", null, android.os.Bundle().apply { putInt("uid", uid) },
+        val resolver = context.contentResolver
+        val extras = android.os.Bundle().apply {
+            putInt("uid", uid)
+            deadline?.let { putLong("deadlineNanos", it) }
+        }
+        if (!scopeCurrent(scope)) return SessionRevocation(false, 0, null, "uid=$uid receipt=unknown:scope-changed")
+        val reply = com.maplesu.core.ui.util.ProviderCall.call(resolver,
+            android.net.Uri.parse("content://dev.maplesu.manager.root_directory"), "revokeSessions", null, extras,
         ) ?: throw IllegalStateException("SU_SESSION_RECEIPT_MISSING")
         val killed = reply.getInt("killed", -1)
         val pending = reply.getInt("pendingCount", -1)
-        if (!reply.containsKey("pending") || killed < 0 || pending < 0 ||
+        if (!scopeCurrent(scope)) {
+            SessionRevocation(false, killed.coerceAtLeast(0), null, "uid=$uid receipt=unknown:scope-changed")
+        } else if (!reply.containsKey("pending") || killed < 0 || pending < 0 ||
             reply.getBoolean("pending", true) != (pending > 0)) {
             SessionRevocation(false, killed.coerceAtLeast(0), null, "uid=$uid receipt=invalid")
         } else SessionRevocation(true, killed, pending, "uid=$uid killed=$killed pendingCount=$pending")
     } catch (error: Exception) {
         SessionRevocation(false, 0, null, "uid=$uid receipt=unknown:" + error.javaClass.simpleName + ":" +
             error.message.orEmpty().take(512))
+        }
     }
 
     /** Legacy count API never represents an unobserved/pending drain as completed. */
@@ -275,10 +323,24 @@ object SuperuserControl {
     }
 
     internal fun completeSessionRevocation(context: Context, uid: Int, decision: Result): Result =
-        withSessionReceipt(decision, killSessionsDetailed(context, uid))
+        if (decision.rejectedBeforeSubmission) decision
+        else withSessionReceipt(decision, killSessionsDetailed(context, uid))
+
+    internal fun completeSessionRevocation(
+        context: Context,
+        uid: Int,
+        decision: Result,
+        scope: UltraAuthorization.Scope?,
+    ): Result {
+        if (decision.rejectedBeforeSubmission) return decision
+        if (!scopeCurrent(scope)) return withSessionReceipt(decision,
+            SessionRevocation(false, 0, null, "uid=$uid receipt=unknown:scope-changed"))
+        return withSessionReceipt(decision, killSessionsDetailed(context, uid, scope))
+    }
 
     private fun withSessionReceipt(decision: Result, sessions: SessionRevocation): Result = decision.copy(
         pendingApply = decision.pendingApply || sessions.pending,
+        sessionDrainPending = sessions.pending,
         code = decision.code ?: if (sessions.pending) "SU_SESSION_DRAIN_PENDING" else null,
         // Mirror watermark and session reap/drain are separate facts; do not rewrite the journal here.
         detail = listOf(decision.detail, "sessionDrain=" + if (sessions.pending) "pending; " else "complete; ",
@@ -292,34 +354,82 @@ object SuperuserControl {
     @JvmStatic
     @JvmOverloads
     fun reconcilePending(context: Context, force: Boolean = false): Boolean =
-        reconcilePendingInternal(context, null, force)
+        reconcilePendingResult(context, null, force).succeeded
 
     internal fun reconcilePending(context: Context, scope: UltraAuthorization.Scope, force: Boolean = false): Boolean =
-        reconcilePendingInternal(context, scope, force)
+        reconcilePendingResult(context, scope, force).succeeded
 
-    private fun reconcilePendingInternal(
+    /** Reapply a freshly verified saved profile; this never submits a decision transaction. */
+    internal fun reconcileSavedProfile(context: Context, scope: UltraAuthorization.Scope,
+                                       profile: SuProfile, profileRevision: Long): Result =
+        superuserTransactionLock.withPageDeadline({ Result.failure(it) }) {
+        val read = snapshotDetailed(context, scope)
+        val observed = read.snapshot ?: return@withPageDeadline Result.failure(
+            read.code ?: SuCodes.SU_STORE_READ_FAILED, read.detail)
+        if (observed.corrupt) return@withPageDeadline Result.failure(SuCodes.SU_STORE_READ_FAILED)
+        if (observed.profileRev[profile.currentUid] != profileRevision)
+            return@withPageDeadline Result.failure("PROFILE_SAVED_DECISION_CHANGED")
+        val identity = AndroidApplicationIdentities(context).read(profile.currentUid)
+            ?: return@withPageDeadline Result.failure(SuCodes.AUTH_IDENTITY_UNAVAILABLE)
+        val saved = runCatching { ManagerSuProfiles.fromNative(ManagerSuProfiles.read(observed, profile.name, identity)) }
+            .getOrNull()
+        if (profile.name !in identity.members || saved != profile || observed.profileOf(profile.currentUid)?.profile != profile)
+            return@withPageDeadline Result.failure("PROFILE_SAVED_DECISION_CHANGED")
+        if (!scope.current()) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED")
+        fun complete(result: Result): Result {
+            if (profile.allowSu) return result
+            if (!scope.current()) return result.copy(pendingApply = true, sessionDrainPending = true,
+                code = result.code ?: "SU_AUTH_SCOPE_CHANGED")
+            val drained = completeSessionRevocation(context, profile.currentUid, result, scope)
+            return if (scope.current()) drained else drained.copy(pendingApply = true,
+                code = drained.code ?: "SU_AUTH_SCOPE_CHANGED")
+        }
+        if (!observed.pendingApply()) return@withPageDeadline complete(
+            Result(true, observed.rev, detail = "saved-profile-current"))
+        val applied = reconcilePendingResult(context, scope, false, observed.rev)
+        val after = snapshotDetailed(context, scope)
+        val current = after.snapshot
+        val confirmed = applied.succeeded && current?.rev == observed.rev && !current.pendingApply() && scope.current()
+        complete(Result(true, observed.rev, pendingApply = !confirmed,
+            code = if (confirmed) null else applied.code ?: after.code ?: SuCodes.SU_AUTH_APPLY_PENDING,
+            detail = listOfNotNull("savedProfileRev=$profileRevision",
+                current?.let { "observedRev=${it.rev}" }, applied.detail.takeIf { it.isNotEmpty() }, after.detail.takeIf { it.isNotEmpty() },
+                current?.applied?.asReversed()?.maxByOrNull { it.rev }?.detail?.takeIf { it.isNotEmpty() })
+                .joinToString("; ")))
+    }
+
+    private fun reconcilePendingResult(
         context: Context,
         scope: UltraAuthorization.Scope?,
         force: Boolean,
-    ): Boolean = synchronized(this) {
-        if (!scopeCurrent(scope)) return@synchronized false
-        val current = snapshot(context, scope) ?: return@synchronized false
+        expectedRevision: Long? = null,
+    ): Result = superuserTransactionLock.withPageDeadline({ Result.failure(it) }) {
+        if (!scopeCurrent(scope)) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED")
+        val read = snapshotDetailed(context, scope)
+        val current = read.snapshot ?: return@withPageDeadline Result.failure(
+            read.code ?: SuCodes.SU_STORE_READ_FAILED, read.detail)
+        if (expectedRevision != null && current.rev != expectedRevision)
+            return@withPageDeadline Result.failure("SU_AUTH_REVISION_CHANGED")
         if (!force && !hasPendingMarker(context) && !current.pendingApply()) {
-            if (!scopeCurrent(scope)) return@synchronized false
+            if (!scopeCurrent(scope)) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED")
             clearPending(context)
-            return@synchronized scopeCurrent(scope)
+            return@withPageDeadline if (scopeCurrent(scope)) Result(true, current.rev)
+                else Result.failure("SU_AUTH_SCOPE_CHANGED")
         }
         val mirror = if (scope == null) SuperuserMirrors.current(context)
             else SuperuserMirrors.forSdkScope(context, scope)
-        if (!scopeCurrent(scope)) return@synchronized false
+        if (!scopeCurrent(scope)) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED")
         val outcome = runCatching { mirror.apply(current) }
             .getOrElse { MirrorOutcome.failure(it.javaClass.simpleName) }
-        if (!scopeCurrent(scope)) return@synchronized false
+        if (!scopeCurrent(scope)) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED", outcome.detail)
         val recorded = markApplied(context, mirror.backend, current.rev, outcome, scope)
         val applied = recorded.succeeded && outcome.ok
-        if (!scopeCurrent(scope)) return@synchronized false
+        if (!scopeCurrent(scope)) return@withPageDeadline recorded.copy(pendingApply = true,
+            code = recorded.code ?: "SU_AUTH_SCOPE_CHANGED")
         if (applied) clearPending(context) else markPending(context)
-        applied && scopeCurrent(scope)
+        recorded.copy(pendingApply = !applied,
+            code = recorded.code ?: SuCodes.SU_AUTH_APPLY_PENDING.takeUnless { applied },
+            detail = listOf(outcome.detail, recorded.detail).filter { it.isNotEmpty() }.joinToString("; "))
     }
 
     /**
@@ -353,20 +463,43 @@ object SuperuserControl {
     // --- internals ---------------------------------------------------------
 
     /** Decision transaction (root-side), then mirror (app-side), then the watermark. */
-    private fun commit(context: Context, vararg arguments: String): Result = commit(context, null, *arguments)
+    private fun commit(context: Context, vararg arguments: String): Result =
+        commitWithScope(context, null, *arguments).first
 
-    private fun commit(context: Context, scope: UltraAuthorization.Scope?, vararg arguments: String): Result = synchronized(this) {
-        val reply = when (val outcome = runTool(context, scope, *arguments)) {
+    private fun commitWithScope(context: Context, scope: UltraAuthorization.Scope?, vararg arguments: String):
+        Pair<Result, UltraAuthorization.Scope?> {
+        val activation = dev.maplesu.manager.workmode.ModeRuntime.activation
+        return superuserTransactionLock.withPageDeadline({ Result.failure(it) to scope }) {
+            if (dev.maplesu.manager.workmode.ModeRuntime.activation !== activation)
+                return@withPageDeadline Result(false, code = "SU_AUTH_SCOPE_CHANGED", submissionPrevented = true) to scope
+            val captured = scope ?: when (val resolution = resolve(context)) {
+                is Resolution.OwnerSdk -> resolution.scope
+                Resolution.Unavailable -> return@withPageDeadline Result(false,
+                    code = SuCodes.SU_TRANSPORT_UNAVAILABLE, submissionPrevented = true) to null
+                else -> null
+            }
+            if (dev.maplesu.manager.workmode.ModeRuntime.activation !== activation)
+                return@withPageDeadline Result(false, code = "SU_AUTH_SCOPE_CHANGED", submissionPrevented = true) to captured
+            commit(context, captured, *arguments) to captured
+        }
+    }
+
+    private fun commit(context: Context, scope: UltraAuthorization.Scope?, vararg arguments: String): Result =
+        superuserTransactionLock.withPageDeadline({ Result.failure(it) }) {
+        val transactionScope = scope
+        if (!scopeCurrent(transactionScope)) return@withPageDeadline Result(false,
+            code = "SU_AUTH_SCOPE_CHANGED", submissionPrevented = true)
+        val reply = when (val outcome = runTool(context, transactionScope, *arguments)) {
             is RootToolOutcome.Ok -> outcome.payload
-            is RootToolOutcome.Failed -> return@synchronized outcome.result()
+            is RootToolOutcome.Failed -> return@withPageDeadline outcome.result()
         }
         val kind = if (arguments.firstOrNull()?.startsWith("set-enabled:") == true) {
             OutcomeKind.SET_ENABLED
         } else OutcomeKind.TRANSACTION
         val outcome = parseOutcome(reply, kind = kind)
-        if (!outcome.ok) return@synchronized outcome
+        if (!outcome.ok) return@withPageDeadline outcome
         DirectPolicy.invalidate()
-        val snapshot = snapshot(context, scope)
+        val snapshot = snapshot(context, transactionScope)
         // Every committed Hook decision, including WebUI writes, refreshes live
         // entry readiness. SDK synchronization is a separate transport step.
         runCatching {
@@ -376,14 +509,14 @@ object SuperuserControl {
         }.onFailure {
             android.util.Log.w("MapleSU", "SU_AUTH_POST_FAILED ${it.javaClass.simpleName}")
         }
-        val mirror = if (scope == null) SuperuserMirrors.current(context)
-            else SuperuserMirrors.forSdkScope(context, scope)
+        val mirror = if (transactionScope == null) SuperuserMirrors.current(context)
+            else SuperuserMirrors.forSdkScope(context, transactionScope)
         if (snapshot == null) {
             val recorded = markApplied(context, mirror.backend, outcome.rev, MirrorOutcome.failure("snapshot-unavailable"),
-                scope = scope, decision = outcome, mirrorDetail = "snapshot-unavailable")
+                scope = transactionScope, decision = outcome, mirrorDetail = "snapshot-unavailable")
             markPending(context)
-            if (!recorded.ok) return@synchronized recorded
-            return@synchronized outcome.copy(pendingApply = true, code = recorded.code ?: outcome.code,
+            if (!recorded.ok) return@withPageDeadline recorded
+            return@withPageDeadline outcome.copy(pendingApply = true, code = recorded.code ?: outcome.code,
                 detail = listOf(outcome.detail, "snapshot-unavailable",
                     recorded.detail.takeUnless { recorded.succeeded }.orEmpty())
                     .filter { it.isNotEmpty() }.joinToString("; "))
@@ -391,10 +524,10 @@ object SuperuserControl {
         val mirrored = runCatching { mirror.apply(snapshot) }
             .getOrElse { MirrorOutcome.failure(it.javaClass.simpleName + ":" + it.message) }
         val recorded = markApplied(context, mirror.backend, snapshot.rev, mirrored,
-            scope = scope, decision = outcome, mirrorDetail = mirrored.detail)
+            scope = transactionScope, decision = outcome, mirrorDetail = mirrored.detail)
         val applied = recorded.succeeded && mirrored.ok
         if (applied) clearPending(context) else markPending(context)
-        if (!recorded.ok) return@synchronized recorded
+        if (!recorded.ok) return@withPageDeadline recorded
         outcome.copy(
             pendingApply = !applied,
             code = recorded.code ?: outcome.code,
@@ -697,16 +830,14 @@ object SuperuserControl {
      */
     internal fun resolve(context: Context): Resolution {
         val status = runCatching { JailbreakStatus.read(context) }.getOrNull()
-        val bootSession = UltraSdkSession.current(context).takeUnless {
-            dev.maplesu.manager.workmode.ModeRuntime.active == dev.maplesu.manager.workmode.WorkMode.KSU
+        val ultraMode = dev.maplesu.manager.workmode.ModeRuntime.active == dev.maplesu.manager.workmode.WorkMode.LITE
+        if (ultraMode && !UltraSdkCredentials.hookWithoutSdk(context)) {
+            if (UltraSdkCredentials.suspended(context)) return Resolution.Unavailable
+            val scope = UltraAuthorization.captureScope(context) ?: return Resolution.Unavailable
+            return Resolution.OwnerSdk(scope)
         }
-        val ownerScope = dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.currentSnapshot(context)
-            .takeIf { dev.maplesu.manager.workmode.ModeRuntime.active != dev.maplesu.manager.workmode.WorkMode.KSU }
-            ?.managerOwnerIdentity?.let { UltraAuthorization.captureOwnerScope(context, it) { true } }
         if (status?.rootBackend != JailbreakRequest.BACKEND_HOOK) {
-            if (bootSession != null) return Resolution.BootSdk(bootSession)
-            if (ownerScope != null) return Resolution.OwnerSdk(ownerScope)
-            val ultraActive = runCatching { UltraAuthorization.isActive(context) }.getOrDefault(false)
+            val ultraActive = ultraMode || runCatching { UltraAuthorization.isActive(context) }.getOrDefault(false)
             return if (transportOf(false, ultraActive) == Transport.DIRECT) {
                 Resolution.Direct
             } else {
@@ -716,8 +847,6 @@ object SuperuserControl {
         val gate = hookGate(status, SuGate.read(context, status.attemptId, status.bootId))
         return when {
             gate.armed -> Resolution.Hook(gate)
-            bootSession != null -> Resolution.BootSdk(bootSession)
-            ownerScope != null -> Resolution.OwnerSdk(ownerScope)
             else -> Resolution.Unavailable
         }
     }

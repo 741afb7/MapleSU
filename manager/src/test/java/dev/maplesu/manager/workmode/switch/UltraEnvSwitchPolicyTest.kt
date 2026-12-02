@@ -15,8 +15,8 @@ import org.junit.Test
  * - B→A：缺 Ultra 资产不阻断，改走安装/修补流程（actions 仅说明性）；
  * - 旧 NO_KEY 观测按未知处理；实际根通道由 preflight 核实；
  * - `beforeSwitch` 不再调 `suspend()`；
- * - `afterVerified`（S-2）改成**方向感知 + 新鲜探针**：A→B 期望 Ultra 已停、B→A 期望 Ultra 可用，
- *   不再"恒 OK"（那是 fail-open），也不再依赖恒失败的 `restore()`。见下方 afterVerified 用例。
+ * - `afterVerified` 在真实模式验证和提交之后继续 SDK 授权协调，不读取缓存健康状态；
+ *   最终结果仍由 facade 后续的真实 `reconcileAfterBoot` 决定。
  */
 class UltraEnvSwitchPolicyTest {
 
@@ -119,11 +119,18 @@ class UltraEnvSwitchPolicyTest {
 
     private class FakePort(var state: UltraState = UltraState.RUNNING) : UltraEnvironmentPort {
         var kernelRoot = false
-        override fun kernelRootVerified() = kernelRoot
+        var stateReads = 0
+        var rootReads = 0
+        var componentReads = 0
+        override fun kernelRootVerified(): Boolean { rootReads++; return kernelRoot }
+        override fun componentFailure(): HookResult? {
+            componentReads++
+            return HookResult.failed("FIXTURE_COMPONENT_FAILURE", "cached observation")
+        }
         var suspendResult: HookResult = HookResult.OK
         var restoreResult: HookResult = HookResult.OK
         val calls = mutableListOf<String>()
-        override fun state(): UltraState = state
+        override fun state(): UltraState { stateReads++; return state }
         override fun suspend(): HookResult {
             calls += "suspend"
             return suspendResult
@@ -176,117 +183,71 @@ class UltraEnvSwitchPolicyTest {
     }
 
     @Test
-    fun afterVerifiedSwitchingToKsuBlocksWhenUltraStillRunning() {
-        // S-2：A→B 期望 Ultra 已停。仍 RUNNING ⇒ 不得 Verified（写回 stock boot 没生效）。
-        val port = FakePort(UltraState.RUNNING)
-        val result = UltraEnvSwitchCoordinator(port).afterVerified(WorkMode.KSU)
-        assertFalse("Ultra 内核仍在运行不得 Verified: $result", result.ok)
-        assertEquals(UltraSwitchCodes.ULTRA_ENV_MUST_SUSPEND, result.code)
-        assertFalse("分区已写好、数据没坏 ⇒ 不得要求人工恢复", result.recoveryRequired)
-        assertTrue("不得再调 suspend()/restore(): ${port.calls}", port.calls.isEmpty())
-    }
-
-    @Test
-    fun afterVerifiedSwitchingToKsuVerifiesWhenUltraStopped() {
-        // S-2：A→B 的**预期**结果就是 Ultra 不在了（NOT_INSTALLED/FAULT/UNKNOWN/NO_KEY）。
-        for (state in listOf(UltraState.NOT_INSTALLED, UltraState.FAULT, UltraState.UNKNOWN, UltraState.NO_KEY)) {
-            val port = FakePort(state)
-            val result = UltraEnvSwitchCoordinator(port).afterVerified(WorkMode.KSU)
-            assertTrue("$state 是 A→B 的预期结果，必须 Verified: $result", result.ok)
-            assertTrue(port.calls.isEmpty())
+    fun afterVerifiedContinuesSdkReconciliationForEveryCachedState() {
+        for (toMode in WorkMode.entries) {
+            for (state in UltraState.entries) {
+                val port = FakePort(state)
+                val result = UltraEnvSwitchCoordinator(port).afterVerified(toMode)
+                assertEquals("$toMode/$state must reach the later SDK reconciliation", UltraSwitchResult.OK, result)
+                assertEquals("The cached observation stays diagnostic", state, port.state)
+            }
         }
     }
 
     @Test
-    fun afterVerifiedSwitchingToLiteVerifiesWhenUltraRunning() {
-        // S-2：B→A 期望 Ultra 可用（Ultra 的根提供方）。
-        val port = FakePort(UltraState.RUNNING)
-        val result = UltraEnvSwitchCoordinator(port).afterVerified(WorkMode.LITE)
-        assertTrue(result.ok)
-        assertTrue(port.calls.isEmpty())
-    }
-
-    @Test fun switchingToUltraAcceptsTheCurrentKeyChannelWithoutFakingHelperRunning() {
-        for (state in listOf(UltraState.UNKNOWN, UltraState.NOT_INSTALLED)) {
-            val port = FakePort(state).apply { kernelRoot = true }
-            assertTrue("the Ultra kernel itself is live: $state", UltraEnvSwitchCoordinator(port).afterVerified(WorkMode.LITE).ok)
-            assertEquals(state, port.state)
-            assertTrue(port.calls.isEmpty())
-        }
-    }
-
-    @Test fun aKernelProofNeverOverridesFaultNoKeyOrNormalSwitchRules() {
-        for (state in listOf(UltraState.FAULT, UltraState.NO_KEY)) {
-            val port = FakePort(state).apply { kernelRoot = true }
-            assertFalse(UltraEnvSwitchCoordinator(port).afterVerified(WorkMode.LITE).ok)
-        }
-        for (state in UltraState.entries) {
-            val port = FakePort(state).apply { kernelRoot = true }
-            assertEquals(state != UltraState.RUNNING, UltraEnvSwitchCoordinator(port).afterVerified(WorkMode.KSU).ok)
+    fun afterVerifiedDoesNotReadCachedStateRootOrComponentHealth() {
+        for (toMode in WorkMode.entries) {
+            for (state in UltraState.entries) {
+                for (root in listOf(false, true)) {
+                    val port = FakePort(state).apply { kernelRoot = root }
+                    UltraEnvSwitchCoordinator(port).afterVerified(toMode)
+                    assertEquals("$toMode/$state/$root state reads", 0, port.stateReads)
+                    assertEquals("$toMode/$state/$root root reads", 0, port.rootReads)
+                    assertEquals("$toMode/$state/$root component reads", 0, port.componentReads)
+                }
+            }
         }
     }
 
     @Test
-    fun afterVerifiedSwitchingToLiteRequiresRecoveryWhenUltraMissing() {
-        // S-2：B→A 后 Ultra 不可用 = Ultra 实际没起来 ⇒ Incomplete + RECOVERY_REQUIRED。
-        for (state in listOf(UltraState.NOT_INSTALLED, UltraState.FAULT, UltraState.UNKNOWN, UltraState.NO_KEY)) {
-            val port = FakePort(state)
-            val result = UltraEnvSwitchCoordinator(port).afterVerified(WorkMode.LITE)
-            assertFalse("$state ⇒ Ultra 没有可用 Ultra 环境，不得 Verified: $result", result.ok)
-            assertEquals(UltraSwitchCodes.ULTRA_ENV_STATE_UNKNOWN, result.code)
-            assertTrue("$state 必须要求人工恢复", result.recoveryRequired)
-            assertTrue(port.calls.isEmpty())
+    fun afterVerifiedDoesNotRequestAnAdditionalProbe() {
+        for (toMode in WorkMode.entries) {
+            for (cached in UltraState.entries) {
+                for (observed in UltraState.entries) {
+                    var probes = 0
+                    val port = FakePort(cached)
+                    val result = UltraEnvSwitchCoordinator(port, freshProbe = { probes++; observed })
+                        .afterVerified(toMode)
+                    assertTrue("$toMode/$cached/$observed: $result", result.ok)
+                    assertEquals("Post-verification probe duplicates the actual SDK result", 0, probes)
+                    assertEquals(0, port.stateReads)
+                }
+            }
         }
     }
 
     @Test
-    fun afterVerifiedUsesTheFreshProbeNotTheCachedState() {
-        // 缓存 RUNNING 与新鲜 NOT_INSTALLED 冲突：A→B 必须信新鲜值 → Verified（用缓存会误报失败）。
-        assertTrue(
-            UltraEnvSwitchCoordinator(FakePort(UltraState.RUNNING), freshProbe = { UltraState.NOT_INSTALLED })
-                .afterVerified(WorkMode.KSU).ok,
-        )
-        // 缓存 NOT_INSTALLED 与新鲜 RUNNING 冲突：B→A 必须信新鲜值 → Verified（用缓存会误判失败）。
-        assertTrue(
-            UltraEnvSwitchCoordinator(FakePort(UltraState.NOT_INSTALLED), freshProbe = { UltraState.RUNNING })
-                .afterVerified(WorkMode.LITE).ok,
-        )
-        // 反向关键断言：缓存 RUNNING 会让 B→A 误判成功，新鲜 NOT_INSTALLED 必须判失败。
-        val failed = UltraEnvSwitchCoordinator(
-            FakePort(UltraState.RUNNING), freshProbe = { UltraState.NOT_INSTALLED },
-        ).afterVerified(WorkMode.LITE)
-        assertFalse("不得用缓存值判成功: $failed", failed.ok)
-        assertTrue(failed.recoveryRequired)
+    fun afterVerifiedDoesNotFallbackThroughAThrowingLegacyProbe() {
+        for (toMode in WorkMode.entries) {
+            var probes = 0
+            val port = FakePort(UltraState.FAULT)
+            val result = UltraEnvSwitchCoordinator(port, freshProbe = { probes++; error("fixture probe") })
+                .afterVerified(toMode)
+            assertTrue(result.ok)
+            assertEquals(0, probes)
+            assertEquals(0, port.stateReads)
+        }
     }
 
     @Test
-    fun afterVerifiedFallsBackToPortStateWhenFreshProbeThrows() {
-        // 探针抛错不得伪造成成功：退回端口读数，并按方向给出同样严格的结论。
-        val throwing: () -> UltraState = { error("probe boom") }
-        assertTrue(
-            UltraEnvSwitchCoordinator(FakePort(UltraState.NOT_INSTALLED), throwing)
-                .afterVerified(WorkMode.KSU).ok,
-        )
-        assertTrue(
-            UltraEnvSwitchCoordinator(FakePort(UltraState.RUNNING), throwing)
-                .afterVerified(WorkMode.LITE).ok,
-        )
-        assertFalse(
-            UltraEnvSwitchCoordinator(FakePort(UltraState.FAULT), throwing)
-                .afterVerified(WorkMode.LITE).ok,
-        )
-    }
-
-    @Test
-    fun afterVerifiedNeverTouchesSuspendOrRestore() {
-        // 生产两个动作恒失败（ProductionUltraEnvironmentPort.kt:37-45）：判据不能依赖它们。
-        for (toMode in listOf(WorkMode.LITE, WorkMode.KSU)) {
+    fun afterVerifiedNeverReplaysSuspendOrRestore() {
+        for (toMode in WorkMode.entries) {
             for (state in UltraState.entries) {
                 val port = FakePort(state).apply {
                     suspendResult = HookResult.failed("ULTRA_SUSPEND_REJECTED", "denied")
                     restoreResult = HookResult.failed("ULTRA_RESTORE_REJECTED", "denied")
                 }
-                UltraEnvSwitchCoordinator(port).afterVerified(toMode)
+                assertTrue(UltraEnvSwitchCoordinator(port).afterVerified(toMode).ok)
                 assertTrue("$toMode/$state 不得调 suspend/restore: ${port.calls}", port.calls.isEmpty())
             }
         }

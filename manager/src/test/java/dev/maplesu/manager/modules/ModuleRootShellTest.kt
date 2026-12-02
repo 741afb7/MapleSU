@@ -63,7 +63,7 @@ class ModuleRootShellTest {
         val unsafe = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
             .get(null) as sun.misc.Unsafe
         val client = unsafe.allocateInstance(UltraRuntimeClient::class.java) as UltraRuntimeClient
-        for ((name, value) in mapOf("rootCommands" to RootScriptRunner(run), "lock" to Any(), "identityCurrent" to { true })) {
+        for ((name, value) in mapOf("rootCommands" to RootScriptRunner(run), "lock" to Any())) {
             UltraRuntimeClient::class.java.getDeclaredField(name).apply { isAccessible = true }.set(client, value)
         }
         val runner = unsafe.allocateInstance(ManagementModuleScriptRunner::class.java) as ManagementModuleScriptRunner

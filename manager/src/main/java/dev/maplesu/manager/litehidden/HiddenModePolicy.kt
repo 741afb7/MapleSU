@@ -44,8 +44,6 @@ data class RecoveryChannels(
     val dialCodeAvailable: Boolean,
     /** 已拿到的 WebUI 恢复链接（含 token）；开启后 WebUI 才会真正启动。 */
     val webUiRecoveryLink: String?,
-    /** 当前是否有 root 通道（Ultra 环境 Running / Lite 内核）。 */
-    val rootAvailable: Boolean,
 ) {
     val hasRecovery: Boolean
         get() = dialCodeAvailable || !webUiRecoveryLink.isNullOrBlank()
@@ -93,11 +91,11 @@ enum class HiddenFailure(val wire: String, val messageKey: String) {
 /** 单按钮状态机的唯一入口。 */
 object HiddenModePolicy {
 
-    /** 卡片可见性：**A/B 都显示**，仅在隐藏生效后消失（UNKNOWN 保守按 ON）。 */
-    fun cardVisible(mode: WorkMode?, state: LiteHiddenState): Boolean = !state.isEffectivelyOn
+    /** 卡片可见性：**A/B 都显示**，仅在确认隐藏生效后消失。 */
+    fun cardVisible(mode: WorkMode?, state: LiteHiddenState): Boolean = state != LiteHiddenState.ON
 
     /** 隐藏后所有隐藏相关入口/文字必须不可见（A/B 一致）。 */
-    fun anyHiddenEntriesVisible(mode: WorkMode?, state: LiteHiddenState): Boolean = !state.isEffectivelyOn
+    fun anyHiddenEntriesVisible(mode: WorkMode?, state: LiteHiddenState): Boolean = state != LiteHiddenState.ON
 
     /**
      * 隐藏后将使用的 WebUI 链接（只读预览；token 缺失显示 "—"，不伪造）。
@@ -125,7 +123,7 @@ object HiddenModePolicy {
     /** 端口默认展示值（设置页初始 18427）。 */
     fun defaultPort(): Int = PortInput.DEFAULT
 
-    /** 开启前裁决：模式/隐藏态/端口/恢复通道/root 通道全部满足才 ready（fail-closed）。 */
+    /** 开启前只核对实际模式、已隐藏状态、端口与恢复通道。 */
     fun canEnable(
         mode: WorkMode?,
         state: LiteHiddenState,
@@ -133,9 +131,8 @@ object HiddenModePolicy {
         channels: RecoveryChannels,
     ): HiddenFailure? {
         if (mode != WorkMode.LITE) return HiddenFailure.BACKEND_UNAVAILABLE
-        if (state.isEffectivelyOn) return HiddenFailure.VERIFY_FAILED
+        if (state == LiteHiddenState.ON) return HiddenFailure.VERIFY_FAILED
         if (!port.valid) return HiddenFailure.INVALID_PORT
-        if (!channels.rootAvailable) return HiddenFailure.ROOT_UNAVAILABLE
         if (!channels.hasRecovery) return HiddenFailure.NO_RECOVERY_CHANNEL
         return null
     }

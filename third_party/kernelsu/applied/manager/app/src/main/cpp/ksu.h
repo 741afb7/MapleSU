@@ -18,8 +18,11 @@ uint32_t get_manager_uapi_version();
 
 uint32_t get_version();
 
-// One current response: 0 on success, -errno on failure with zeroed fields.
-int get_current_info(struct ksu_get_info_cmd &info);
+// Outside the errno range: a complete driver scan found no channel.
+constexpr int KSU_CURRENT_INFO_ABSENT = -0x4B530001;
+
+// One current response: 0, explicit absence, or -errno with zeroed fields.
+int get_current_info(struct ksu_get_info_cmd &info, bool fresh = false);
 
 bool uid_should_umount(int uid);
 

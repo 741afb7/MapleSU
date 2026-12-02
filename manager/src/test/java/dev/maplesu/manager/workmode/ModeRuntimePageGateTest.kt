@@ -19,36 +19,33 @@ class ModeRuntimePageGateTest {
     }
     @After fun after() = ModeRuntime.resetForTest()
 
-    @Test fun completedUnresolvedDetectionStopsSuperuserRefreshWithoutReadingABackend() = runBlocking {
+    @Test fun completedUnresolvedDetectionStillReadsTheBackendWithTheUnknownMode() = runBlocking {
         ModeRuntime.finishDetection()
         var reads = 0
-        val loader = SuperuserStartupLoader({ ModeRuntime.active }, { ModeRuntime.awaitPageMode(15_000) })
-        assertFalse(withTimeout(1_000) { loader.load({}) { reads++ } })
-        assertEquals(0, reads)
+        val loader = SuperuserStartupLoader { ModeRuntime.active }
+        assertTrue(withTimeout(1_000) { loader.load { reads++; assertNull(it) } })
+        assertEquals(1, reads)
         assertNull(ModeRuntime.active)
     }
 
-    @Test fun finishingDetectionReleasesASuperuserPageAlreadyWaitingForMode() = runBlocking {
+    @Test fun anUnresolvedRequestDoesNotWaitForDetectionOrReplayOnItsCompletion() = runBlocking {
         var reads = 0
-        val loader = SuperuserStartupLoader({ ModeRuntime.active }, { ModeRuntime.awaitPageMode(15_000) })
-        val pending = async(start = CoroutineStart.UNDISPATCHED) { loader.load({}) { reads++ } }
-        assertFalse(pending.isCompleted)
+        val loader = SuperuserStartupLoader { ModeRuntime.active }
+        assertTrue(withTimeout(1_000) { loader.load { reads++; assertNull(it) } })
         ModeRuntime.failBootstrap("MODE_DETECT_FAILED")
-        assertFalse(withTimeout(1_000) { pending.await() })
-        assertEquals(0, reads)
+        assertEquals(1, reads)
     }
 
-    @Test fun everyRealActivationReleasesTheSuperuserPageIntoTheCorrectBackend() = runBlocking {
+    @Test fun everyRealActivationReachesTheCorrectBackend() = runBlocking {
         for (mode in WorkMode.entries) {
             ModeRuntime.resetForTest()
             ModeRuntime.installBootIdProviderForTest { "boot-1" }
-            var selected: WorkMode? = null
-            val loader = SuperuserStartupLoader({ ModeRuntime.active }, { ModeRuntime.awaitPageMode(15_000) })
-            val pending = async(start = CoroutineStart.UNDISPATCHED) { loader.load({}) { selected = it } }
             ModeRuntime.recordDetection(TestFixtures.detection(
                 if (mode == WorkMode.LITE) ModeState.MODE_A_ACTIVE else ModeState.MODE_B_ACTIVE))
             assertTrue(ModeRuntime.activate(mode, "boot-1", ActivationSource.BOOT_DETECTION))
-            assertTrue(withTimeout(1_000) { pending.await() })
+            var selected: WorkMode? = null
+            val loader = SuperuserStartupLoader { ModeRuntime.active }
+            assertTrue(withTimeout(1_000) { loader.load { selected = it } })
             assertEquals(mode, selected)
         }
     }

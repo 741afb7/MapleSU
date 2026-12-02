@@ -10,7 +10,7 @@ import dev.maplesu.manager.workmode.detect.SuReadiness
 import dev.maplesu.manager.workmode.ModeActivation
 import dev.maplesu.manager.workmode.WorkMode
 
-enum class HomeEnvironmentFailure { TIMED_OUT, FAILED, UNCONFIRMED, BUSY }
+enum class HomeEnvironmentFailure { TIMED_OUT, FAILED, ROOT_FAILED, SU_FAILED, SDK_FAILED, UNCONFIRMED, BUSY }
 
 /** Display input from one completed Home session; it contains no Root or readiness proof. */
 @Immutable
@@ -301,6 +301,11 @@ internal fun HomeUiState.afterUltraEnvironmentHealth(
     val failure = when {
         detail?.contains("TIMEOUT", ignoreCase = true) == true -> HomeEnvironmentFailure.TIMED_OUT
         detail?.contains("BUSY", ignoreCase = true) == true -> HomeEnvironmentFailure.BUSY
+        !observation.rootProbeDetail.isNullOrBlank() -> HomeEnvironmentFailure.ROOT_FAILED
+        scopeChanged || detail in setOf("SDK_IDENTITY_SCOPE_CHANGED", "ULTRA_PROBE_SCOPE_CHANGED",
+            "ULTRA_PROBE_BOOT_UNAVAILABLE") -> HomeEnvironmentFailure.UNCONFIRMED
+        managerSuDetail != null -> HomeEnvironmentFailure.SU_FAILED
+        explicitFailure && detail?.startsWith("operation=") == true -> HomeEnvironmentFailure.SDK_FAILED
         explicitFailure || observation.state == UltraEnvironmentProbe.State.Fault -> HomeEnvironmentFailure.FAILED
         !scopeCurrent || !sameIdentity || observation.state != UltraEnvironmentProbe.State.Running ||
             !observation.rootAvailable -> HomeEnvironmentFailure.UNCONFIRMED

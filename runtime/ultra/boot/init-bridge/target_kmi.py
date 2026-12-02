@@ -355,7 +355,8 @@ def read_contract(path, kernel_build=None, *, require_resident_text_owner=False,
 def native_import_features(header, command):
     values = {}
     for name in ("MSU_MANAGEMENT_RESIDENT_TEXT_OWNER", "MSU_MANAGEMENT_CRED_UCOUNTS",
-                 "MSU_SU_EXEC_SESSION_NATIVE", "MSU_SU_NONROOT_NATIVE", "MSU_PATH_MOUNT_PATH_CONST"):
+                 "MSU_SU_EXEC_SESSION_NATIVE", "MSU_SU_NONROOT_NATIVE", "MSU_SU_NAMESPACE_NATIVE",
+                 "MSU_PATH_MOUNT_PATH_CONST"):
         declarations = re.findall(rb"^#define\s+" + name.encode() + rb"\s+([01])\s*$", header, re.M)
         flags = re.findall(rb"(?:^|\s)-D" + name.encode() + rb"(?:=([01]))?(?=\s|$)", command)
         found = [int(value) for value in declarations] + [int(value or b"1") for value in flags]

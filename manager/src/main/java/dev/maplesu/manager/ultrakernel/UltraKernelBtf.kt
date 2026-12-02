@@ -732,7 +732,7 @@ internal object UltraKernelBtf {
             return false
         }
 
-        private fun sessionPredecessors(entry: Int, end: Int): Map<Int, List<Int>>? {
+        private fun sessionPredecessors(entry: Int, end: Int, nonReturningCalls: Set<Int>): Map<Int, List<Int>>? {
             if (entry < 0 || end <= entry || end > data.size || end - entry > 262144) return null
             val predecessors = hashMapOf<Int, MutableList<Int>>()
             val successors = hashMapOf<Int, MutableList<Int>>()
@@ -746,6 +746,9 @@ internal object UltraKernelBtf {
             while (at < end) {
                 val word = UltraKernelA64.le32Bits(data, at)
                 when {
+                    // Stack failure ends execution. The adjacent cold block is not its successor.
+                    word and 0xfc000000.toInt() == 0x94000000.toInt() &&
+                        at + ((word shl 6) shr 4) in nonReturningCalls -> Unit
                     word and 0xfc000000.toInt() == 0x14000000 ->
                         edge(at, at + ((word shl 6) shr 4))
                     word and 0xff000010.toInt() == 0x54000000 ||
@@ -866,6 +869,9 @@ internal object UltraKernelBtf {
             val textStart = boundary("_stext")
             val textEnd = boundary("_etext")
             requireBtf(textStart >= 0 && textStart < textEnd && textEnd <= data.size, "SESSION_CALLER_TEXT")
+            val stackFailure = symbols.offsetsOf("__stack_chk_fail").toSet()
+            requireBtf(stackFailure.isEmpty() || functionSignature("__stack_chk_fail") == "fv()",
+                "SESSION_CALLER_STACK_FAILURE_ABI")
             val result = linkedMapOf<String, Set<Int>>()
             for ((key, expected) in callbacks) {
                 val owner = key.substringBefore('.')
@@ -909,7 +915,7 @@ internal object UltraKernelBtf {
                             "SESSION_CALLER_ADDRESS:$caller")
                         val end = symbols.nextOffset(entry) ?: throw Invalid("SESSION_CALLER_EXTENT:$caller")
                         requireBtf(end > entry && end <= textEnd, "SESSION_CALLER_EXTENT:$caller")
-                        val predecessors = sessionPredecessors(entry, end)
+                        val predecessors = sessionPredecessors(entry, end, stackFailure)
                             ?: throw Invalid("SESSION_CALLER_CFG:$caller")
                         var call = entry
                         while (call.toLong() + 4 <= end) {

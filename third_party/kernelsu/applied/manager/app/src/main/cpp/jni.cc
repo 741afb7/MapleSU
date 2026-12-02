@@ -17,18 +17,24 @@ extern "C"
 JNIEXPORT jintArray JNICALL
 Java_dev_maplesu_manager_ksu_KsuNatives_getCurrentInfo(JNIEnv *env, jobject) {
     struct ksu_get_info_cmd info {};
-    jint status = get_current_info(info);
+    jint status = get_current_info(info, true);
     // Match the existing pre-driver getVersion()/is_manager() contract using
     // one current legacy reply, without adding a fallback to the old getters.
-    if (status == -EBADF || status == -ENOTTY) {
-        const auto legacy = legacy_get_info();
-        if (legacy.first > 0) {
-            info.version = static_cast<uint32_t>(legacy.first);
-            info.flags = static_cast<uint32_t>(legacy.second) | KSU_GET_INFO_FLAG_MANAGER;
+    if (status == KSU_CURRENT_INFO_ABSENT || status == -EBADF || status == -ENOTTY) {
+        int32_t version = -1, flags = 0, result = 0;
+        errno = 0;
+        const int legacy_result = prctl(0xDEADBEEF, 2, &version, &flags, &result);
+        const int legacy_error = errno;
+        if (version > 0) {
+            info.version = static_cast<uint32_t>(version);
+            info.flags = static_cast<uint32_t>(flags) | KSU_GET_INFO_FLAG_MANAGER;
             status = 0;
+        } else if (status == KSU_CURRENT_INFO_ABSENT && !(legacy_result == -1 && legacy_error == EINVAL &&
+                   version == -1 && flags == 0 && result == 0)) {
+            status = -(legacy_result < 0 ? (legacy_error ? legacy_error : EIO) : EPROTO);
         }
     }
-    if (status < 0) errno = -status;
+    if (status < 0) errno = status == KSU_CURRENT_INFO_ABSENT ? ENODEV : -status;
     const jint values[] = {status, static_cast<jint>(info.version),
                            static_cast<jint>(info.flags), static_cast<jint>(info.uapi_version)};
     jintArray result = env->NewIntArray(4);

@@ -77,47 +77,35 @@ class UltraEnvironmentInstallFailureTest {
         assertNull(environmentDiagnosticDetail(null, "\n", " "))
     }
 
-    @Test fun observationAndCompletionKeepTheLatestFailureUntilAnExplicitRetryStarts() {
+    @Test fun historicalFailureNeverBecomesTheCurrentInstallationResult() {
         val panel = source().substringAfter("class UltraEnvironmentInstallPanel")
         val refresh = panel.substringAfter("fun refresh(").substringBefore("fun install()")
-        assertFalse(refresh.contains("message = null"))
-        assertFalse(refresh.contains("detail = null"))
-        assertTrue(refresh.contains("visible && message == null"))
-        assertTrue(refresh.contains("UltraEnvironmentUpgrade.persistedFailure(context)"))
+        assertFalse(refresh.contains("UltraEnvironmentUpgrade.persistedFailure(context)"))
+        assertFalse(refresh.contains("UltraEnvironmentUpgrade.lastFailureReason"))
         val install = panel.substringAfter("fun install()").substringBefore("internal fun environmentInstallVisible")
-        val start = install.substringBefore("scope.launch")
-        assertTrue(start.contains("message = null"))
-        assertTrue(start.contains("detail = null"))
         assertTrue(install.contains("result to UltraEnvironmentUpgrade.lastFailureReason"))
-        assertTrue(install.contains("message = summary"))
         assertTrue(install.contains("detail = failureReason.takeUnless"))
-        val completion = install.substringAfter("finally {")
-        assertTrue(completion.contains("refresh(homeMode, homeConfirmedAbsent)"))
-        assertFalse(completion.contains("message = null"))
-        assertFalse(completion.contains("detail = null"))
+        assertTrue(install.contains("OperationErrors.report(\"SDK安装\", UltraSdkLogging.redact("))
+        assertFalse(install.contains("message = summary"))
+        assertTrue(install.substringAfter("finally {").contains("refresh(homeMode, homeConfirmedAbsent)"))
     }
 
-    @Test fun homeShowsShortResultsAndBothSkinsRouteOriginalDetailsToExistingSettings() {
+    @Test fun environmentRowsKeepErrorsInTheSharedDialog() {
         val code = source()
-        val summary = code.substringAfter("private fun installSummary(").substringBefore("@Composable")
-        assertTrue(summary.contains("panel.message"))
-        assertTrue(summary.contains("panel.needsConfirmation"))
-        assertFalse(summary.contains("panel.detail"))
-        for (name in listOf("Miuix", "Material")) {
-            val card = code.substringAfter("fun UltraEnvironmentInstallCard$name(").substringBefore("\n@Composable")
-            assertTrue(card.contains("onOpenDiagnostics: () -> Unit"))
-            assertTrue(card.contains("!panel.detail.isNullOrBlank()"))
-            assertTrue(card.contains("R.string.work_mode_open_diagnosis"))
-            assertTrue(card.contains("onClick = onOpenDiagnostics"))
-            assertTrue(card.contains("panel.install()"))
-            assertTrue(card.contains("enabled = !panel.busy"))
-            assertFalse(card.contains("R.string.home_environment_check_retry"))
+        for (name in listOf("UltraEnvironmentSectionMiuix", "UltraEnvironmentRowMaterial")) {
+            val row = code.substringAfter("fun $name(").substringBefore("\n@Composable")
+            val header = row.substringBefore("if (panel.canShowRepair)")
+            assertTrue(header.contains("if (panel.showVersion)"))
+            assertTrue(header.contains("StatusTag(stringResource(envStateLabelRes(panel))"))
+            assertTrue(header.contains("IconButton(onClick = panel::refresh, enabled = !panel.busy)"))
+            assertTrue(header.contains("if (panel.busy) ThemeProgress()"))
+            assertTrue(header.indexOf("StatusTag(") > header.indexOf("if (panel.showVersion)"))
+            assertFalse(row.contains("panel.detail"))
+            assertTrue(row.contains("rememberFaultRepairAction(panel)"))
         }
-        val observation = code.substringAfter("internal suspend fun observeDiagnostic()").substringBefore("private fun captureObservation()")
-        assertTrue(observation.contains("currentDiagnosticObservation()"))
-        assertTrue(observation.contains("environmentDiagnosticDetail(observation.rootProbeDetail, observation.detail,"))
-        assertTrue(observation.contains("UltraEnvironmentUpgrade.persistedFailure(context)"))
-        assertEquals(2, code.split("panel.detail?.takeIf(String::isNotBlank)").size - 1)
+        val install = code.substringAfter("class UltraEnvironmentInstallPanel").substringBefore("internal fun environmentInstallVisible")
+        assertTrue(install.contains("OperationErrors.report("))
+        assertFalse(install.contains("Toast.makeText"))
     }
 
     @Test fun anUnknownOwnerlessSettingsTargetCanReadOnlyItsSavedInstallFailure() {
@@ -156,30 +144,17 @@ class UltraEnvironmentInstallFailureTest {
         assertNull(savedUltraInstallFailureDiagnostic(true, null, false, false) { " \n" })
     }
 
-    @Test fun bothSettingsSkinsConsumeSavedFailureOutsideTheOwnerGatedPanels() {
+    @Test fun neitherSettingsSkinProjectsSavedFailuresIntoCurrentStatus() {
         for (skin in listOf("Material", "Miuix")) {
             val path = "com/maplesu/core/ui/screen/settings/Settings$skin.kt"
             val code = listOf(java.io.File("src/main/java/$path"), java.io.File("manager/src/main/java/$path"))
                 .first { it.isFile }.readText().replace("\r\n", "\n")
-            assertTrue(code.contains("val ultraPanel = fullUltraPanel ?: diagnosticPanel"))
-            assertTrue(code.contains("val savedInstallFailure = rememberSavedUltraInstallFailureDiagnostic("))
-            assertTrue(code.contains("enabled = !appearanceOnly && ultraPanel == null && modePolicy.mode == null && !uiState.hiddenMasked"))
-            assertTrue(code.contains("SavedUltraInstallFailureDiagnostic$skin(detail)"))
-            assertTrue(code.contains("modePolicy.shows(SettingsSection.ULTRA_ULTRA_ENV) && !uiState.hiddenMasked"))
+            assertFalse(code.contains("rememberSavedUltraInstallFailureDiagnostic("))
+            assertFalse(code.contains("SavedUltraInstallFailureDiagnostic$skin(detail)"))
+            assertFalse(code.contains("HomeUltraComponentDiagnostic$skin(detail)"))
+            assertFalse(code.contains("policy.error"))
+            assertTrue(code.contains("modePolicy.mode != WorkMode.KSU && !uiState.hiddenMasked"))
         }
-        val code = source()
-        val saved = code.substringAfter("internal fun rememberSavedUltraInstallFailureDiagnostic(")
-            .substringBefore("internal fun SavedUltraInstallFailureDiagnosticMiuix(")
-        assertTrue(saved.contains("UltraEnvironmentUpgrade.persistedFailure(context)"))
-        assertTrue(saved.contains("HiddenFactsSignal.revision.collectAsStateWithLifecycle()"))
-        assertTrue(saved.contains("WorkModeSwitchSession.pendingFlow.collectAsStateWithLifecycle()"))
-        assertTrue(saved.contains("HiddenStartupConfirm.masks("))
-        assertTrue(saved.contains("HiddenStartupConfirm.isPending(context)"))
-        assertTrue(saved.contains("LifecycleResumeEffect(context, diagnosticKey)"))
-        for (operation in listOf("UltraEnvironmentProbe.currentSnapshot", "UltraEnvironmentProbe.refresh",
-            "UltraSdkCredentials", "HookRootExecutor", "readVersion(", "repairEnvironment(", "installBundled(")) {
-            assertFalse(operation, saved.contains(operation))
-        }
-        assertTrue(code.contains("val owner = observation.managerOwnerIdentity ?: return@runCatching null"))
     }
+
 }

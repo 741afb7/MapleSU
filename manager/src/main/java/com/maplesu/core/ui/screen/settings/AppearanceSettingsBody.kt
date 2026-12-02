@@ -42,7 +42,7 @@ internal fun AppearanceSettingsBody(uiState: SettingsUiState, actions: SettingsS
             })
             AppearanceGroup(stringResource(R.string.theme_section_design), listOf(
                 { ThemeDropdown(stringResource(R.string.settings_ui_mode),UiMode.entries.map { it.name },
-                    if (uiState.uiMode == UiMode.Material.value) 1 else 0,actions.onSetUiModeIndex) },
+                    if (uiState.uiMode == UiMode.Material.value) 1 else 0,onChange=actions.onSetUiModeIndex) },
                 { ThemeRow(stringResource(R.string.settings_theme),stringResource(R.string.settings_theme_summary),
                     Icons.Rounded.Palette,onClick=actions.onOpenTheme) },
                 { ThemeRow(stringResource(R.string.theme_font),stringResource(R.string.theme_appearance_font_summary),

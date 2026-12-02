@@ -4,6 +4,7 @@
 #include "maplesu_root_command_private.h"
 #include "maplesu_operation_wait_private.h"
 #include "maplesu_operation_fork_private.h"
+#include "maplesu_process_cleanup_private.h"
 #include "../maplesu/compat/fork_legacy_abi.h"
 #include "../maplesu/compat/root_legacy_abi.h"
 
@@ -15,6 +16,8 @@
 #include <stdexcept>
 #include <string>
 #include <sys/wait.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
 #include <unistd.h>
 
 namespace default_modules::module_root { KModErr set_current_root(bool); }
@@ -62,8 +65,118 @@ int pipe_terminal_error() {
     return error == EINTR || error == EAGAIN ? 0 : error;
 }
 
+enum ShellCleanupStage : int { ShellIdle, ShellStarting, ShellRunning, ShellReaped, ShellCancelled, ShellUnanchored };
+enum ShellHandoff : int { HandoffPending, HandoffOffered, HandoffCommitted, HandoffCancelled };
+struct RootShellControl {
+    std::atomic<int> stage{ShellIdle};
+    std::atomic<int> handoff{HandoffPending};
+    std::atomic<pid_t> shell{0};
+    std::atomic<bool> cancelled{false};
+    std::atomic<int> group_error{0};
+};
+static_assert(std::atomic<int>::is_always_lock_free && std::atomic<pid_t>::is_always_lock_free);
+RootShellControl* active_shell_control = nullptr;
+bool shell_subreaper = false;
+
+void shell_group_failure(RootShellControl* control, int error) noexcept {
+    if (!control || !error || error == ESRCH) return;
+    int empty = 0;
+    control->group_error.compare_exchange_strong(empty, error);
+}
+bool cancel_shell_handoff(RootShellControl* control) noexcept {
+    if (!control) return true;
+    int state = control->handoff.load();
+    while (state != HandoffCommitted && state != HandoffCancelled &&
+           !control->handoff.compare_exchange_weak(state, HandoffCancelled)) {}
+    if (state == HandoffCommitted) return false;
+    control->cancelled.store(true);
+    return true;
+}
+void cancel_shell_signal(int) noexcept {
+    const int original_errno = errno;
+    auto* control = active_shell_control;
+    if (control && cancel_shell_handoff(control)) {
+        // The leader remains unreaped while this handler can address its PGID.
+        if (control->stage.load() == ShellRunning) {
+            const auto child = control->shell.load();
+            if (child > 0 && kill(-child, SIGKILL) != 0) shell_group_failure(control, errno);
+        }
+    }
+    errno = original_errno;
+}
+void request_root_cleanup(void* context, pid_t worker, int& error) noexcept {
+    auto* control = static_cast<RootShellControl*>(context);
+    if (const int group_error = control->group_error.load()) error = group_error;
+    if (worker <= 0) return; // A final observation never signals a reaped PID.
+    const bool cancelled = cancel_shell_handoff(control);
+    int idle = ShellIdle;
+    if (cancelled) control->stage.compare_exchange_strong(idle, ShellCancelled);
+    const int stage = control->stage.load();
+    // Starting/Running retains the only task with the shell's Root credentials.
+    // Before start, CAS forbids any later spawn; after reap, SIGKILL is safe.
+    const int signal = stage == ShellCancelled || stage == ShellReaped ? SIGKILL : SIGUSR2;
+    if (kill(worker, signal) != 0 && errno != ESRCH && !error) error = errno;
+}
+void dispose_root_cleanup(void* context) noexcept {
+    auto* control = static_cast<RootShellControl*>(context);
+    control->~RootShellControl();
+    munmap(control, sizeof(*control));
+}
+bool initialize_root_worker(RootShellControl* control) noexcept {
+    if (!control) return true;
+    active_shell_control = control;
+    struct sigaction action{};
+    action.sa_handler = cancel_shell_signal;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGUSR2, &action, nullptr) != 0) return false;
+    // This dedicated supervisor owns every wait. Inherited auto-reaping would
+    // release the leader's numeric PGID before cancellation can retire it.
+    action.sa_handler = SIG_DFL;
+    if (sigaction(SIGCHLD, &action, nullptr) != 0) return false;
+    sigset_t cancellation;
+    sigemptyset(&cancellation); sigaddset(&cancellation, SIGUSR2);
+    if (sigprocmask(SIG_UNBLOCK, &cancellation, nullptr) != 0 ||
+        prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0) return false;
+    shell_subreaper = true;
+    if (control->cancelled.load() || !maplesu::deadline::available()) {
+        errno = ETIMEDOUT;
+        return false;
+    }
+    return true;
+}
+class ShellCancellationBlock final {
+public:
+    ShellCancellationBlock() noexcept {
+        sigset_t cancellation;
+        sigemptyset(&cancellation); sigaddset(&cancellation, SIGUSR2);
+        valid_ = sigprocmask(SIG_BLOCK, &cancellation, &previous_) == 0;
+    }
+    ~ShellCancellationBlock() { if (valid_) sigprocmask(SIG_SETMASK, &previous_, nullptr); }
+    bool valid() const { return valid_; }
+    void restore_for_exec() noexcept {
+        struct sigaction action{};
+        action.sa_handler = SIG_DFL;
+        sigemptyset(&action.sa_mask);
+        if (sigaction(SIGUSR2, &action, nullptr) != 0 ||
+            sigprocmask(SIG_SETMASK, &previous_, nullptr) != 0) _exit(127);
+    }
+private:
+    sigset_t previous_{};
+    bool valid_ = false;
+};
+
 bool open_deadline_shell(const char* command, int& output, pid_t& child) {
     if (!maplesu::deadline::available()) return false;
+    auto* control = active_shell_control;
+    if (control) {
+        int idle = ShellIdle;
+        if (!control->stage.compare_exchange_strong(idle, ShellStarting)) {
+            errno = ETIMEDOUT;
+            return false;
+        }
+    }
+    ShellCancellationBlock cancellation;
+    if (!cancellation.valid()) return false;
     int descriptors[2];
     if (pipe2(descriptors, O_CLOEXEC) != 0) return false;
     maplesu::deadline::ForkAdmission admission;
@@ -85,9 +198,11 @@ bool open_deadline_shell(const char* command, int& output, pid_t& child) {
     }
     if (!child) {
         close(descriptors[0]);
+        if (control && (control->cancelled.load() || !maplesu::deadline::available())) _exit(127);
         if (setpgid(0, 0) != 0 || dup2(descriptors[1], STDOUT_FILENO) < 0) _exit(127);
         if (descriptors[1] != STDOUT_FILENO) close(descriptors[1]);
         else if (fcntl(STDOUT_FILENO, F_SETFD, 0) != 0) _exit(127);
+        cancellation.restore_for_exec();
 #ifdef __ANDROID__
         constexpr const char* shell = "/system/bin/sh";
 #else
@@ -96,41 +211,153 @@ bool open_deadline_shell(const char* command, int& output, pid_t& child) {
         execl(shell, "sh", "-c", command, static_cast<char*>(nullptr));
         _exit(127);
     }
+    // Both sides establish this PGID before the child executes the command.
+    // EACCES/ESRCH means the child's own setpgid/exit won this race.
+    if (setpgid(child, child) != 0 && errno != EACCES && errno != ESRCH)
+        shell_group_failure(control, errno);
+    if (control) {
+        control->shell.store(child);
+        control->stage.store(ShellRunning);
+    }
     close(descriptors[1]);
     output = descriptors[0];
     return true;
 }
 
-pid_t wait_command_child(pid_t child, int* status, int& error) {
-    const pid_t waited = maplesu::deadline::wait_child(child, status);
-    error = waited < 0 ? errno : 0;
-    if (waited >= 0 || !maplesu_request_operation_deadline_nanos()) return waited;
-    if (error == ETIMEDOUT) {
-        // Cancellation stops this same worker; it never proves rollback of
-        // Root or shell work that has already been submitted.
-        (void)kill(child, SIGKILL);
-        if (waitpid(child, status, WNOHANG) == child) { errno = error; return child; }
-    }
+pid_t wait_command_child(pid_t child, int* status, int& error,
+                         maplesu::process::ChildOwner* owner) {
+    const pid_t waited = owner ? owner->wait(status) : maplesu::deadline::wait_child(child, status);
+    error = waited < 0 ? errno : owner ? owner->snapshot().wait_error : 0;
     errno = error;
-    return -1;
+    return waited;
+}
+
+bool observe_shell_exit(pid_t child, int& status) {
+    for (;;) {
+        siginfo_t info{};
+        if (waitid(P_PID, child, &info, WEXITED | WNOHANG | WNOWAIT) == 0) {
+            if (info.si_pid == child) {
+                // A real WNOWAIT observation supplies the shell status while
+                // its unreaped leader still anchors cancellation through CLOSE.
+                if (info.si_code == CLD_EXITED) status = info.si_status << 8;
+                else if (info.si_code == CLD_KILLED) status = info.si_status & 0x7f;
+                else if (info.si_code == CLD_DUMPED) status = (info.si_status & 0x7f) | 0x80;
+                else { errno = ECHILD; return false; }
+                return true;
+            }
+        } else if (errno != EINTR) return false;
+        timespec timeout{};
+        if (!maplesu::deadline::remaining(timeout)) return false;
+        if (timeout.tv_sec || timeout.tv_nsec > 1000000) timeout = {0, 1000000};
+        if (ppoll(nullptr, 0, &timeout, nullptr) < 0 && errno != EINTR) return false;
+    }
+}
+
+int reap_deadline_shell(pid_t child, bool cancelled, int& error) {
+    auto* control = active_shell_control;
+    const bool anchored = !control || control->stage.load() != ShellUnanchored;
+    if (cancelled && anchored) {
+        if (kill(-child, SIGKILL) != 0) {
+            shell_group_failure(control, errno);
+            if (kill(child, SIGKILL) != 0) shell_group_failure(control, errno);
+        }
+    }
+    int status = -1;
+    pid_t waited;
+    // Only this forked supervisor may extend its own cleanup, never the
+    // parent's observation deadline. It retains Root credentials until reap.
+    for (;;) {
+        waited = waitpid(child, &status, 0);
+        if (waited == child || (waited < 0 && errno == ECHILD)) break;
+        if (waited < 0 && errno == EINTR) continue;
+        shell_group_failure(control, errno);
+        if (!error) error = errno;
+        const timespec delay{0, 1000000};
+        (void)nanosleep(&delay, nullptr);
+    }
+    if (waited != child && !error) error = errno;
+    if (control && waited < 0 && errno == ECHILD) {
+        control->shell.store(0);
+        control->stage.store(ShellUnanchored);
+        shell_group_failure(control, ECHILD);
+    }
+    if (cancelled && shell_subreaper) {
+        for (;;) {
+            int descendant_status;
+#ifdef SYS_wait4
+            const auto descendant = static_cast<pid_t>(syscall(SYS_wait4, -1, &descendant_status, 0, nullptr));
+#else
+            const auto descendant = waitpid(-1, &descendant_status, 0);
+#endif
+            if (descendant > 0 || (descendant < 0 && errno == EINTR)) continue;
+            if (descendant < 0 && errno == ECHILD) break;
+            shell_group_failure(control, errno);
+            const timespec delay{0, 1000000};
+            (void)nanosleep(&delay, nullptr);
+        }
+    }
+    if (control && (waited == child || control->stage.load() == ShellUnanchored)) {
+        control->shell.store(0);
+        control->stage.store(ShellReaped);
+    }
+    return waited == child ? status : -1;
 }
 
 int close_deadline_shell(int& output, pid_t child, int& error) {
     const int closed = close(output);
     output = -1;
     const int close_error = closed < 0 ? errno : 0;
-    int status = -1;
-    const pid_t waited = maplesu::deadline::wait_child(child, &status);
-    error = waited < 0 ? errno : close_error;
-    if (waited == child) return status;
-    if (error == ETIMEDOUT) {
-        // The shell owns a process group so its already-started descendants
-        // are cancelled together. A missing reap remains an unknown status;
-        // the worker's real exit transfers orphan reaping to init.
-        if (kill(-child, SIGKILL) != 0) (void)kill(child, SIGKILL);
-        if (waitpid(child, &status, WNOHANG) == child) return status;
+    // Block through PGID retirement; no handler may address a reaped leader.
+    ShellCancellationBlock cancellation;
+    if (!cancellation.valid()) { error = errno; return -1; }
+    auto* control = active_shell_control;
+    int observed_status = -1;
+    const bool exited = observe_shell_exit(child, observed_status);
+    const int observation_error = exited ? 0 : errno;
+    error = exited ? close_error : observation_error;
+    const bool expired = !maplesu::deadline::available();
+    if (control && !exited && observation_error == ECHILD) {
+        control->shell.store(0);
+        control->stage.store(ShellUnanchored);
+        shell_group_failure(control, ECHILD);
     }
-    return -1;
+    const bool cancelled = !exited || expired || (control && control->cancelled.load());
+    if (!cancelled && control) return observed_status;
+    if (cancelled) {
+        (void)cancel_shell_handoff(control);
+        if (!error) error = expired ? ETIMEDOUT : observation_error;
+    }
+    return reap_deadline_shell(child, cancelled, error);
+}
+
+void finish_shell_handoff(pid_t child, bool sent) {
+    auto* control = active_shell_control;
+    if (!control || child <= 0 || control->stage.load() != ShellRunning) return;
+    if (!sent) (void)cancel_shell_handoff(control);
+    while (control->handoff.load() < HandoffCommitted) {
+        timespec timeout{};
+        if (!maplesu::deadline::remaining(timeout)) {
+            (void)cancel_shell_handoff(control);
+            break;
+        }
+        if (timeout.tv_sec || timeout.tv_nsec > 1000000) timeout = {0, 1000000};
+        if (ppoll(nullptr, 0, &timeout, nullptr) < 0 && errno != EINTR) {
+            shell_group_failure(control, errno);
+            (void)cancel_shell_handoff(control);
+        }
+    }
+    for (;;) {
+        ShellCancellationBlock cancellation;
+        if (cancellation.valid()) {
+            int error = 0;
+            (void)reap_deadline_shell(child, control->handoff.load() != HandoffCommitted, error);
+            shell_group_failure(control, error);
+            return;
+        }
+        shell_group_failure(control, errno);
+        const timespec delay{0, 1000000};
+        (void)nanosleep(&delay, nullptr);
+    }
 }
 
 void snapshot_root_result(RootCommandResult& result) {
@@ -391,7 +618,9 @@ bool send_command_result(const fork_pipe_info& pipe, const RootCommandResult& re
 }
 
 void receive_command_result(fork_pipe_info& pipe, RootCommandResult& result,
-                            std::string* output, int fork_error) {
+                            std::string* output, int fork_error,
+                            maplesu::process::ChildOwner* owner = nullptr,
+                            RootShellControl* control = nullptr) {
     if (pipe.child_pid <= 0) {
         transport_failure(result, KModErr::ERR_READ_CHILD_ERRCODE, RootCommandPhase::Fork, fork_error);
         pipe.close_all();
@@ -452,11 +681,27 @@ void receive_command_result(fork_pipe_info& pipe, RootCommandResult& result,
     } catch (const std::length_error&) {
         transport_failure(result, KModErr::ERR_NO_MEM, RootCommandPhase::Output, 0);
     }
+    if (control) {
+        const bool complete = result.receipt_complete && is_ok(result.error);
+        int pending = HandoffPending;
+        if (complete && control->handoff.compare_exchange_strong(pending, HandoffOffered)) {
+            // The post-offer deadline check rejects late offers after parent
+            // suspension. Offered alone never releases background processes.
+            int offered = HandoffOffered;
+            if (maplesu::deadline::available())
+                control->handoff.compare_exchange_strong(offered, HandoffCommitted);
+        }
+        if (control->handoff.load() != HandoffCommitted) {
+            (void)cancel_shell_handoff(control);
+            if (complete)
+                transport_failure(result, KModErr::ERR_READ_CHILD_ERRCODE, RootCommandPhase::Wait, ETIMEDOUT);
+        }
+    }
     // A failed read must not leave a child blocked while this parent waits.
     pipe.close_all();
     int status = 0;
     int wait_error = 0;
-    const pid_t waited = wait_command_child(pipe.child_pid, &status, wait_error);
+    const pid_t waited = wait_command_child(pipe.child_pid, &status, wait_error, owner);
     if (waited == pipe.child_pid) {
         result.child_status = status;
         result.child_status_valid = true;
@@ -507,6 +752,24 @@ KModErr run_root_cmd(const char* cmd, std::string& out_result) {
         return finish_command(result, original_errno);
     }
 
+    maplesu::process::ChildOwner command_owner;
+    RootShellControl* control = nullptr;
+    if (maplesu_request_operation_deadline_nanos()) {
+        void* memory = mmap(nullptr, sizeof(RootShellControl), PROT_READ | PROT_WRITE,
+                            MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (memory == MAP_FAILED) {
+            command_failure(result, KModErr::ERR_NO_MEM, RootCommandPhase::Fork, errno);
+            return finish_command(result, original_errno);
+        }
+        control = new (memory) RootShellControl;
+    }
+    if (!command_owner.prepare(control ? request_root_cleanup : nullptr, control,
+                               control ? dispose_root_cleanup : nullptr)) {
+        const int error = errno;
+        if (control) dispose_root_cleanup(control);
+        command_failure(result, KModErr::ERR_NO_MEM, RootCommandPhase::Fork, error);
+        return finish_command(result, original_errno);
+    }
     fork_pipe_info pipe;
     if (fork_pipe_child_process(pipe)) {
         FILE* shell = nullptr;
@@ -518,8 +781,10 @@ KModErr run_root_cmd(const char* cmd, std::string& out_result) {
             errno = 0;
             // No parent session/token crosses fork. The request layer drops
             // its copied local view, then this child authenticates and OPENs.
-            const KModErr root_error = get_root();
-            result = current_root_command_result();
+            const bool worker_ready = initialize_root_worker(control);
+            const KModErr root_error = worker_ready ? get_root() : KModErr::ERR_MODULE_OPEN_FILE;
+            if (worker_ready) result = current_root_command_result();
+            else result.system_error = errno;
             result.error = root_error;
             result.vendor_child_status = result.child_status;
             result.vendor_child_status_valid = result.child_status_valid;
@@ -588,14 +853,24 @@ KModErr run_root_cmd(const char* cmd, std::string& out_result) {
                 WEXITSTATUS(result.shell_status) != 0)
                 command_failure(result, KModErr::ERR_READ_CHILD_ERRCODE, RootCommandPhase::Pclose, result.shell_error);
         }
+        if (control && shell_child <= 0) control->stage.store(ShellReaped);
         if (result.root_transition.credentials_managed) close_command_owner(result);
         if (is_ok(result.error)) result.phase = RootCommandPhase::Complete;
-        try { sent = send_command_result(pipe, result, &cmd_output); } catch (...) {}
+        // Only the supervisor's final transport ignores SIGPIPE. The already
+        // executing shell retains the caller's original signal disposition.
+        struct sigaction no_pipe{};
+        no_pipe.sa_handler = SIG_IGN;
+        sigemptyset(&no_pipe.sa_mask);
+        if (!control || sigaction(SIGPIPE, &no_pipe, nullptr) == 0) {
+            try { sent = send_command_result(pipe, result, &cmd_output); } catch (...) {}
+        }
         pipe.close_all();
+        finish_shell_handoff(shell_child, sent);
         _exit(sent ? 0 : 1);
     }
     const int fork_error = errno;
-    receive_command_result(pipe, result, &cmd_output, fork_error);
+    command_owner.bind(pipe.child_pid);
+    receive_command_result(pipe, result, &cmd_output, fork_error, &command_owner, control);
     // Only a fully received output frame from a started shell replaces the
     // caller's output. Read failures retain partial bytes and their original
     // phase/error; pclose, CLOSE and wait failures retain captured output too.

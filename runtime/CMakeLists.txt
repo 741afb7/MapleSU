@@ -135,6 +135,10 @@ add_library(maplesu_ultra_bridge SHARED
     ultra/bridge/uninstall_callback_watchdog.cpp
     ultra/bridge/webui_lifecycle.cpp
     ultra/third_party/cJSON/cJSON.cpp)
+option(MAPLESU_OWNER_INSTALLATION_READ_TEST "Build the private Owner installation READ test entry" OFF)
+if(MAPLESU_OWNER_INSTALLATION_READ_TEST)
+    target_compile_definitions(maplesu_ultra_bridge PRIVATE MAPLESU_OWNER_INSTALLATION_READ_TEST=1)
+endif()
 target_include_directories(maplesu_ultra_bridge PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/ultra/authorization
     ${CMAKE_CURRENT_SOURCE_DIR}/ultra/third_party/cJSON

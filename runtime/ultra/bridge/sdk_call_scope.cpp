@@ -1,6 +1,7 @@
 #include "sdk_call_scope.h"
 #include "../../maplesu-sdk/sdk/include/maplesu_deadline_private.h"
 #include "../../maplesu-sdk/sdk/include/maplesu_operation_fork_private.h"
+#include "../../maplesu-sdk/sdk/include/maplesu_process_cleanup_private.h"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -31,7 +32,8 @@ struct SdkTransportOwner {
     pid_t pid = 0;
     bool owns_transport = true;
     unsigned reads = 0, writes = 0;
-    std::atomic<uint32_t> fds{0};
+    std::atomic<uint32_t> fds{0}, processes{0};
+    std::atomic<maplesu::process::CleanupTask*> process_tasks{nullptr};
     std::atomic<int> cleanup_error{0};
     std::atomic<bool> finalized{false}, admission_held{false};
     std::atomic<bool> queued{false}, worker_active{false};
@@ -66,7 +68,7 @@ CallPolicy call_policy(const char* operation) {
     if (named(operation, {"probe_manager_owner_root", "read_installed_helper"}))
         return {Access::Isolated};
     if (named(operation, {"get_sdk_version", "get_sdk_build_identity", "get_system_status",
-                          "query_manager_owner_identity"}))
+                          "recover_image_credentials", "query_manager_owner_identity"}))
         return {Access::Local};
     if (named(operation, {"install_maplesu_environment", "uninstall_maplesu_environment", "restart_zygote64"}))
         return {Access::Exclusive, 0, All};
@@ -77,6 +79,10 @@ CallPolicy call_policy(const char* operation) {
         // Each command owns its worker, credentials and output. Shell side effects
         // are not a process-global SDK transaction or an overview prerequisite.
         return {Access::Read, Environment | Execution};
+#if defined(MAPLESU_OWNER_INSTALLATION_READ_TEST)
+    if (named(operation, {"read_owner_installation_state"}))
+        return {Access::Read, Environment | Authorization};
+#endif
     if (named(operation, {"get_su_auth_list", "get_su_uid_profiles", "get_su_runtime_status"}))
         return {Access::Read, Environment | Authorization};
     if (named(operation, {"add_su_auth_list", "refresh_su_auth_list", "remove_su_auth_list",
@@ -198,15 +204,33 @@ class RegistryLock final {
 public:
     RegistryLock() : pipes_(query_pipes()), lock_(pipes_.mutex, std::defer_lock) {}
     bool acquire(bool bounded) {
-        if (bounded) {
+        if (!bounded) { lock_.lock(); return true; }
+        for (;;) {
             if (!maplesu::deadline::available()) return false;
-            if (!lock_.try_lock()) {
-                if (maplesu::deadline::available()) errno = EAGAIN;
-                return false;
-            }
-            if (!maplesu::deadline::available()) return false;
-        } else lock_.lock();
-        return true;
+            if (lock_.try_lock()) return maplesu::deadline::available();
+            // Fork owns publication/managed gates before this registry. Registry
+            // holders never acquire those gates; only real fork reenters them.
+            timespec timeout{};
+            if (!maplesu::deadline::remaining(timeout)) return false;
+            if (timeout.tv_sec || timeout.tv_nsec > 1000000) timeout = {0, 1000000};
+            if (ppoll(nullptr, 0, &timeout, nullptr) < 0) return false;
+        }
+    }
+    bool acquire_close() {
+        const int64_t deadline = maplesu_request_operation_deadline_nanos();
+        if (!deadline) return acquire(false);
+        if (!maplesu::deadline::available()) return false;
+        // Closing is part of this live transport, not a new admission. Wait
+        // on the same native mutex as fork, using the original absolute budget.
+        const timespec timeout{static_cast<time_t>(deadline / INT64_C(1000000000)),
+                               static_cast<long>(deadline % INT64_C(1000000000))};
+        const int error = pthread_mutex_clocklock(pipes_.mutex.native_handle(), CLOCK_MONOTONIC, &timeout);
+        if (error) {
+            errno = error;
+            return false;
+        }
+        lock_ = std::unique_lock<std::mutex>(pipes_.mutex, std::adopt_lock);
+        return maplesu::deadline::available();
     }
     ~RegistryLock() {
         const int error = errno;
@@ -258,7 +282,8 @@ void drain_registry_locked() {
     }
 }
 bool release_admission(TransportOwner* owner, bool bounded) {
-    if (!owner->admission_held.load() || owner->fds.load()) return !owner->admission_held.load();
+    if (!owner->admission_held.load() || owner->fds.load() || owner->processes.load())
+        return !owner->admission_held.load();
     auto& state = admission();
     std::unique_lock lock(state.mutex, std::defer_lock);
     if (bounded) {
@@ -280,6 +305,34 @@ void queue_owner(TransportOwner* owner) {
     auto* head = pending_owners.load();
     do { owner->pending_next.store(head); }
     while (!pending_owners.compare_exchange_weak(head, owner));
+}
+void process_schedule_error(TransportOwner* owner, int error) {
+    cleanup_error(owner, error);
+    for (auto* task = owner->process_tasks.load(); task; task = task->next.load()) {
+        int empty = 0;
+        task->schedule_error.compare_exchange_strong(empty, error);
+        empty = 0;
+        task->error.compare_exchange_strong(empty, error);
+    }
+}
+bool drain_processes(TransportOwner* owner) {
+    auto* batch = owner->process_tasks.exchange(nullptr);
+    while (batch) {
+        auto* task = batch;
+        batch = task->next.load();
+        task->scheduled.store(true);
+        const bool done = task->poll(task);
+        cleanup_error(owner, task->error.load());
+        if (done) {
+            owner->processes.fetch_sub(1);
+            task->release(task);
+        } else {
+            auto* head = owner->process_tasks.load();
+            do { task->next.store(head); }
+            while (!owner->process_tasks.compare_exchange_weak(head, task));
+        }
+    }
+    return owner->processes.load() != 0;
 }
 void* cleanup_worker(void*) {
     const auto token = cleanup_worker_state.load() & ~UINT64_C(1);
@@ -306,25 +359,34 @@ void* cleanup_worker(void*) {
                 lock.acquire(false);
                 drain_registry_locked();
             }
+            const bool processes_pending = drain_processes(owner);
             if (owner->finalized.load()) release_admission(owner, false);
             owner->worker_active.store(false);
+            if (processes_pending) queue_owner(owner);
             release_owner(owner);
+            if (processes_pending) {
+                // This thread exists only while real cleanup remains pending.
+                const timespec tick{0, 1000000};
+                nanosleep(&tick, nullptr);
+            }
         }
     }
 }
 void start_cleanup_worker(TransportOwner* reporting_owner) {
     if (!pending_owners.load() || cleanup_worker_state.load()) return;
     const auto token = new_generation();
-    if (!token) { if (reporting_owner) cleanup_error(reporting_owner, EOVERFLOW); return; }
+    if (!token) { if (reporting_owner) process_schedule_error(reporting_owner, EOVERFLOW); return; }
     uint64_t empty = 0;
     if (!cleanup_worker_state.compare_exchange_strong(empty, token | 1)) return;
     pthread_attr_t attributes;
+    bool created = false;
     int error = pthread_attr_init(&attributes);
     if (!error) {
         error = pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
         if (!error) {
             pthread_t thread;
             error = pthread_create(&thread, &attributes, cleanup_worker, nullptr);
+            created = !error;
             if (!error) {
                 auto starting = token | 1;
                 cleanup_worker_state.compare_exchange_strong(starting, token);
@@ -334,9 +396,14 @@ void start_cleanup_worker(TransportOwner* reporting_owner) {
         if (!error) error = destroyed;
     }
     if (error) {
-        if (reporting_owner) cleanup_error(reporting_owner, error);
-        auto starting = token | 1;
-        cleanup_worker_state.compare_exchange_strong(starting, 0);
+        if (reporting_owner) {
+            if (created) cleanup_error(reporting_owner, error);
+            else process_schedule_error(reporting_owner, error);
+        }
+        if (!created) {
+            auto starting = token | 1;
+            cleanup_worker_state.compare_exchange_strong(starting, 0);
+        }
     }
 }
 void schedule_cleanup(TransportOwner* owner) {
@@ -384,6 +451,10 @@ SdkCallScope::SdkCallScope(const char* operation) {
     context_.owns_transport = owned_transport_;
     context_.owner_pid = getpid();
     const int64_t deadline = sdk_call_deadline_nanos();
+    // Only observations can wait here without introducing a late mutation after
+    // the Java caller has cancelled. Root commands retain immediate admission.
+    const bool wait_for_admission = deadline > 0 && access_ == SdkCallAccess::Read &&
+        !named(operation, {"run_root_cmd"});
     if (deadline > 0 && !remaining_nanos(deadline)) {
         deadline_exceeded_ = true;
         return;
@@ -401,11 +472,22 @@ SdkCallScope::SdkCallScope(const char* operation) {
     } else {
         auto& state = admission();
         std::unique_lock lock(state.mutex, std::defer_lock);
-        if (deadline > 0 && !lock.try_lock()) {
-            deadline_exceeded_ = !remaining_nanos(deadline);
-            return;
-        }
-        if (deadline <= 0) lock.lock();
+        if (wait_for_admission) {
+            const timespec timeout{static_cast<time_t>(deadline / INT64_C(1000000000)),
+                                   static_cast<long>(deadline % INT64_C(1000000000))};
+            const int error = pthread_mutex_clocklock(state.mutex.native_handle(), CLOCK_MONOTONIC, &timeout);
+            if (error) {
+                deadline_exceeded_ = error == ETIMEDOUT || !remaining_nanos(deadline);
+                if (!deadline_exceeded_) context_.process_error = error;
+                return;
+            }
+            lock = std::unique_lock<std::mutex>(state.mutex, std::adopt_lock);
+        } else if (deadline > 0) {
+            if (!lock.try_lock()) {
+                deadline_exceeded_ = !remaining_nanos(deadline);
+                return;
+            }
+        } else lock.lock();
         const auto admissible = [&] {
             if (deadline > 0 && !remaining_nanos(deadline)) return false;
             if (state.writers & (read_mask_ | write_mask_)) return false;
@@ -415,7 +497,10 @@ SdkCallScope::SdkCallScope(const char* operation) {
             }
             return true;
         };
-        if (deadline > 0) acquired_ = admissible();
+        if (wait_for_admission && !current_call) {
+            const auto timeout = std::chrono::steady_clock::time_point(std::chrono::nanoseconds(deadline));
+            acquired_ = state.changed.wait_until(lock, timeout, admissible);
+        } else if (deadline > 0) acquired_ = admissible();
         else {
             for (unsigned i = 0; i < resource_count; ++i)
                 if (write_mask_ & (1u << i)) ++state.writers_waiting[i];
@@ -465,21 +550,40 @@ SdkCallCompletion SdkCallScope::finalize() noexcept {
         } catch (...) {
             cleanup_error(owner, EIO);
         }
-        if (owner->fds.load() || owner->admission_held.load()) schedule_cleanup(owner);
+        if (owner->fds.load() || owner->processes.load() || owner->admission_held.load()) schedule_cleanup(owner);
         current_call = previous_call_;
     }
     result.process_error = context_.process_error;
     result.cleanup_error = owner->cleanup_error.load();
     result.owner_generation = owner->generation;
     result.pending_fds = owner->fds.load();
+    result.pending_processes = owner->processes.load();
     result.admission_release_pending = owner->admission_held.load();
-    result.cleanup_pending = result.pending_fds || result.admission_release_pending;
+    result.cleanup_pending = result.pending_fds || result.pending_processes || result.admission_release_pending;
     const auto worker = cleanup_worker_state.load();
     result.cleanup_scheduled = result.cleanup_pending && (owner->worker_active.load() ||
         (owner->queued.load() && worker && !(worker & 1)));
     errno = original_errno;
     return result;
 }
+}
+
+// The stable SDK record transfers its queued reference only after this hook
+// accepts it. A failed thread start retains the record on this same owner.
+extern "C" bool maplesu_request_schedule_process_cleanup(
+    maplesu::process::CleanupTask* task) noexcept {
+    if (!task || !transport_parent() || !current_call->transport_owner) {
+        errno = 0;
+        return false;
+    }
+    auto* owner = current_call->transport_owner;
+    owner->processes.fetch_add(1);
+    auto* head = owner->process_tasks.load();
+    do { task->next.store(head); }
+    while (!owner->process_tasks.compare_exchange_weak(head, task));
+    cleanup_error(owner, task->error.load());
+    schedule_cleanup(owner);
+    return true;
 }
 
 // These are link-time wrappers inside this bridge only. Failed SDK setup leaves
@@ -586,7 +690,7 @@ extern "C" int __wrap_close(int fd) {
             int admission_error = 0;
             {
                 RegistryLock lock;
-                if (lock.acquire(maplesu_request_operation_deadline_nanos() > 0)) drain_registry_locked();
+                if (lock.acquire_close()) drain_registry_locked();
                 else admission_error = errno;
             }
             if (end->state.load() == EndState::Closed) {

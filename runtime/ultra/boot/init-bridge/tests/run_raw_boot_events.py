@@ -184,8 +184,33 @@ int main(int argc, char **argv) {
 '''
 
 HELPER_CASES = r'''
+// AOSP Android16 Service::MakeTemporaryOneshotService argument grammar.
+// Model the early policy with its existing init context and no automatic
+// init/kernel-file transition; optional SU domains do not exist at this seam.
+static std::vector<std::string> bootstrap_command(const std::vector<std::string>& args) {
+    std::size_t command_arg = 1;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        if (args[i] == "--") { command_arg = i + 1; break; }
+    }
+    if (command_arg >= args.size()) return {};
+    std::string seclabel;
+    if (command_arg > 2 && args[1] != "-") seclabel = args[1];
+    if (command_arg > 3 && args[2] != "root" && args[2] != "0") return {};
+    if (command_arg > 4 && args[3] != "root" && args[3] != "0") return {};
+    if (command_arg > 5) return {};
+    // Empty seclabel asks ComputeContextFromExecutable(), which rejects a
+    // result equal to init even in permissive mode. Explicit init skips it.
+    if (seclabel != "u:r:init:s0") return {};
+    return {args.begin() + command_arg, args.end()};
+}
 int main(int argc, char **argv) {
     check(argc == 2, "producer rc input required");
+    check(bootstrap_command({"exec", "--", self, "--boot-event", "post-fs-data"}).empty(),
+        "unlabelled exec lacks an automatic bootstrap transition");
+    check(bootstrap_command({"exec", "u:r:ksu:s0", "root", "--", self}).empty(),
+        "bootstrap does not depend on an optional SU domain existing early");
+    check(bootstrap_command({"exec", "u:r:init:s0", "root", "--", self}).size() == 1,
+        "explicit existing init domain accepts root bootstrap without transition");
     helper_ops ops{};
     ops.open_path = open_path; ops.fstat = stat_fd; ops.read = read_fd; ops.write = write_fd;
     ops.close = close_fd; ops.fsync = sync_fd; ops.flock_dir = lock_fd;
@@ -204,10 +229,15 @@ int main(int argc, char **argv) {
     int encrypted_service = 0;
     while (std::getline(rc, line)) {
         if (line.rfind("on ", 0) == 0) { trigger = line.substr(3); continue; }
-        if (line.find("exec -- ") == std::string::npos) continue;
-        std::istringstream input(line); std::string exec, delimiter, path, option, event;
-        input >> exec >> delimiter >> path >> option >> event;
-        check(exec == "exec" && delimiter == "--" && path == self && option == "--boot-event",
+        std::istringstream input(line); std::string word;
+        std::vector<std::string> words;
+        while (input >> word) words.push_back(word);
+        if (words.empty() || words[0] != "exec") continue;
+        const auto command = bootstrap_command(words);
+        check(command.size() == 3,
+            "actual init action starts in existing bootstrap domain without automatic transition");
+        const auto& path = command[0]; const auto& option = command[1]; const auto& event = command[2];
+        check(path == self && option == "--boot-event",
             "real producer selects installed helper and boot-event argument");
         if (trigger == "property:vold.decrypt=trigger_restart_framework") {
             check(event == "service", "encrypted boot uses same service event"); ++encrypted_service;
@@ -242,6 +272,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--host-source', type=Path, help='Use a frozen predecessor to demonstrate the same wiring test red')
+    parser.add_argument('--boot-source', type=Path, help='Use a frozen boot-event producer for the same bootstrap regression')
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -249,7 +280,8 @@ def main():
     common = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(common)
     host_path = (args.host_source or ROOT / 'runtime/ultra/identity/kernel/manager_resident_host.c').resolve()
-    inputs = [Path(__file__), HERE / 'test_boot_events.py', BRIDGE / 'boot_events.c', BRIDGE / 'boot_events.h', host_path]
+    boot_path = (args.boot_source or BRIDGE / 'boot_events.c').resolve()
+    inputs = [Path(__file__), HERE / 'test_boot_events.py', boot_path, BRIDGE / 'boot_events.h', host_path]
     kernel_headers = ROOT / 'runtime/ultra/identity/kernel'
     headers = [kernel_headers / name for name in ('manager_resident_abi.h', 'manager_claim_loader.h',
         'manager_deployment_namespace.h', 'manager_claim_entry.h', 'manager_claim_abi.h', 'manager_apk_identity.h')]
@@ -261,7 +293,8 @@ def main():
         'include/maplesu_module_environment_private.h')]
     inputs += helper_sources + [ROOT / 'runtime/ultra/boot/bootstrap_finish.c']
     before = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
-    for p in [BRIDGE / 'boot_events.c', BRIDGE / 'boot_events.h', *headers]:
+    (out / 'boot_events.c').write_bytes(boot_path.read_bytes())
+    for p in [BRIDGE / 'boot_events.h', *headers]:
         (out / p.name).write_bytes(p.read_bytes())
     for name in ('cred', 'dcache', 'err', 'fs', 'file', 'fcntl', 'slab', 'irqflags', 'kernel', 'kprobes',
         'limits', 'module', 'mutex', 'pid', 'preempt', 'sched', 'sched/task', 'string', 'uaccess', 'uio', 'types', 'stddef', 'workqueue'):
@@ -276,7 +309,7 @@ def main():
     bodies = '\n'.join(function(source, name) for name in ('msu_resident_sleepable', 'msu_manager_resident_init', 'msu_manager_resident_discard'))
     prefix = '#define __KERNEL__ 1\n#define MSU_BOOT_EVENTS_RAW_RESIDENT 1\n#define MSU_RAW_RESIDENT_LOOKUP 1\n'
     definitions = common.DEFINITIONS.replace('typedef unsigned int u32;', 'typedef unsigned char u8;\ntypedef unsigned short u16;\ntypedef long long s64;\ntypedef unsigned int u32;')
-    cases = common.CASES.split('static int close_file(')[0].replace('aB3dE6gH9jK2mN5p', '0123456789abcdef')
+    cases = common.CASES.split('static int close_file(')[0].replace('aB3dE6gH9jK2mN5p', 'fedcba9876543210')
     cases = cases.replace('static int arm(', 'static int __attribute__((unused)) arm(')
     (out / 'raw-fixture.c').write_text(prefix + definitions + '\n#include "boot_events.c"\n' +
         cases + HOST_BOUNDARIES + owner + bodies + RAW_CASES)
@@ -310,7 +343,7 @@ def main():
     stable = all(before[str(p)] == hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs)
     (out / 'RESULT.json').write_text(json.dumps({'passed': done.returncode == 0 and stable, 'exit': done.returncode,
         'commands': commands, 'inputs': before, 'sourceInputsStable': stable, 'deviceTested': False,
-        'scope': 'production boot_events.c and complete actual resident init/discard bodies; mocked kernel/runtime dependencies'}, indent=2) + '\n')
+        'scope': 'production boot_events.c and complete actual resident init/discard bodies; AOSP exec argument grammar with existing-init-only policy seam; real helper/session fork/exec/wait; mocked kernel/runtime and SELinux exec permissions'}, indent=2) + '\n')
     print(output)
     raise SystemExit(done.returncode or (0 if stable else 1))
 

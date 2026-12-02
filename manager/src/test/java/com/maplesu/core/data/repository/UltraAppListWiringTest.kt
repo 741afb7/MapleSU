@@ -54,26 +54,35 @@ class UltraAppListWiringTest {
         assertTrue(details.contains("policy.complete(request, profileToSave, result, observed?.profile)"))
         assertTrue(details.contains("result.pendingApply} unknown=\${result.commitUnknown}"))
     }
-    @Test fun ultraProfileDetailsResolveSystemPackageUidsBeforeTheLegacyApplicationIdentity() {
+    @Test fun ultraProfileDetailsUseTheCompleteDurableIdentityEntry() {
         val authorization = source("dev/maplesu/manager/runtime/authorization/ManagerAuthorizations.kt")
-        val read = authorization.substringAfter("fun profile(").substringBefore("fun saveProfile(")
-        val ultra = read.substringBefore("val identity = AndroidApplicationIdentities(context).read(uid)")
-        assertTrue(ultra.contains("if (usesSdkOnly(context))"))
-        assertTrue(ultra.contains("matchesUltraPackage(context, name, uid)"))
-        assertTrue(ultra.contains("return Natives.Profile(name,"))
-        assertTrue(ultra.contains("!UltraAuthorization.refresh(context)) return null"))
-        assertFalse(ultra.contains("AndroidApplicationIdentities"))
+        val read = authorization.substringAfter("fun profile(").substringBefore("internal class CurrentDeliveryRead(")
+        val detailed = authorization.substringAfter("private fun profileDetailedCurrent(")
+            .substringBefore("internal fun sdkProfileDetailed(")
+        assertFalse(authorization.contains("usesSdkOnly("))
+        assertFalse(authorization.contains("matchesUltraPackage("))
+        assertTrue(read.contains("AndroidApplicationIdentities(context).read(uid)"))
+        assertTrue(read.contains("SuperuserControl.snapshot(context)"))
+        assertTrue(read.contains("ManagerSuProfiles.read(snapshot, requireNotNull(name), identity)"))
+        assertFalse(read.contains("Natives.Profile("))
+        assertTrue(detailed.contains("AndroidApplicationIdentities(context).read(uid)"))
+        assertTrue(detailed.contains("SuperuserControl.snapshotDetailed(context, scope)"))
+        assertTrue(detailed.contains("ManagerSuProfiles.read(snapshot, name, identity)"))
+        assertTrue(detailed.contains("profileDetailed(snapshot, name, identity,"))
+        assertFalse(detailed.contains("sdkProfileDetailed("))
     }
 
-    @Test fun ultraProfileWritesDoNotRequireAnOrdinaryAppIdentity() {
+    @Test fun ultraProfileWritesPreserveTheCompleteStoredProfileAndCapturedScope() {
         val authorization = source("dev/maplesu/manager/runtime/authorization/ManagerAuthorizations.kt")
-        val save = authorization.substringAfter("fun saveProfile(").substringBefore("// Lite supports")
-        val ultra = save.substringAfter("if (ultra) {").substringBefore("} else {")
-        assertTrue(ultra.contains("matchesUltraPackage(context, profile.name, profile.currentUid)"))
-        assertFalse(ultra.contains("AndroidApplicationIdentities"))
-        assertTrue(save.substringAfter("} else {").contains("AndroidApplicationIdentities(context).read(profile.currentUid)"))
-        val mapping = authorization.substringAfter("private fun matchesUltraPackage(").substringBefore("/** Serial worker")
-        assertTrue(mapping.contains("context.packageManager.getApplicationInfo(name, 0).uid == uid"))
+        val save = authorization.substringAfter("internal fun saveProfileDetailed(").substringBefore("/** Serial worker")
+        assertTrue(save.contains("AndroidApplicationIdentities(context).read(profile.currentUid)"))
+        assertTrue(save.contains("profile.name !in identity.members.keys"))
+        assertTrue(save.contains("ManagerSuProfiles.fromNative(profile)"))
+        assertTrue(save.contains("SuperuserControl.resolve(context)"))
+        assertTrue(save.contains("SuperuserControl.saveProfile(context, stored, scope)"))
+        assertFalse(save.contains("setUidGrantedExplicit("))
+        assertFalse(save.contains("SuProfile.legacy("))
+        assertFalse(save.contains("PROFILE_FIELDS_UNSUPPORTED"))
     }
 
 }

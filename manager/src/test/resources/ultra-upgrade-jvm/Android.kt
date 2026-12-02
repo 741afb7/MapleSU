@@ -10,6 +10,7 @@ open class Context {
 
 class SharedPreferences {
     val values = mutableMapOf<String, Any>()
+    val all: Map<String, Any> get() = values.toMap()
     var commits = true
     fun getString(key: String, default: String?): String? = values[key] as? String ?: default
     fun getBoolean(key: String, default: Boolean): Boolean = values[key] as? Boolean ?: default

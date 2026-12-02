@@ -2912,7 +2912,8 @@ internal data class UltraKernelManagerClaimPayload(
                 val keys = setOf("path", "bytes", "sha256", "entryOffset", "imports", "relocations",
                     "sourceInputsIdentity", "retirement", "bootEntryOffset", "deploymentBootEntryOffset",
                     "deploymentAnchorVersion", "deploymentBindingBytes", "deploymentConfigBytes", "deploymentRecordBytes",
-                    "nativeCfiPolicy", "nativeCommandIdentity") +
+                    "nativeCfiPolicy", "nativeCommandIdentity", "deploymentSourceBootEntryOffset", "sourceAnchorVersion",
+                    "sourceAnchorBytes", "sourceBindingBytes", "sourceConfigBytes", "sourceRecordBytes") +
                     (if (familyBootstrap == null) setOf("compiler11SourceInputsIdentity") else emptySet())
                 require(keys.containsAll(item.keys) &&
                     (item["path"] == null || item["path"]?.jsonPrimitive?.content == bootstrapPath) &&
@@ -3032,8 +3033,34 @@ internal data class UltraKernelManagerClaimPayload(
                     "ULTRA_KERNEL_MANAGER_CLAIM_MATERIALIZER_IDENTITY"
                 }
             }
+            val sourceSupport = bootstrapItem?.let { boot ->
+                val materialize = manifest?.get("support")?.jsonObject?.get("materializer")?.jsonObject
+                val bootFacts = mapOf("sourceAnchorVersion" to 5, "sourceAnchorBytes" to 96,
+                    "sourceBindingBytes" to 56, "sourceConfigBytes" to 88, "sourceRecordBytes" to 24)
+                val materializerFacts = mapOf("sourceProtocolVersion" to 4, "sourceHeaderBytes" to 56,
+                    "sourceBytesOffset" to 52, "sourceChunkBytes" to 8)
+                val bootNames = bootFacts.keys + "deploymentSourceBootEntryOffset"
+                val materializerNames = materializerFacts.keys + "sourceEntryOffset"
+                if (bootNames.none(boot::containsKey) && materializerNames.none { materialize?.containsKey(it) == true }) null else {
+                    require(bootNames.all(boot::containsKey) && materializerNames.all { materialize?.containsKey(it) == true } &&
+                        bootFacts.all { (key, value) -> boot[key]?.jsonPrimitive?.intOrNull == value } &&
+                        materializerFacts.all { (key, value) -> materialize?.get(key)?.jsonPrimitive?.intOrNull == value }) {
+                        "ULTRA_KERNEL_RESIDENT_SOURCE_SUPPORT_IDENTITY"
+                    }
+                    val sourceBoot = boot.getValue("deploymentSourceBootEntryOffset").jsonPrimitive.int
+                    val sourceMaterializer = requireNotNull(materialize).getValue("sourceEntryOffset").jsonPrimitive.int
+                    require(bootEntry != null && deploymentEntry != null && sourceBoot >= 0 && sourceBoot % 4 == 0 &&
+                        sourceBoot.toLong() + 4 <= bootstrap.size && sourceBoot != bootEntry && sourceBoot != deploymentEntry &&
+                        sourceMaterializer > 0 && sourceMaterializer % 4 == 0 &&
+                        sourceMaterializer.toLong() + 4 <= materializer.size) {
+                        "ULTRA_KERNEL_RESIDENT_SOURCE_SUPPORT_ENTRY"
+                    }
+                    SourceSupport(sourceBoot, sourceMaterializer, 5, 96, 56, 88, 24, 4, 56, 52, 8)
+                }
+            }
             return UltraKernelManagerClaimPayload(bootstrap,
-                materializer, elf, reference, permissions, bootEntry, deploymentEntry, runtimeLayout, runtimeProfiles, sessionAbi, bootEventsAbi, ksuCompatAbi)
+                materializer, elf, reference, permissions, bootEntry, deploymentEntry, runtimeLayout, runtimeProfiles, sessionAbi, bootEventsAbi, ksuCompatAbi,
+                sourceSupport)
         }
     }
 }

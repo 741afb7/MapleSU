@@ -126,13 +126,91 @@ class BoundedPageReadTest {
         val release = CompletableDeferred<Unit>()
         val first = async { queue.read("LITE") { entered.complete(Unit); release.await(); "lite" } }
         entered.await()
-        try {
-            queue.read("KSU") { error("must not start concurrently") }
-            fail("Mode mismatch")
-        } catch (error: IllegalStateException) { assertEquals("PAGE_QUERY_CONTEXT_CHANGED", error.message) }
+        var nextCalls = 0
+        val next = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { queue.read("KSU") { nextCalls++; "ksu" } }
+        }
+        assertEquals(0, nextCalls)
         release.complete(Unit)
         assertEquals("lite", first.await())
+        assertEquals("ksu", next.await().getOrThrow())
+        assertEquals(1, nextCalls)
         assertEquals("ksu", queue.read("KSU") { "ksu" })
+    }
+
+    @Test fun resumedPanelWithANewOwnerScopeWaitsThenReadsItsOwnFacts() = runBlocking {
+        val queue = BoundedPageRead<String>(2_000)
+        val activation = Any()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            queue.read(activation to "owner-before") { entered.complete(Unit); release.await(); "stale-facts" }
+        }
+        entered.await()
+        first.cancelAndJoin()
+        var freshReads = 0
+        val resumed = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { queue.read(activation to "owner-after") { freshReads++; "current-facts" } }
+        }
+        assertEquals(0, freshReads)
+        release.complete(Unit)
+        assertEquals("current-facts", resumed.await().getOrThrow())
+        assertEquals(1, freshReads)
+        assertTrue(first.isCancelled)
+    }
+
+    @Test fun aDifferentScopesFailedWorkerDoesNotReplaceTheCurrentQuery() = runBlocking {
+        val queue = BoundedPageRead<String>(2_000)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val previous = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { queue.read("old-owner") { entered.complete(Unit); release.await(); error("OLD_SCOPE_FAILURE") } }
+        }
+        entered.await()
+        val current = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { queue.read("new-owner") { "fresh-after-failed-owner" } }
+        }
+        release.complete(Unit)
+        assertEquals("OLD_SCOPE_FAILURE", previous.await().exceptionOrNull()?.message)
+        assertEquals("fresh-after-failed-owner", current.await().getOrThrow())
+    }
+
+    @Test fun aDifferentScopeWaitKeepsThePageBudgetAndDoesNotMultiplyWorkers() = runBlocking {
+        val queue = BoundedPageRead<String>(60)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val previous = launch(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { queue.read("old-owner") { entered.complete(Unit); release.await(); "late" } }
+        }
+        entered.await()
+        previous.cancelAndJoin()
+        var currentCalls = 0
+        try {
+            val error = runCatching { queue.read("new-owner") { currentCalls++; "new" } }.exceptionOrNull()
+            assertTrue("Unexpected failure: $error", error is TimeoutException)
+            assertEquals(0, currentCalls)
+        } finally { release.complete(Unit) }
+    }
+
+    @Test fun cancellingADifferentScopeWaitDoesNotCancelTheOldWorkerOrStartANewOne() = runBlocking {
+        val queue = BoundedPageRead<String>(2_000)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val previous = async(start = CoroutineStart.UNDISPATCHED) {
+            queue.read("old-owner") { entered.complete(Unit); release.await(); "old" }
+        }
+        entered.await()
+        var currentCalls = 0
+        val cancelled = launch(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { queue.read("new-owner") { currentCalls++; "new" } }
+        }
+        cancelled.cancelAndJoin()
+        assertEquals(0, currentCalls)
+        release.complete(Unit)
+        assertEquals("old", previous.await())
+        assertTrue(cancelled.isCancelled)
+        assertEquals("fresh", queue.read("new-owner") { currentCalls++; "fresh" })
+        assertEquals(1, currentCalls)
     }
 
     @Test fun failureDoesNotPoisonLaterRefreshes() = runBlocking {

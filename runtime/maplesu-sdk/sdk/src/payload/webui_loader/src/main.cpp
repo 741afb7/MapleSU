@@ -132,8 +132,9 @@ int main(int argc, char* argv[]) {
     }
     maplesu::payload::webui::DeploymentDirectory deployment;
     const bool owner_launch = args.owner_directory_fd >= 0;
-    const auto report_startup = [&args, &deployment, owner_launch](long long error, int port) {
-        bool sent = maplesu::payload::webui::write_startup_receipt(args.ready_fd, error, port);
+    const auto report_startup = [&args, &deployment, owner_launch](long long error, int port,
+                                                               int system_error = 0) {
+        bool sent = maplesu::payload::webui::write_startup_receipt(args.ready_fd, error, port, system_error);
         if (sent && error == as_code(KModErr::OK) && owner_launch)
             sent = maplesu::payload::webui::write_deployment_directory(args.ready_fd, deployment);
         if (args.ready_fd >= 0) ::close(args.ready_fd);
@@ -188,7 +189,19 @@ int main(int argc, char* argv[]) {
         if (load_err != as_code(KModErr::OK)) {
             server_err = load_err;
         } else {
-            server_err = module.start_web_ui(private_dir.c_str(),
+            server_err = as_code(KModErr::OK);
+            if (owner_launch && module.requires_legacy_credential() &&
+                !maplesu::compat::native_module::valid_legacy_credential(credential.value)) {
+                server_err = maplesu::payload::webui::acquire_module_credential(credential.value);
+                if (server_err != as_code(KModErr::OK)) {
+                    const int system_error = errno;
+                    maplesu::payload::webui::clear_legacy_credential(credential);
+                    report_startup(server_err, 0, system_error);
+                    return 1;
+                }
+            }
+            if (server_err == as_code(KModErr::OK))
+                server_err = module.start_web_ui(private_dir.c_str(),
                                              webroot_dir.c_str(),
                                              args.mod_id32.c_str(), args.port,
                                              credential.value);

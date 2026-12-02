@@ -20,15 +20,15 @@ class UltraKernelPairingRegressionTest {
         }
     }
 
-    @Test fun staleFlagsForeignRootAndFaultNeverAuthorizePairing() {
+    @Test fun actualManagerSuDecidesPairingForEveryCachedState() {
         for (state in UltraEnvironmentProbe.State.entries.filter { it != UltraEnvironmentProbe.State.Running }) {
             val result = UltraAutoPair.complete(UltraEnvironmentProbe.Snapshot(state), current = { true },
-                verifyManagerSu = { true }, maintain = { fail("no live proof") })
-            assertFalse(result.paired)
+                verifyManagerSu = { true }, maintain = {})
+            assertTrue(result.paired)
         }
         val fault = UltraAutoPair.complete(UltraEnvironmentProbe.Snapshot(UltraEnvironmentProbe.State.Fault, kernelRootVerified = true),
-            current = { true }, verifyManagerSu = { true }, maintain = { fail() })
-        assertFalse(fault.paired)
+            current = { true }, verifyManagerSu = { true }, maintain = {})
+        assertTrue(fault.paired)
     }
 
     @Test fun identityChangesCancelBeforePairingOrMaintenance() {

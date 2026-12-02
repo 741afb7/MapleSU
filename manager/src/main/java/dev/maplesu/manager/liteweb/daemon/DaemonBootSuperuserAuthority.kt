@@ -91,8 +91,14 @@ internal class DaemonBootSuperuserAuthority(
                     observedIdentities = observed.grants
                     return true
                 }
-                override fun uidProfiles(): Map<Int, SuUidProfile>? =
-                    client.suUidProfiles().takeIf { it.ok }?.profiles?.associateBy { it.uid }
+                override fun uidProfiles(): Map<Int, SuUidProfile>? = uidProfilesRead().profiles
+                override fun uidProfilesRead(): UltraAllowlistUidRead {
+                    val read = client.suUidProfiles()
+                    return UltraAllowlistUidRead(
+                        read.profiles.takeIf { read.ok }?.associateBy { it.uid },
+                        read.receipt,
+                    )
+                }
                 override fun reconcileUidMapping(): Boolean {
                     if (client.suUidProfiles().receipt.sdkErrorCode != -21001) return false
                     return UltraAuthorizationAttempt.from(client.refreshSuAuthList()).succeeded

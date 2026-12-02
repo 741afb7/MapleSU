@@ -220,7 +220,7 @@ class ModeRecognitionMatrixTest {
                     kernelRootVerified = source in listOf("kernel", "running"))
                 val paired = UltraAutoPair.complete(snapshot, current = { true },
                     verifyManagerSu = { su == SuReadiness.USABLE }, maintain = {}).paired
-                assertEquals(source in listOf("kernel", "running") && su == SuReadiness.USABLE, paired)
+                assertEquals(su == SuReadiness.USABLE, paired)
                 fun executor(backend: RootBackend, usable: Boolean) = object : RootExecutor {
                     override val backend = backend
                     override fun available() = usable

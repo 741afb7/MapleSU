@@ -3,7 +3,6 @@ package dev.maplesu.manager.runtime
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import android.content.Context
-import android.os.Looper
 import dev.maplesu.manager.runtime.ultra.NativeReceipt
 import dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe
 import dev.maplesu.manager.runtime.ultra.UltraRuntimeClient
@@ -89,7 +88,7 @@ fun interface UltraRootCommandRunner {
 class UltraEnvRootExecutor(
     private val runner: UltraRootCommandRunner,
     private val running: () -> Boolean = { UltraEnvironmentProbe.isRunning() },
-    private val prepare: () -> Boolean = running,
+    private val prepare: () -> Boolean = { true },
     private val onFailure: () -> Unit = {},
 ) : RootExecutor {
     override val backend: RootBackend = RootBackend.ULTRA_ENV
@@ -262,10 +261,8 @@ class RootExecutionRouter(
     companion object {
         fun production(context: Context): RootExecutionRouter {
             val application = context.applicationContext
-            val ultraClient by lazy {
-                UltraSdkCredentials.client(application)
-            }
             val ultraRunner = UltraRootCommandRunner { script ->
+                val ultraClient = UltraSdkCredentials.client(application)
                 val command = UltraRootCommandReceipt(script)
                 val receipt: NativeReceipt = ultraClient.runRootCommand(command.command)
                 command.decodeSdk(receipt, ultraClient::decodeText)
@@ -275,14 +272,6 @@ class RootExecutionRouter(
                 ultraEnv = UltraEnvRootExecutor(
                     runner = ultraRunner,
                     running = { UltraEnvironmentProbe.isRootAvailable(application) },
-                    prepare = {
-                        // The current installation identity selects this transport; the command receipt proves root.
-                        // Reprobing before every command consumes the caller's admission budget.
-                        Looper.myLooper() != Looper.getMainLooper() &&
-                            ModeRuntime.active != WorkMode.KSU &&
-                            (UltraEnvironmentProbe.usesUltraBackend(application) ||
-                                UltraEnvironmentProbe.refresh(application, force = false) == UltraEnvironmentProbe.State.Running)
-                    },
                     onFailure = {
                         UltraEnvironmentProbe.invalidateAvailability()
                         UltraEnvironmentProbe.requestRefresh(application)
@@ -290,7 +279,7 @@ class RootExecutionRouter(
                 ),
                 ultraIdentity = {
                     !HookRootExecutor.production(application).available() &&
-                        UltraEnvironmentProbe.usesUltraBackend(application)
+                        ModeRuntime.active == WorkMode.LITE
                 },
             )
         }

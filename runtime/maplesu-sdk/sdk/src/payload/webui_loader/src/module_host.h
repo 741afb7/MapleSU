@@ -60,6 +60,10 @@ public:
     long long before_server_exit_action(unsigned int& out_action);
 
     bool loaded() const { return handle_ != nullptr; }
+    bool requires_legacy_credential() const {
+        return web_ui_main_ &&
+            web_ui_main_.abi == maplesu::compat::native_module::Abi::LegacyRootKey;
+    }
 
 private:
     void* handle_ = nullptr;

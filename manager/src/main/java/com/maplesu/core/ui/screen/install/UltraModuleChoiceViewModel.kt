@@ -4,10 +4,13 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.maplesu.core.ui.component.OperationErrors
 import dev.maplesu.manager.installer.InstallTargetMode
 import dev.maplesu.manager.installer.InstallerServiceClient
+import dev.maplesu.manager.installer.rethrowInstallerCancellation
 import dev.maplesu.manager.modules.LiteScriptModuleBackend
 import dev.maplesu.manager.modules.ModuleOperationService
+import dev.maplesu.manager.runtime.ultra.UltraSdkLogging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +24,6 @@ internal class UltraModuleChoiceViewModel : ViewModel() {
         val show: Boolean = false,
         val busy: Boolean = false,
         val keepModules: Boolean? = null,
-        val failed: Boolean = false,
     )
 
     private val mutable = MutableStateFlow(State())
@@ -34,7 +36,7 @@ internal class UltraModuleChoiceViewModel : ViewModel() {
 
     fun remove(context: Context) {
         if (!mutable.value.show || mutable.value.busy) return
-        mutable.value = mutable.value.copy(busy = true, failed = false)
+        mutable.value = mutable.value.copy(busy = true)
         val app = context.applicationContext
         viewModelScope.launch {
             try {
@@ -51,8 +53,12 @@ internal class UltraModuleChoiceViewModel : ViewModel() {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                rethrowInstallerCancellation(error)
                 Log.w("MapleSUModules", "Ultra migration module cleanup failed", error)
-                mutable.value = State(show = true, failed = true)
+                OperationErrors.report("安装 · 模块清理", UltraSdkLogging.redact(
+                    generateSequence(error as Throwable) { it.cause }.take(8)
+                        .joinToString("\n") { it.toString() }))
+                mutable.value = State(show = true)
             }
         }
     }

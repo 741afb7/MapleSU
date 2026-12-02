@@ -11,10 +11,10 @@ import org.junit.Test
 
 /** Production SDK admission with fixture JNI/shell boundaries; no Android device access. */
 class UltraPolicyToolsAdmissionTest {
-    private fun client(current: () -> Boolean = { true }, runner: RootScriptRunner? = null): UltraRuntimeClient {
+    private fun client(runner: RootScriptRunner? = null): UltraRuntimeClient {
         val unsafe = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null) as sun.misc.Unsafe
         return (unsafe.allocateInstance(UltraRuntimeClient::class.java) as UltraRuntimeClient).also { c ->
-            for ((name, value) in mapOf("rootCommands" to runner, "lock" to Any(), "identityCurrent" to current))
+            for ((name, value) in mapOf("rootCommands" to runner, "lock" to Any()))
                 UltraRuntimeClient::class.java.getDeclaredField(name).apply { isAccessible = true }.set(c, value)
         }
     }
@@ -32,9 +32,11 @@ class UltraPolicyToolsAdmissionTest {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val writes = AtomicInteger()
+        val reads = AtomicInteger()
         val admissions = AtomicInteger()
         val commands = mutableSetOf<String>()
-        val holder = client({ entered.countDown(); check(release.await(10, TimeUnit.SECONDS)); false })
+        val holder = client()
+        val readFailure = NativeReceipt.bridgeFailure("get_su_auth_list", "ERR_TEST_CHANNEL", null, -19999)
         val writer = client(runner = RootScriptRunner { script ->
             writes.incrementAndGet()
             val shell = listOf("/bin/sh", "C:/Program Files/Git/bin/bash.exe").first { File(it).canExecute() }
@@ -44,15 +46,28 @@ class UltraPolicyToolsAdmissionTest {
         })
         val worker = Executors.newSingleThreadExecutor()
         try {
-            val pending = worker.submit<NativeReceipt> { holder.suAuthList() }
+            val pending = worker.submit<NativeReceipt> {
+                UltraRuntimeClient::class.java.getDeclaredMethod("callWithIdentity", String::class.java,
+                    kotlin.jvm.functions.Function0::class.java).apply { isAccessible = true }
+                    .invoke(holder, "get_su_auth_list", { ->
+                        reads.incrementAndGet()
+                        entered.countDown(); check(release.await(10, TimeUnit.SECONDS))
+                        readFailure.raw
+                    }) as NativeReceipt
+            }
             assertTrue(entered.await(2, TimeUnit.SECONDS))
             val failure = UltraPolicyBackendDeployment.prepareTools(reports, { script ->
                 admissions.incrementAndGet()
                 commands += script
                 writer.runRootCommand(script)
             }, ::decode)
+            assertFalse("The unrelated JNI read must remain blocked during publication", pending.isDone)
             release.countDown()
-            assertEquals("SDK_IDENTITY_SCOPE_CHANGED", pending.get(2, TimeUnit.SECONDS).sdkError)
+            val read = pending.get(2, TimeUnit.SECONDS)
+            assertEquals(readFailure.sdkError, read.sdkError)
+            assertEquals(-19999, read.sdkErrorCode)
+            assertEquals(readFailure.raw, read.raw)
+            assertEquals(1, reads.get())
             assertNull("A blocked unrelated read aborted an explicit environment repair", failure)
             assertEquals("The publication script must execute exactly once", 1, writes.get())
             assertEquals("An unrelated read must not create a global admission conflict", 1, admissions.get())

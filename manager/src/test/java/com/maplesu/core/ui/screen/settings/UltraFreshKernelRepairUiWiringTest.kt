@@ -10,30 +10,25 @@ class UltraFreshKernelRepairUiWiringTest {
 
     private fun settings() = source("com/maplesu/core/ui/screen/settings/UltraEnvironmentSettings.kt")
 
-    @Test fun freshRepairVisibilityUsesTheObservedKernelProof() {
+    @Test fun versionDisplayReadsTheSdkWithoutAHealthAdmissionProbe() {
         val text = settings()
         val panel = text.substringAfter("class UltraEnvironmentPanel").substringBefore("fun rememberUltraEnvironmentPanel")
-        assertTrue(panel.contains("seed?.kernelRootVerified ?: initialSnapshot.kernelRootVerified"))
-        assertTrue(panel.contains("val observation = UltraEnvironmentProbe.observeFresh(context)"))
-        assertTrue(panel.contains("kernelRootVerified = observation.kernelRootVerified"))
-        assertTrue(panel.contains("kernelRootVerified = merged.kernelRootVerified"))
+        val read = panel.substringAfter("private suspend fun readFacts()").substringBefore("private fun applyFacts(")
+        assertTrue(read.contains("val client = UltraSdkCredentials.client(context, current)"))
+        assertTrue(read.contains("client.installedEnvironmentVersion()"))
+        assertTrue(read.contains("client.environmentState()"))
+        assertFalse(read.contains("UltraEnvironmentProbe.observeFresh("))
+        assertFalse(read.contains("HookRootExecutor"))
+        assertTrue(read.contains("versionReadCompleted = completed"))
+        assertTrue(panel.contains("if (!facts.current()) return"))
+        assertTrue(panel.contains("environmentVersionForDisplay(version, facts.version, facts.versionReadCompleted)"))
         val recovery = text.substringAfter("internal fun environmentRecoveryAction(")
-            .substringBefore("/** A clicked Home result")
-        assertTrue(recovery.contains("diagnosticsOnly || hookEnvironment -> UltraEnvironmentRecoveryAction.NONE"))
-        assertTrue(recovery.contains("state == UltraEnvironmentProbe.State.NotInstalled && kernelRootVerified"))
+            .substringBefore("/** Keep complete errors")
+        assertTrue(recovery.contains("else -> UltraEnvironmentRecoveryAction.RESTORE"))
         assertTrue(recovery.contains("currentEvidence && (state == UltraEnvironmentProbe.State.Fault"))
-        assertTrue(panel.contains("private var currentRepairEvidence by mutableStateOf(false)"))
-        assertTrue(panel.contains("currentRepairEvidence = merged.repairEvidence"))
-        assertTrue(panel.contains("repairEvidence = environmentRepairEvidence(observation)"))
-        assertTrue(panel.contains("scopeCurrent() && environmentReadStillCurrent(observation, publication,"))
-        assertTrue(panel.contains("if (UltraEnvironmentProbe.currentSnapshot() !== repairEvidencePublication)"))
-        assertFalse(panel.contains("UltraEnvironmentProbe.refresh(context"))
-        assertTrue(text.contains("LaunchedEffect(panel, observation) {\n        panel.observeDiagnostic()"))
-        assertTrue(panel.indexOf("val scopeCurrent = captureObservation()") <
-            panel.indexOf("val observation = UltraEnvironmentProbe.observeFresh(context)"))
     }
 
-    @Test fun bothThemesConfirmTheSameProductionRepairAction() {
+    @Test fun bothThemesConfirmTheSelectedProductionRecoveryAction() {
         val text = settings()
         for (name in listOf("UltraEnvironmentSectionMiuix", "UltraEnvironmentRowMaterial")) {
             val row = text.substringAfter("fun $name(").substringBefore("\n@Composable")
@@ -42,8 +37,14 @@ class UltraFreshKernelRepairUiWiringTest {
             assertTrue("$name keeps a neutral manual recovery entry", row.contains("R.string.ui_d_env_restore_title"))
             assertTrue("$name keeps the recovery action", row.contains("R.string.ui_d_env_restore_action"))
         }
-        assertTrue(text.contains("rememberConfirmDialog(onConfirm = { panel.repairEnvironment() })"))
-        assertTrue(text.contains("withContext(Dispatchers.IO) { UltraEnvironmentUpgrade.repairEnvironment(context) }"))
+        val confirmation = text.substringAfter("private fun rememberFaultRepairAction(")
+            .substringBefore("private val UltraEnvironmentPanel.canShowRepair")
+        assertTrue(confirmation.contains("UltraEnvironmentRecoveryAction.RESTORE -> panel.repairEnvironment(fullInstall = true)"))
+        assertTrue(confirmation.contains("UltraEnvironmentRecoveryAction.REPAIR -> panel.repairEnvironment()"))
+        assertTrue(confirmation.contains("UltraEnvironmentRecoveryAction.NONE -> Unit"))
+        val action = text.substringAfter("fun repairEnvironment(").substringBefore("/** Permanent removal")
+        assertTrue(action.contains("if (fullInstall) UltraEnvironmentUpgrade.installBundled(context)"))
+        assertTrue(action.contains("else UltraEnvironmentUpgrade.repairEnvironment(context)"))
     }
 
     @Test fun precomposedSettingsOnlyClearsTheDiagnosticItActuallyHeld() {

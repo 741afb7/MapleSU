@@ -9,6 +9,7 @@
 #include <linux/mm.h>
 #include <linux/mutex.h>
 #include <linux/preempt.h>
+#include <linux/printk.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -19,6 +20,14 @@
 #include "manager_early_fixed.h"
 #include "protected_install_kernel.h"
 #include "manager_dynamic_layout.h"
+#ifdef MSU_BOOT_SDK_NATIVE
+#include <linux/fdtable.h>
+#include <linux/nospec.h>
+#include <linux/sched/signal.h>
+#include <linux/uaccess.h>
+#include <asm/ptrace.h>
+#include "manager_credential_profile.h"
+#endif
 
 static DEFINE_MUTEX(msu_installation_lock);
 /* Not cleared by an unpublished-state discard: no epoch is reused this boot. */
@@ -39,6 +48,7 @@ static struct {
     u64 helper_service;
     u32 helper_epoch, helper_leases;
     bool helper_admission, helper_closed;
+    bool enrollment_observed;
     bool ready;
 } installation;
 
@@ -248,22 +258,36 @@ static int msu_installation_commit(const maplesu_installation_state_v3 *value, s
     memcpy(path + 6, installation.value.name, 16);
     path[22] = 0;
     directory = msu_kernel_open_installation_path(path, true);
-    if (IS_ERR(directory)) return PTR_ERR(directory);
+    if (IS_ERR(directory)) {
+        pr_err("[SDK-INSTALL-FIRST] stage=commit-dir-open rc=%ld\n", PTR_ERR(directory));
+        return PTR_ERR(directory);
+    }
     error = vfs_getattr(&MSU_DYN_FIELD(directory, file, f_path), &stat, STATX_BASIC_STATS, AT_STATX_SYNC_AS_STAT);
-    if (error) goto drop_directory;
+    if (error) {
+        pr_err("[SDK-INSTALL-FIRST] stage=commit-dir-getattr rc=%d\n", error);
+        goto drop_directory;
+    }
     if (__kuid_val(stat.uid) || !S_ISDIR(stat.mode) || stat.mode & 0077 ||
         stat.ino != value->inode || huge_encode_dev(stat.dev) != value->device) {
         error = -ESTALE;
         goto drop_directory;
     }
     count = msu_kernel_read_installation_record(directory, &disk, sizeof(disk));
-    if (count < 0) { error = count; goto drop_directory; }
+    if (count < 0) {
+        error = count;
+        pr_err("[SDK-INSTALL-FIRST] stage=commit-install-getxattr rc=%d\n", error);
+        goto drop_directory;
+    }
     if (count != sizeof(disk) || memcmp(&disk, &value->record, sizeof(disk))) {
         error = -ESTALE; goto drop_directory;
     }
     memcpy(path + 22, "/init", 6);
     helper = msu_kernel_open_installation_path(path, false);
-    if (IS_ERR(helper)) { error = PTR_ERR(helper); goto drop_directory; }
+    if (IS_ERR(helper)) {
+        error = PTR_ERR(helper);
+        pr_err("[SDK-INSTALL-FIRST] stage=commit-helper-open rc=%d\n", error);
+        goto drop_directory;
+    }
     if (__kuid_val(MSU_DYN_FIELD(msu_dynamic_file_inode(helper), inode, i_uid)) || !S_ISREG(MSU_DYN_FIELD(msu_dynamic_file_inode(helper), inode, i_mode)) ||
         MSU_DYN_FIELD(msu_dynamic_file_inode(helper), inode, i_mode) & 0077 || MSU_DYN_FIELD(msu_dynamic_file_inode(helper), inode, i_nlink) != 1) {
         error = -EPERM;
@@ -274,9 +298,16 @@ static int msu_installation_commit(const maplesu_installation_state_v3 *value, s
         goto drop_helper;
     }
     error = deny_write_access(helper);
-    if (error) goto drop_helper;
+    if (error) {
+        pr_err("[SDK-INSTALL-FIRST] stage=commit-deny-write rc=%d\n", error);
+        goto drop_helper;
+    }
     error = msu_installation_guard(directory, value->record.generation, 1);
-    if (error) { allow_write_access(helper); goto drop_helper; }
+    if (error) {
+        pr_err("[SDK-INSTALL-FIRST] stage=commit-guard rc=%d\n", error);
+        allow_write_access(helper);
+        goto drop_helper;
+    }
     msu_installation_drop_files();
     installation.directory = directory;
     installation.helper = helper;
@@ -522,6 +553,201 @@ out:
     return error;
 }
 
+#ifdef MSU_BOOT_SDK_NATIVE
+/* This lease starts before the image exists in current->mm. It shares the
+ * installation drain, without inventing an EARLY_HELPER service or epoch. */
+static int msu_installation_bootstrap_acquire(struct file *executable,
+    struct msu_installation_helper_lease **output, u32 *effects)
+{
+    struct msu_installation_helper_lease *lease;
+    int error;
+    *output = NULL;
+    *effects = 0;
+    lease = kzalloc(sizeof(*lease), GFP_KERNEL);
+    if (!lease) return -ENOMEM;
+    mutex_lock(&msu_installation_lock);
+    if (!installation.ready || installation.value.flags || installation.helper_closed) {
+        error = -ESTALE; goto out;
+    }
+    if (!installation.helper && !installation.value.record.active) {
+        /* Only a valid active disk record can enroll. A retained revoked
+         * generation is never made active again by this exec path. */
+        error = msu_installation_enroll(executable, effects);
+        if (error) goto out;
+    }
+    if (!installation.value.record.active || !installation.helper || !installation.directory ||
+        msu_dynamic_file_inode(executable) != msu_dynamic_file_inode(installation.helper)) {
+        error = -EPERM; goto out;
+    }
+    error = msu_installation_revalidate();
+    if (error) { msu_installation_observed_stale(effects); goto out; }
+    if (installation.helper_leases == ~0U) { error = -EOVERFLOW; goto out; }
+    error = deny_write_access(installation.helper);
+    if (error) goto out;
+    lease->host = installation.value.host;
+    memcpy(lease->generation, installation.value.record.generation, 16);
+    lease->directory = msu_dynamic_get_file(installation.directory);
+    lease->helper = msu_dynamic_get_file(installation.helper);
+    lease->executable = msu_dynamic_get_file(executable);
+    ++installation.helper_leases;
+    *output = lease;
+    mutex_unlock(&msu_installation_lock);
+    return 0;
+out:
+    mutex_unlock(&msu_installation_lock);
+    kfree(lease);
+    return error;
+}
+static int msu_installation_bootstrap_validate(struct msu_installation_helper_lease *lease)
+{
+    int error = 0;
+    mutex_lock(&msu_installation_lock);
+    if (!installation.ready || !msu_installation_host(lease->host) ||
+        !installation.value.record.active || installation.value.flags || installation.helper_closed ||
+        !installation.helper_leases || lease->service || lease->epoch ||
+        installation.directory != lease->directory || installation.helper != lease->helper ||
+        memcmp(lease->generation, installation.value.record.generation, 16)) error = -ESTALE;
+    mutex_unlock(&msu_installation_lock);
+    return error;
+}
+/* Detach only our own fd. Native exec closes CLOEXEC on success; a number
+ * reused by kernel work must never be closed as if it were still our file. */
+static void msu_installation_bootstrap_close_fd(int fd, struct file *owned)
+{
+    struct files_struct *files = MSU_DYN_FIELD(current, task_struct, files);
+    struct fdtable *table;
+    struct file *detached = NULL;
+    unsigned int max_fds;
+    if (!files || fd < 0) return;
+    spin_lock(&MSU_DYN_FIELD(files, files_struct, file_lock));
+    table = rcu_dereference_protected(MSU_DYN_FIELD(files, files_struct, fdt), 1);
+    max_fds = MSU_DYN_FIELD(table, fdtable, max_fds);
+    if ((unsigned int)fd < max_fds &&
+        rcu_dereference_raw(MSU_DYN_FIELD(table, fdtable, fd)[array_index_nospec(fd, max_fds)]) == owned) {
+        detached = owned;
+        rcu_assign_pointer(MSU_DYN_FIELD(table, fdtable, fd)[fd], NULL);
+        __clear_bit(fd, MSU_DYN_FIELD(table, fdtable, open_fds));
+        __clear_bit(fd / BITS_PER_LONG, MSU_DYN_FIELD(table, fdtable, full_fds_bits));
+        __clear_bit(fd, MSU_DYN_FIELD(table, fdtable, close_on_exec));
+        if ((unsigned int)fd < MSU_DYN_FIELD(files, files_struct, next_fd))
+            MSU_DYN_FIELD(files, files_struct, next_fd) = fd;
+    }
+    spin_unlock(&MSU_DYN_FIELD(files, files_struct, file_lock));
+    if (detached) filp_close(detached, files);
+}
+static bool msu_installation_bootstrap_current(struct mm_struct *mm,
+    u64 exec_id, const struct cred *cred)
+{
+    return MSU_DYN_FIELD(current, task_struct, mm) == mm &&
+        READ_ONCE(MSU_DYN_FIELD(current, task_struct, self_exec_id)) == exec_id &&
+        msu_dynamic_current_cred() == cred && msu_dynamic_current_real_cred() == cred;
+}
+bool msu_installation_bootstrap_execve(const void *args,
+    long (*original)(const void *), long *result)
+{
+    const struct pt_regs *native = args;
+    struct pt_regs redirect;
+    struct msu_installation_helper_lease *lease = NULL;
+    struct file *executable, *executed = NULL;
+    struct mm_struct *mm = NULL;
+    const struct cred *before = NULL, *applied = NULL, *actual;
+    struct cred *prepared = NULL;
+    char expected[28], path[28], fd_path[32];
+    unsigned long stack;
+    u64 exec_id = 0;
+    u32 effects = 0;
+    int fd = -1, length, error;
+    if (!args || !original || !result || !msu_runtime_layout_ready() ||
+        !in_task() || in_atomic() || irqs_disabled()) return false;
+    if (msu_dynamic_current_user_ns() != &init_user_ns ||
+        __kuid_val(msu_dynamic_current_uid()) || __kuid_val(msu_dynamic_current_euid())) return false;
+    mutex_lock(&msu_installation_lock);
+    if (!installation.ready) { mutex_unlock(&msu_installation_lock); return false; }
+    memcpy(expected, "/data/", 6);
+    memcpy(expected + 6, installation.value.name, 16);
+    memcpy(expected + 22, "/init", 6);
+    mutex_unlock(&msu_installation_lock);
+    if (strncpy_from_user(path, (void __user *)untagged_addr(native->regs[0]), sizeof(path)) != 27 ||
+        memcmp(path, expected, sizeof(path))) return false;
+    *result = -EPERM;
+    if (msu_dynamic_current_cred() != msu_dynamic_current_real_cred()) goto report;
+    if (!MSU_DYN_FIELD(current, task_struct, files) ||
+        atomic_read(&MSU_DYN_FIELD(MSU_DYN_FIELD(current, task_struct, files), files_struct, count)) != 1) {
+        *result = -EBUSY; goto report;
+    }
+    executable = msu_kernel_open_installation_path(expected, false);
+    if (IS_ERR(executable)) { *result = PTR_ERR(executable); goto report; }
+    error = msu_installation_bootstrap_acquire(executable, &lease, &effects);
+    fput(executable);
+    if (error) { *result = error; goto report; }
+    mm = MSU_DYN_FIELD(current, task_struct, mm);
+    if (!mm) { *result = -ESRCH; goto out; }
+    msu_dynamic_mmgrab(mm);
+    exec_id = READ_ONCE(MSU_DYN_FIELD(current, task_struct, self_exec_id));
+    before = msu_dynamic_get_current_cred();
+    if (exec_id == ~0ULL) { *result = -EOVERFLOW; goto out; }
+    fd = get_unused_fd_flags(O_CLOEXEC);
+    if (fd < 0) { *result = fd; goto out; }
+    fd_install(fd, msu_dynamic_get_file(lease->executable));
+    length = snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
+    stack = (unsigned long)untagged_addr(native->sp) - ALIGN(length + 1, 16);
+    if (copy_to_user((void __user *)stack, fd_path, length + 1)) { *result = -EFAULT; goto out; }
+    prepared = prepare_creds();
+    if (!prepared) { *result = -ENOMEM; goto out; }
+    error = msu_native_root_prepare(prepared);
+    if (error) { *result = error; goto out; }
+    error = msu_installation_bootstrap_validate(lease);
+    if (!error && !msu_installation_bootstrap_current(mm, exec_id, before)) error = -ESTALE;
+    if (error) { *result = error; goto out; }
+    applied = msu_dynamic_get_cred(prepared);
+    commit_creds(prepared);
+    prepared = NULL; /* commit consumed its unpublished reference. */
+    if (!msu_installation_bootstrap_current(mm, exec_id, applied)) {
+        *result = -ESTALE; goto fatal;
+    }
+    /* The fd pins the authenticated image through native pathname resolution.
+     * argv/env remain exact; AT_EXECFN is the /proc/self/fd pathname. The
+     * helper locates itself through /proc/self/exe, which resolves this inode. */
+    redirect = *native;
+    redirect.regs[0] = stack;
+    *result = original(&redirect);
+    if (*result < 0) {
+        if (!msu_installation_bootstrap_current(mm, exec_id, applied)) goto fatal;
+        commit_creds((struct cred *)msu_dynamic_get_cred(before));
+        if (!msu_installation_bootstrap_current(mm, exec_id, before)) goto fatal;
+        goto out;
+    }
+    actual = msu_dynamic_current_cred();
+    executed = get_task_exe_file(current);
+    if (!MSU_DYN_FIELD(current, task_struct, mm) || MSU_DYN_FIELD(current, task_struct, mm) == mm ||
+        READ_ONCE(MSU_DYN_FIELD(current, task_struct, self_exec_id)) != exec_id + 1 ||
+        actual != msu_dynamic_current_real_cred() || __kuid_val(MSU_DYN_FIELD(actual, cred, uid)) ||
+        __kuid_val(MSU_DYN_FIELD(actual, cred, euid)) ||
+        MSU_DYN_FIELD(actual, cred, group_info) != MSU_DYN_FIELD(applied, cred, group_info) ||
+        !executed || msu_dynamic_file_inode(executed) != msu_dynamic_file_inode(lease->executable) ||
+        !path_equal(&MSU_DYN_FIELD(executed, file, f_path), &MSU_DYN_FIELD(lease->executable, file, f_path)) ||
+        msu_installation_bootstrap_validate(lease)) {
+        *result = -ESTALE; goto fatal;
+    }
+    goto out;
+fatal:
+    /* Native exec knows nothing about this private post-exec binding failure.
+     * Never return the new image or an unrestorable subject to userspace. */
+    force_sig(SIGKILL);
+out:
+    if (executed) fput(executed);
+    if (prepared) abort_creds(prepared);
+    msu_installation_bootstrap_close_fd(fd, lease->executable);
+    msu_dynamic_put_cred(applied);
+    msu_dynamic_put_cred(before);
+    if (mm) msu_dynamic_mmdrop(mm);
+    msu_installation_helper_put(lease);
+report:
+    pr_info("[MSU-BOOT] stage=helper-exec-subject rc=%ld effects=%u\n", *result, effects);
+    return true;
+}
+#endif
+
 static bool msu_installation_boot(const char boot[40])
 {
     unsigned int i;
@@ -539,6 +765,7 @@ int msu_installation_vendor(u64 action, u64 index,
     struct file *executable;
     maplesu_installation_record_v3 next;
     int error = 0;
+    bool report_enrollment = false;
     if (!value || !effects) return -EINVAL;
     if (!msu_runtime_layout_ready()) return -EAGAIN;
     if (msu_dynamic_current_user_ns() != &init_user_ns || __kuid_val(msu_dynamic_current_uid()) ||
@@ -552,6 +779,8 @@ int msu_installation_vendor(u64 action, u64 index,
         /* The existing boot helper can enroll only its exact protected inode.
          * Namespace comes from Image; generation comes from the held root-only
          * directory xattr. No caller-supplied path or package is trusted. */
+        report_enrollment = !installation.enrollment_observed;
+        installation.enrollment_observed = true;
         error = msu_installation_enroll(executable, effects);
         if (error) goto out;
     }
@@ -600,6 +829,10 @@ int msu_installation_vendor(u64 action, u64 index,
     value->revision = installation.value.revision;
     *effects |= MAPLESU_EFFECT_COMMITTED;
 out:
+    if (report_enrollment)
+        pr_info("[MSU-BOOT] stage=helper-enroll-first pid=%d rc=%d effects=%u active=%u\n",
+            MSU_DYN_FIELD(current, task_struct, pid), error, *effects,
+            installation.value.record.active);
     mutex_unlock(&msu_installation_lock);
     fput(executable);
     /* The authenticated boot initializer needs the real producer result before

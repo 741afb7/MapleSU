@@ -11,11 +11,8 @@ import com.maplesu.core.ui.navigation3.WebUiOpenOrigin
 import com.maplesu.core.ui.navigation3.WebUiOpenPolicy
 import com.maplesu.core.ui.navigation3.WebUiOpenRequest
 import com.maplesu.core.ui.webui.ModuleWebUIActivity
-import dev.maplesu.manager.ModuleArchiveInspector.ModuleType
 import dev.maplesu.manager.liteweb.LiteWebProxyBase
 import dev.maplesu.manager.modules.compat.UltraModuleAction
-import dev.maplesu.manager.modules.compat.UltraModuleCompatibilityGate
-import dev.maplesu.manager.modules.compat.UltraModuleDeviceFacts
 import dev.maplesu.manager.modules.compat.UltraModuleEvent
 import dev.maplesu.manager.modules.compat.UltraModuleEvidenceRecordResult
 import dev.maplesu.manager.modules.compat.UltraModuleGateEvidenceLog
@@ -41,14 +38,12 @@ import dev.maplesu.manager.modules.webui.WebUiOpenResult
 import dev.maplesu.manager.modules.webui.WebUiOpenSpec
 import dev.maplesu.manager.modules.webui.WebUiRoute
 import dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe
-import dev.maplesu.manager.runtime.ultra.UltraEnvironmentAutoSetup
 import dev.maplesu.manager.runtime.ultra.UltraSdkCredentials
 import dev.maplesu.manager.soter.SoterLane
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import dev.maplesu.manager.workmode.ModeRuntime
 import java.io.File
@@ -69,14 +64,8 @@ object ModuleWebUiLauncher {
     private const val PROBE_INTERVAL_MS = 180L
     private const val MODULE_INFO_SEED_MAX_CHARS = 8 * 1024
 
-    /** 与 `MapleSuModuleBackend` 相同的 catalog 根目录（安装事务写的安装记录在这里）。 */
-    private const val CATALOG_DIR = "module-catalog"
-
     /** 与 `MapleSuModuleBackend` 相同的证据文件：逐行 JSONL，只 append。 */
     private const val EVIDENCE_FILE = "ultra-module-evidence.jsonl"
-
-    /** 安装记录里取不到 Report 时的稳定原因码（证据不足，不拦）。 */
-    private const val CATALOG_REPORT_MISSING = "CATALOG_REPORT_MISSING"
 
     /**
      * 单飞状态必须是对象级（跨调用复用）：每次 `openDetailed` 新建一个就退化成
@@ -89,14 +78,9 @@ object ModuleWebUiLauncher {
     /** `maplesu:<id32>` → `<id32>`；不是环境模块就原样返回，绝不猜。 */
     fun id32Of(id: String): String = ModuleWebUiPlan.moduleId32(id)
 
-    /**
-     * 已验证的 Ultra 模块保留打开入口；临时探测失败由下一次点击实时重试。
-     * 这里只读缓存和配对身份，不在列表布局时调用 SDK。
-     */
+    /** A declared Ultra WebUI can be submitted directly to the SDK. */
     fun isAvailable(module: Module, context: Context = ksuApp): Boolean =
-        isUltraModuleId(module.id) && module.hasWebUi &&
-            (UltraEnvironmentProbe.currentSnapshot(context).state == UltraEnvironmentProbe.State.Running ||
-                UltraEnvironmentProbe.usesUltraBackend(context))
+        isUltraModuleId(module.id) && module.hasWebUi
 
     /**
      * 打开模块 WebUI。
@@ -145,13 +129,6 @@ object ModuleWebUiLauncher {
         evidenceSink: ((UltraModuleEvent) -> Unit)? = null,
         probeBudgetMillis: Long = READY_DEADLINE_MS,
         probeIntervalMillis: Long = PROBE_INTERVAL_MS,
-        environmentProbe: (Context) -> Boolean = {
-            // Reuse the observed state without adding a foreground root query.
-            // Backend identity alone does not prove the SDK environment started.
-            if (UltraEnvironmentProbe.usesUltraBackend(it))
-                UltraEnvironmentProbe.currentSnapshot(it).state == UltraEnvironmentProbe.State.Running
-            else UltraEnvironmentProbe.refresh(it, force = false) == UltraEnvironmentProbe.State.Running
-        },
         moduleInfo: Module? = null,
     ): WebUiFailure? = withContext(Dispatchers.IO) {
         val app = context.applicationContext
@@ -166,8 +143,7 @@ object ModuleWebUiLauncher {
 
         val moduleInfoJson = moduleInfo?.takeIf { it.id == moduleId }?.webUiInfoJson
         val isPro = ModuleWebUiPlan.isUltraModuleId(moduleId)
-        val running = if (isPro) runCatching { environmentProbe(app) }.getOrDefault(false)
-        else UltraEnvironmentProbe.currentSnapshot(app).state == UltraEnvironmentProbe.State.Running
+        val running = UltraEnvironmentProbe.currentSnapshot(app).state == UltraEnvironmentProbe.State.Running
         val liteBase = if (!running) runCatching { litewebBaseProvider(app) }.getOrNull() else null
         val route = ModuleWebUiPlan.routeFor(
             hasWebUi = true,
@@ -189,7 +165,7 @@ object ModuleWebUiLauncher {
                 else (sdkOpenRunner ?: defaultSdkOpenRunner(app)).open(target)
             },
             probe = httpReadyProbe ?: defaultHttpReadyProbe(probeBudgetMillis, probeIntervalMillis),
-            gate = compatibilityCheck ?: defaultCompatibilityCheck(app),
+            gate = compatibilityCheck ?: defaultCompatibilityCheck(),
             onStage = { event -> recordStage(sink, event) },
             flights = openFlights,
             pageOpen = { ready ->
@@ -199,18 +175,6 @@ object ModuleWebUiLauncher {
                     fail(WebUiFailureReason.SDK_REJECTED, "SDK_CREDENTIAL_SCOPE_CHANGED")
                 } else if (url == null) fail(WebUiFailureReason.PORT_MISSING, "port=${ready.port}")
                 else launch(app, url, id32, moduleName, route, ready.moduleDir, moduleInfoJson, sessionRevision, currentOwner)
-            },
-            prepareEnvironment = if (!isPro || running) null else suspend {
-                if (UltraEnvironmentProbe.isSafeMode(app)) {
-                    fail(WebUiFailureReason.ENVIRONMENT_NOT_RUNNING, "ULTRA_SAFE_MODE_ACTIVE")
-                } else {
-                    val prepared = UltraEnvironmentAutoSetup.ensure(app) {
-                        openContext.isActive && ModeRuntime.activation === activation
-                    }
-                    openContext.ensureActive()
-                    if (prepared.installed) null
-                    else fail(WebUiFailureReason.ENVIRONMENT_NOT_RUNNING, prepared.reason)
-                }
             },
         )
 
@@ -310,80 +274,9 @@ object ModuleWebUiLauncher {
         return null
     }
 
-    // ------------------------------------------------------- P0 兼容门（OPEN_WEBUI 动作）
-
-    /**
-     * 默认兼容门：用安装记录里的 `Report` 身份 + 本机设备事实判 `OPEN_WEBUI`。
-     *
-     * 输入来源：
-     *  - `Report`：`ModuleCatalog(filesDir/module-catalog).get(MAPLESU, id32)` —— 安装时留下的
-     *    记录（`readEntry` 会重新 inspect 归档，所以 `nativePayloadSha256` 也在）；
-     *  - 设备事实：`UltraModuleDeviceFacts.read(client)`（内核 release 读 procfs，SDK 版本走只读
-     *    `get_sdk_version` 探针，**不是**模块执行入口）。
-     *
-     * 取不到时：**证据不足**（`EVIDENCE_GAP`），不拦，但原因码写进日志/证据；不把「没有记录」
-     * 当成「已确认不兼容」，也不当成「已兼容」。
-     *
-     * 判定器自己抛异常同样按证据不足处理：门坏了不能让打开动作崩溃，也不能被读成放行已核实。
-     */
-    private fun defaultCompatibilityCheck(app: Context): WebUiCompatibilityCheck =
-        WebUiCompatibilityCheck { id32 ->
-            runCatching { compatibilityVerdict(app, id32) }.getOrElse { error ->
-                Log.w(TAG, "webui gate failed module=$id32 class=${error.javaClass.simpleName}")
-                WebUiGateVerdict(
-                    blocked = false,
-                    decision = WebUiGateVerdict.DECISION_EVIDENCE_GAP,
-                    reasonCodes = listOf("GATE_EVALUATION_FAILED"),
-                    detail = "gate=error class=${error.javaClass.simpleName}",
-                )
-            }
-        }
-
-    private fun compatibilityVerdict(app: Context, id32: String): WebUiGateVerdict {
-        val entry = runCatching {
-            ModuleCatalog(File(app.filesDir, CATALOG_DIR)).get(ModuleType.MAPLESU, id32)
-        }.getOrNull()
-        val report = entry?.report
-        if (report == null) {
-            Log.i(TAG, "webui gate module=$id32 evidence-gap code=$CATALOG_REPORT_MISSING")
-            return WebUiGateVerdict(
-                blocked = false,
-                decision = WebUiGateVerdict.DECISION_EVIDENCE_GAP,
-                reasonCodes = listOf(CATALOG_REPORT_MISSING),
-                detail = "gate=${WebUiGateVerdict.DECISION_EVIDENCE_GAP} record=missing code=$CATALOG_REPORT_MISSING",
-            )
-        }
-
-        val facts = UltraModuleDeviceFacts.read(UltraSdkCredentials.client(app))
-        val verdict = UltraModuleCompatibilityGate.evaluate(
-            UltraModuleCompatibilityGate.identityFrom(report),
-            facts,
-            UltraModuleAction.OPEN_WEBUI,
-        )
-        val codes = verdict.reasonCodes
-        val machine = "gate=${verdict.decision.name} record=${verdict.matchedRecordId ?: "none"} " +
-            "codes=${codes.joinToString(",")}"
-        Log.i(TAG, "webui gate module=$id32 decision=${verdict.decision.name} codes=$codes")
-
-        if (!verdict.blocksNativeExecution) {
-            return WebUiGateVerdict(
-                blocked = false,
-                decision = verdict.decision.name,
-                reasonCodes = codes,
-                detail = machine,
-            )
-        }
-        return WebUiGateVerdict(
-            blocked = true,
-            failure = WebUiFailure(
-                WebUiFailureReason.BLOCKED_INCOMPATIBLE,
-                UltraModuleCompatibilityGate.blockingText(verdict) +
-                    if (codes.isEmpty()) "" else " codes=${codes.joinToString(",")}",
-            ),
-            decision = verdict.decision.name,
-            reasonCodes = codes,
-            detail = machine,
-        )
+    /** Submit the explicit request; the SDK receipt decides whether its WebUI can open. */
+    private fun defaultCompatibilityCheck(): WebUiCompatibilityCheck = WebUiCompatibilityCheck {
+        WebUiGateVerdict.permit(WebUiGateVerdict.DECISION_UNKNOWN, detail = "sdk=user_requested")
     }
 
     // -------------------------------------------------------- 生命周期证据（§4.3 / §5.2）

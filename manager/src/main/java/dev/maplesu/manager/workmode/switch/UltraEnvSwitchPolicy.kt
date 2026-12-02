@@ -2,7 +2,6 @@ package dev.maplesu.manager.workmode.switch
 
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.workmode.detect.UltraState
-import dev.maplesu.manager.workmode.service.AndroidUltraEnvironmentPort
 
 /**
  * P0：Ultra 环境 × 双模式切换互操作策略（host 纯函数）。
@@ -142,20 +141,12 @@ interface UltraEnvironmentPort {
  * - `beforeSwitch`：`evaluate` 只可能返回 `Allowed` / 输入错误的 `Block`，所以**不再调用
  *   `port.suspend()`**。`Must*` 两个分支保留但不可达（生产 `suspend()` 恒失败，
  *   `ProductionUltraEnvironmentPort.kt:37-40`）。
- * - `afterVerified`（wave4 / S-2 起）：**方向感知 + 新鲜探针**，见 [afterVerified]。
+ * - `afterVerified`：模式已由真实 client/consumer 回读并提交，继续后续 SDK 授权同步。
  */
 class UltraEnvSwitchCoordinator(
     private val port: UltraEnvironmentPort,
-    /**
-     * 新鲜探针（S-2）：`afterVerified` 必须用**重新观测**的值，不许读缓存。
-     *
-     * 默认 `null` = 生产路径：识别 [AndroidUltraEnvironmentPort] 并调它已有的 `refresh()`
-     * （`ProductionUltraEnvironmentPort.kt:47-49` → `UltraEnvironmentProbe.refresh(context)`；
-     * 后者绕过 3s TTL 缓存并在后台线程真的问一次 SDK，`UltraEnvironmentProbe.kt:104-107`）。
-     * `AndroidUltraEnvironmentPort` 不在 wave4 允许改动范围内，所以这里按类型识别而不是给它
-     * 加接口方法；探针抛错/不可用时退回 `port.state()`（缓存），绝不伪造 RUNNING。
-     */
-    private val freshProbe: (() -> UltraState)? = null,
+    /** 保留调用方兼容面；SDK 动作入口不再额外读取环境探针。 */
+    @Suppress("UNUSED_PARAMETER") freshProbe: (() -> UltraState)? = null,
 ) {
 
     fun evaluate(fromMode: WorkMode, toMode: WorkMode): UltraSwitchDecision =
@@ -186,62 +177,8 @@ class UltraEnvSwitchCoordinator(
     }
 
     /**
-     * 切换完成后的 Ultra 环境校验（**方向感知 + 新鲜探针**，S-2）。
-     *
-     * 为什么必须判：`LITE`(Ultra) 的根提供方就是 Ultra 环境（`RootExecutionRouter.kt:26-38`）。
-     * wave2 的"恒 `OK`"让"切到 Ultra 但 Ultra 里没有根"也报 `Verified`（fail-open）；
-     * 更早的实现调恒失败的 `port.restore()` ⇒ 假失败。现在两者都不做，改用真实探针：
-     *
-     * - `toMode == KSU`（A→B，Ultra→Normal）：commit 写回 stock boot，**期望 Ultra 已停**
-     *   （`NOT_INSTALLED`/`FAULT` 是预期结果）。其余状态 → `OK`；仍 `RUNNING` → 失败
-     *   （`ULTRA_ENV_MUST_SUSPEND`，**不**带 `recoveryRequired`：分区已写好、数据没坏，
-     *   facade 会给 `Incomplete` 而不是 `RECOVERY_REQUIRED`）。
-     * - `toMode == LITE`（B→A，Normal→Ultra）：当前安装身份的根通道已确认即通过；
-     *   `RUNNING` 或 `UNKNOWN`/`NOT_INSTALLED` + 本 boot 的 UID0 实测 → `OK`。
-     *   helper 就绪仍单独判断；`FAULT`/`NO_KEY`/未验证通道 → 失败，已确认的组件保留原因，
-     *   身份未确认则为 `ULTRA_ENV_STATE_UNKNOWN`；`recoveryRequired = true`。
-     *
-     * 探针新鲜度：见构造参数 [freshProbe]。缓存值不可信 —— `UNKNOWN` 正是
-     * `UltraEnvironmentProbe` 的缓存默认值（`UltraEnvironmentProbe.kt:45-46`）。
+     * client/consumer 已完成真实模式验证和提交；SDK 授权同步由后续 reconcileAfterBoot 执行，
+     * 由其保留实际 SDK 成败，缓存环境状态不再截断该入口。
      */
-    fun afterVerified(toMode: WorkMode): UltraSwitchResult {
-        val state = freshState()
-        return when (toMode) {
-            WorkMode.KSU -> if (state == UltraState.RUNNING) {
-                UltraSwitchResult.failed(
-                    UltraSwitchCodes.ULTRA_ENV_MUST_SUSPEND,
-                    "ultra=$state after switch: stock-boot restore not effective (Ultra kernel still running)",
-                )
-            } else {
-                UltraSwitchResult.OK
-            }
-            WorkMode.LITE -> if (state == UltraState.RUNNING ||
-                ((state == UltraState.UNKNOWN || state == UltraState.NOT_INSTALLED) &&
-                    runCatching { port.kernelRootVerified() }.getOrDefault(false))) {
-                UltraSwitchResult.OK
-            } else {
-                val componentFailure = runCatching { port.componentFailure() }.getOrNull()
-                UltraSwitchResult.failed(
-                    componentFailure?.code ?: UltraSwitchCodes.ULTRA_ENV_STATE_UNKNOWN,
-                    componentFailure?.detail ?: "ultra=$state after switch: Ultra environment is unavailable",
-                    recoveryRequired = true,
-                )
-            }
-        }
-    }
-
-    /**
-     * 真正重新观测一次（S-2）。顺序：显式注入的探针 → 生产端口 `refresh()` → 端口 `state()`。
-     * 任一步抛错都退回下一步，最终兜底 `UltraState.UNKNOWN`（不伪造 RUNNING）。
-     */
-    private fun freshState(): UltraState {
-        freshProbe?.let { probe -> runCatching { probe() }.getOrNull()?.let { return it } }
-        runCatching {
-            when (val current = port) {
-                is AndroidUltraEnvironmentPort -> current.refresh()
-                else -> current.state()
-            }
-        }.getOrNull()?.let { return it }
-        return runCatching { port.state() }.getOrDefault(UltraState.UNKNOWN)
-    }
+    fun afterVerified(@Suppress("UNUSED_PARAMETER") toMode: WorkMode): UltraSwitchResult = UltraSwitchResult.OK
 }

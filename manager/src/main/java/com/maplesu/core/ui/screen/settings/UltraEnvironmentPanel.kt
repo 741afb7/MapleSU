@@ -1,11 +1,8 @@
 package com.maplesu.core.ui.screen.settings
 
 import android.content.Context
-import android.widget.Toast
-import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +14,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.maplesu.core.R
+import com.maplesu.core.ui.component.OperationErrors
+import dev.maplesu.manager.runtime.ultra.UltraSdkLogging
 import dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe
 import dev.maplesu.manager.runtime.ultra.UltraEnvironmentUpgrade
 import dev.maplesu.manager.runtime.ultra.UltraEnvFacts
@@ -32,11 +31,16 @@ import dev.maplesu.manager.workmode.ModeActivation
 import dev.maplesu.manager.workmode.ModeRuntime
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.runtime.BoundedPageRead
+import dev.maplesu.manager.runtime.PageReadDeadline
+import dev.maplesu.manager.runtime.ultra.ULTRA_ENVIRONMENT_ACTION_TIMEOUT_MILLIS
+import dev.maplesu.manager.runtime.ultra.runUltraEnvironmentAction
+import kotlinx.coroutines.runInterruptible
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
@@ -68,8 +72,22 @@ class UltraEnvironmentUpdatePanel internal constructor(
     /** The last actual SDK version is display data, independent of upgrade identity. */
     val version: String?
         get() = installedVersion.takeIf {
-            ModeRuntime.active != WorkMode.KSU && versionActivation === ModeRuntime.activation &&
-                UltraEnvironmentProbe.currentSnapshot().state != UltraEnvironmentProbe.State.NotInstalled
+            ModeRuntime.active != WorkMode.KSU && versionActivation === ModeRuntime.activation
+        }
+
+    private var displayScope by mutableStateOf<String?>(null)
+    private var sdkMissing by mutableStateOf(false)
+    private var bundledSdkVersion by mutableStateOf<String?>(null)
+
+    val installationMissing: Boolean
+        get() = sdkMissing && displayScope != null && versionActivation === ModeRuntime.activation &&
+            ModeRuntime.active != WorkMode.KSU &&
+            displayScope == UltraEnvironmentUpgrade.observationScope(context)
+
+    val bundledVersion: String?
+        get() = bundledSdkVersion.takeIf {
+            displayScope != null && versionActivation === ModeRuntime.activation &&
+                ModeRuntime.active != WorkMode.KSU && displayScope == UltraEnvironmentUpgrade.observationScope(context)
         }
 
     var busy by mutableStateOf(UltraEnvironmentUpgrade.inProgress)
@@ -83,14 +101,10 @@ class UltraEnvironmentUpdatePanel internal constructor(
     var readUnknown by mutableStateOf(true)
         private set
 
-    /** 由首页按 §2.1 与切换事务给出；不允许时不提示更新、也不执行。 */
-    internal var allowed by mutableStateOf(false)
-
     val upgrade: UltraEnvUpgrade
         get() = decided.let { decision ->
             if (observation?.scope != UltraEnvironmentUpgrade.observationScope(context)) return UltraEnvUpgrade.None
-            // 「可升级」与「待确认（可重装）」都受首页裁决约束：不允许时一律不出现。
-            if (!allowed && UltraEnvironmentUpgrade.upgradeAllowed(decision)) UltraEnvUpgrade.None else decision
+            decision
         }
 
     private var reading: Job? = null
@@ -101,9 +115,15 @@ class UltraEnvironmentUpdatePanel internal constructor(
     private var operationRevision = UltraEnvironmentUpgrade.operationFlow.value.completedRevision
 
     internal fun environmentChanged() {
-        if (ModeRuntime.active == WorkMode.KSU || versionActivation !== ModeRuntime.activation ||
-            UltraEnvironmentProbe.currentSnapshot().state == UltraEnvironmentProbe.State.NotInstalled) {
+        if (ModeRuntime.active == WorkMode.KSU || versionActivation !== ModeRuntime.activation) {
+            readGeneration++
+            reading?.cancel()
+            reading = null
+            checking = false
             installedVersion = null
+            sdkMissing = false
+            bundledSdkVersion = null
+            displayScope = null
             lastVersion = null
             versionActivation = ModeRuntime.activation
         }
@@ -111,13 +131,17 @@ class UltraEnvironmentUpdatePanel internal constructor(
 
     internal fun resume() { environmentChanged(); foreground = true; refresh() }
 
-    internal fun operationChanged(operation: UltraEnvironmentUpgrade.OperationState) {
+    internal fun operationChanged(operation: UltraEnvironmentUpgrade.OperationState) =
+        operationChanged(operation, EmptyCoroutineContext)
+
+    private fun operationChanged(operation: UltraEnvironmentUpgrade.OperationState, deadline: CoroutineContext) {
         val completed = operation.completedRevision != operationRevision
         if (operation.inProgress || completed) {
             readGeneration++
             readRequests.incrementAndGet()
             reading?.cancel()
             reading = null
+            checking = false
         }
         if (completed) {
             observationRead.invalidate()
@@ -126,10 +150,12 @@ class UltraEnvironmentUpdatePanel internal constructor(
             last = null
             decided = UltraEnvUpgrade.None
             readUnknown = true
+            sdkMissing = false
+            displayScope = null
         }
         operationRevision = operation.completedRevision
         busy = operation.inProgress || upgrading?.isActive == true
-        if (!busy && foreground) refresh()
+        if (!busy && foreground) refresh(deadline)
     }
 
     internal fun pause() {
@@ -137,9 +163,12 @@ class UltraEnvironmentUpdatePanel internal constructor(
         readGeneration++
         reading?.cancel()
         reading = null
+        checking = false
     }
 
-    fun refresh() {
+    fun refresh() = refresh(EmptyCoroutineContext)
+
+    private fun refresh(deadline: CoroutineContext) {
         environmentChanged()
         if (!foreground || checking || reading?.isActive == true || ModeRuntime.active == WorkMode.KSU) return
         busy = UltraEnvironmentUpgrade.inProgress || upgrading?.isActive == true
@@ -148,13 +177,14 @@ class UltraEnvironmentUpdatePanel internal constructor(
         val request = readRequests.incrementAndGet()
         val activation = ModeRuntime.activation
         readUnknown = true
-        reading = scope.launch {
+        reading = scope.launch(deadline) {
             try {
-                val (readVersion, facts) = readCurrentObservation()
+                val (readVersion, facts) = if (deadline == EmptyCoroutineContext) readCurrentObservation()
+                    else runUltraEnvironmentAction(deadline) { readCurrentObservation() }
                 if (generation != readGeneration || request != readRequests.get() || !foreground ||
                     ModeRuntime.activation !== activation || ModeRuntime.active == WorkMode.KSU) return@launch
                 environmentChanged()
-                if (readVersion != null && UltraEnvironmentProbe.currentSnapshot().state != UltraEnvironmentProbe.State.NotInstalled) {
+                if (readVersion != null) {
                     installedVersion = readVersion
                     lastVersion = activation to readVersion
                 }
@@ -164,6 +194,7 @@ class UltraEnvironmentUpdatePanel internal constructor(
             } catch (error: Exception) {
                 readUnknown = true
                 logReadFailure(error)
+                OperationErrors.report("首页 · SDK版本", UltraSdkLogging.redact(error.toString()))
             }
         }
     }
@@ -171,7 +202,7 @@ class UltraEnvironmentUpdatePanel internal constructor(
     /** One bounded, shared read; lifecycle and operation events request subsequent observations. */
     private suspend fun readCurrentObservation(): Pair<String?, UltraEnvFacts?> =
         observationRead.read(ModeRuntime.activation to UltraEnvironmentUpgrade.observationScope(context)) {
-            if (ModeRuntime.active == WorkMode.LITE) {
+            if (ModeRuntime.active != WorkMode.KSU) {
                 val facts = UltraEnvironmentUpgrade.readFacts(context)
                 facts.installedVersion to facts
             } else {
@@ -185,7 +216,6 @@ class UltraEnvironmentUpdatePanel internal constructor(
     }
 
     private fun readInstalledVersion(): String? {
-        if (UltraEnvironmentProbe.currentSnapshot().state == UltraEnvironmentProbe.State.NotInstalled) return null
         return try {
             val base = UltraRuntimeClient()
             val legacy = if (UltraEnvironmentProbe.currentSnapshot().managerOwnerIdentity == null)
@@ -201,7 +231,7 @@ class UltraEnvironmentUpdatePanel internal constructor(
 
     /** A manual check reads current facts before offering the existing upgrade confirmation. */
     fun checkForUpgrade(onChecked: (UltraEnvUpgrade) -> Unit) {
-        if (!foreground || busy || UltraEnvironmentUpgrade.inProgress || checking || !allowed || ModeRuntime.active != WorkMode.LITE) return
+        if (!foreground || busy || UltraEnvironmentUpgrade.inProgress || checking || ModeRuntime.active == WorkMode.KSU) return
         reading?.cancel()
         val generation = ++readGeneration
         val request = readRequests.incrementAndGet()
@@ -210,25 +240,27 @@ class UltraEnvironmentUpdatePanel internal constructor(
         readUnknown = true
         reading = scope.launch {
             try {
+                var failure: Exception? = null
                 val facts = try {
                     readCurrentObservation().second
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
                     logReadFailure(error)
+                    failure = error
                     null
                 }
                 if (generation != readGeneration || request != readRequests.get() || !foreground ||
-                    ModeRuntime.activation !== activation || ModeRuntime.active != WorkMode.LITE || !allowed) return@launch
+                    ModeRuntime.activation !== activation || ModeRuntime.active == WorkMode.KSU) return@launch
                 if (facts != null) apply(facts)
                 val current = upgrade
                 if (facts == null || facts.readUnknown || readUnknown) {
-                    toast(R.string.ultra_env_update_check_failed)
+                    OperationErrors.report("SDK更新检查", UltraSdkLogging.redact(
+                        failure?.toString() ?: context.getString(R.string.ultra_env_update_check_failed)))
                     return@launch
                 }
-                if (current is UltraEnvUpgrade.None) toast(R.string.ultra_env_update_check_none)
                 onChecked(current)
             } finally {
-                checking = false
+                if (generation == readGeneration) checking = false
             }
         }
     }
@@ -241,11 +273,10 @@ class UltraEnvironmentUpdatePanel internal constructor(
     }
 
     fun startUpgrade() {
-        // Available（同版本新构建）与 Unverified（身份读不到 → 重装写身份）都能点；
-        // 真正写不写由 UltraEnvironmentUpgrade 再核一次事实，这里只是入口。
-        if (busy || !allowed) return
+        if (busy) return
         reading?.cancel()
         reading = null
+        checking = false
         readGeneration++
         readRequests.incrementAndGet()
         observation = null
@@ -255,25 +286,30 @@ class UltraEnvironmentUpdatePanel internal constructor(
         busy = true
         upgrading = scope.launch {
             try {
-                // 离开首页也要让结果落地：标记的撤回必须执行完。
-                val result = withContext(Dispatchers.IO + NonCancellable) {
-                    runCatching { UltraEnvironmentUpgrade.installBundled(context) }
-                        .getOrDefault(UltraEnvironmentUpgrade.Result.FAILED)
+                val result = runUltraEnvironmentAction {
+                    runInterruptible(Dispatchers.IO) { UltraEnvironmentUpgrade.installBundled(context) }
                 }
                 when (result) {
                     UltraEnvironmentUpgrade.Result.SUBMITTED -> Unit
                     UltraEnvironmentUpgrade.Result.FAILED -> {
-                        val reason = UltraEnvironmentUpgrade.persistedFailure(context)
-                        if (!reason.isNullOrBlank()) android.util.Log.w("MapleSUUltraEnvironment",
-                            dev.maplesu.manager.runtime.ultra.UltraSdkLogging.redact("upgrade failed: $reason"))
-                        toast(R.string.ultra_env_update_failed)
+                        OperationErrors.report("SDK升级", UltraSdkLogging.redact(listOfNotNull(
+                            context.getString(R.string.ultra_env_update_failed),
+                            UltraEnvironmentUpgrade.lastFailureReason).joinToString("\n")))
                     }
-                    UltraEnvironmentUpgrade.Result.REFUSED -> toast(R.string.ultra_env_update_refused)
+                    UltraEnvironmentUpgrade.Result.REFUSED -> OperationErrors.report("SDK升级",
+                        UltraSdkLogging.redact(listOfNotNull(context.getString(R.string.ultra_env_update_refused),
+                            UltraEnvironmentUpgrade.lastFailureReason).joinToString("\n")))
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logReadFailure(error)
+                OperationErrors.report("SDK升级", UltraSdkLogging.redact(error.toString()))
             } finally {
                 busy = false
                 upgrading = null
-                operationChanged(UltraEnvironmentUpgrade.operationFlow.value)
+                operationChanged(UltraEnvironmentUpgrade.operationFlow.value,
+                    PageReadDeadline.context(ULTRA_ENVIRONMENT_ACTION_TIMEOUT_MILLIS))
             }
         }
     }
@@ -284,14 +320,23 @@ class UltraEnvironmentUpdatePanel internal constructor(
         val current = mergeCompletedReadback(facts, currentScope,
             UltraInstalledIdentityProbe.completedReadback(context)) ?: facts
         latestFacts = current.takeIf { currentScope != null && it.observationScope == currentScope }
+        latestFacts?.let { scoped ->
+            displayScope = currentScope
+            if (!scoped.readUnknown) {
+                sdkMissing = scoped.installationMissing
+                if (sdkMissing) {
+                    installedVersion = null
+                    lastVersion = null
+                }
+            }
+            UltraEnvironmentVersion.displayOf(scoped.bundledVersion, scoped.bundledBuildId)?.let {
+                bundledSdkVersion = it
+            }
+        }
         observation = UltraEnvObservation.observe(observation, current, currentScope)
         decided = observation?.upgrade ?: UltraEnvUpgrade.None
         readUnknown = observation?.readUnknown ?: true
         last = observation
-    }
-
-    private fun toast(@StringRes res: Int) {
-        Toast.makeText(context, context.getString(res), Toast.LENGTH_SHORT).show()
     }
 
     private companion object {
@@ -306,7 +351,7 @@ class UltraEnvironmentUpdatePanel internal constructor(
 
 /**
  * @param visible 首页按 §2.1 的裁决（Ultra、已安装、未隐藏/隐身/确认中）；false 时不读任何事实
- * @param upgradeAllowed 没有未收尾的模式切换
+ * @param upgradeAllowed 保留调用兼容；SDK 请求不依赖模式切换的缓存裁决
  */
 @Composable
 fun rememberUltraEnvironmentPanel(
@@ -323,7 +368,6 @@ fun rememberUltraEnvironmentPanel(
         initialValue = UltraEnvironmentProbe.currentSnapshot())
     val identityRevision by UltraInstalledIdentityProbe.readbackRevision.collectAsStateWithLifecycle()
     val upgradeOperation by UltraEnvironmentUpgrade.operationFlow.collectAsStateWithLifecycle()
-    SideEffect { panel.allowed = visible && upgradeAllowed }
     // The Ultra brand may already be visible from saved local facts before the
     // live mode is active. Re-read when detection settles, without requiring a tab change.
     LifecycleResumeEffect(visible, foreground, Pair(detectionRevision, rootAvailable)) {

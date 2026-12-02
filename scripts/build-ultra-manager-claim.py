@@ -4050,7 +4050,7 @@ def collect_reference_abi(kernel, out):
                f"/output/{kernel}/reference-extract.py", vmlinux,
                f"/output/{kernel}/reference-imports.json", f"/output/{kernel}"]
     raw_contract = None
-    if kernel == "android17-6.18":
+    if kernel == "android17-6.18" and KERNEL_618_OBJTREE is None:
         raw_contract = ROOT / "jailbreak-providers/root-loader/contracts/family-6.18.json"
         command = ["docker", "run", "--rm", "--pull", "never", "--network", "none",
             "--name", name, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", *mounts,
@@ -6926,7 +6926,8 @@ RUNTIME_ADDITIONAL_INPUTS["su_session_receipt.h"] = ROOT / "runtime/maplesu-sdk/
 RUNTIME_HEADER_ROOTS = tuple(ROOT / path for path in (
     "runtime/ultra/identity/kernel", "runtime/ultra/authorization",
     "runtime/maplesu-sdk/sdk/src/module/su_redirect_tu/kernel",
-    "runtime/maplesu-sdk/sdk/src/payload/su", "runtime/ultra/boot/init-bridge"))
+    "runtime/maplesu-sdk/sdk/src/payload/su", "runtime/ultra/boot/init-bridge",
+    "jailbreak-providers/root-loader"))
 
 
 def runtime_local_include_closure(roots, available):

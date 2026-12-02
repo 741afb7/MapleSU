@@ -7,6 +7,7 @@
 #include <linux/string.h>
 #include <linux/version.h>
 #include "manager_dynamic_layout.h"
+#include "manager_credential_domain.h"
 #if defined(MSU_INIT_BRIDGE_RUNTIME_FACTS) && MSU_INIT_BRIDGE_RUNTIME_FACTS
 #include "manager_runtime_btf.h"
 #include "manager_runtime_accessor.h"
@@ -115,12 +116,16 @@ static int __init msu_init_bridge_start(void)
     error = msu_init_bridge_imports_init();
     if (error) goto clear;
 #if defined(MSU_INIT_BRIDGE_RUNTIME_FACTS) && MSU_INIT_BRIDGE_RUNTIME_FACTS
-    /* No relocated field is consumed until both producers publish complete
-     * live layouts. The selected KMI module supplies code, never target offsets. */
+    /* Publish complete layouts before any consumer runs. Native modules use
+     * their selected DDK ABI on kernels that do not supply BTF. */
     error = msu_runtime_btf_init(msu_init_bridge_lookup);
     if (error == -ENOENT) {
+#ifdef MODULE
+        error = 0;
+#else
         error = msu_runtime_accessor_init(msu_init_bridge_lookup, msu_init_bridge_resolve_cfi);
         if (error) pr_err("MapleSU runtime native accessor initialization: %d\n", error);
+#endif
     } else if (error) pr_err("MapleSU runtime BTF initialization: %d\n", error);
     if (error) goto clear;
     error = msu_runtime_layout_init(msu_runtime_facts_field);
@@ -129,6 +134,8 @@ static int __init msu_init_bridge_start(void)
     if (error) goto clear;
     if (!msu_runtime_layout_ready()) { error = -EPROTO; goto clear; }
     if (READ_ONCE(MSU_DYN_FIELD(current, task_struct, pid)) != 1) { error = -EPERM; goto clear; }
+    error = msu_credential_domain_init();
+    if (error) pr_warn("MapleSU credential domain initialization: %d\n", error);
 #endif
     if (!msu_init_bridge_checked_lookup("vmalloc")) allocator_flags = MSU_BOOT_SDK_ALLOCATOR_NOPROF;
     if (!msu_init_bridge_checked_lookup("__vmalloc_node_range") &&

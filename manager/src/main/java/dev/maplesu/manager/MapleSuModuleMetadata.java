@@ -38,8 +38,9 @@ final class MapleSuModuleMetadata {
             int s = shoff + i * 64;
             if (b.getInt(s + 4) != 8) range(b.getLong(s + 24), b.getLong(s + 32), data.length);
         }
-        int exports = 0;
+        int exports = 0, keylessExports = 0;
         byte[] entry = (ENTRY + "\0").getBytes(StandardCharsets.US_ASCII);
+        byte[] keylessEntry = (ENTRY + "_keyless_v1\0").getBytes(StandardCharsets.US_ASCII);
         for (int i = 0; i < shnum; i++) {
             int s = shoff + i * 64;
             if (b.getInt(s + 4) != 11) continue; // SHT_DYNSYM, not an arbitrary string/symtab.
@@ -54,18 +55,21 @@ final class MapleSuModuleMetadata {
             for (int pos = symoff; pos < symoff + size; pos += 24) {
                 long name = Integer.toUnsignedLong(b.getInt(pos));
                 if (name >= stringSize) throw invalid();
-                if (entry.length > stringSize - name || !matches(data, stringOffset + (int) name, entry)) continue;
+                boolean keyless = keylessEntry.length <= stringSize - name
+                        && matches(data, stringOffset + (int) name, keylessEntry);
+                if (!keyless && (entry.length > stringSize - name
+                        || !matches(data, stringOffset + (int) name, entry))) continue;
                 int info = Byte.toUnsignedInt(b.get(pos + 4)), visibility = b.get(pos + 5) & 3;
                 int section = Short.toUnsignedInt(b.getShort(pos + 6));
                 if (section == 0) continue; // An import is not a module entry.
                 if (section >= shnum || (info & 15) != 2 || (info >> 4 != 1 && info >> 4 != 2)
                         || (visibility != 0 && visibility != 3)
                         || !executable(b, phoff, phnum, b.getLong(pos + 8), b.getLong(pos + 16))) throw invalid();
-                exports++;
+                if (keyless) keylessExports++; else exports++;
             }
         }
-        if (exports == 0) return null;
-        if (exports != 1) throw invalid();
+        if (exports == 0 && keylessExports == 0) return null;
+        if (exports > 1 || keylessExports > 1) throw invalid();
         Properties result = new Properties();
         for (String[] field : FIELDS) {
             byte[] begin = field[1].getBytes(StandardCharsets.US_ASCII), end = field[2].getBytes(StandardCharsets.US_ASCII);

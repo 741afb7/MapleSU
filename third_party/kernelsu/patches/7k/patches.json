@@ -554,8 +554,8 @@
     },
     {
       "name": "0028-native-current-info.patch",
-      "sha256": "bcec656b1abc3d18bd17c30dc60978c9d4dde49223b20f4bb614992d7e1cae4a",
-      "size": 7547,
+      "sha256": "1113989e7b0f30e247d5baa9db12421e999bed3a847ff3549ea5e6eb9a48f13a",
+      "size": 10243,
       "status": "implemented",
       "summary": "Read current Normal identity and profile ioctl results without cached or default-profile success",
       "touches": [

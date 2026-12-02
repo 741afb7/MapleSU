@@ -36,6 +36,8 @@ import com.maplesu.core.ksuApp
 import com.maplesu.core.theme.*
 import com.maplesu.core.ui.LocalUiMode
 import com.maplesu.core.ui.UiMode
+import com.maplesu.core.ui.component.OperationErrors
+import dev.maplesu.manager.runtime.ultra.UltraSdkLogging
 import com.maplesu.core.ui.navigation3.LocalNavigator
 import com.maplesu.core.ui.navigation3.Route
 import com.maplesu.core.ui.util.AppearancePreferences
@@ -106,6 +108,9 @@ class ThemeStoreViewModel internal constructor(val repository: ThemeStore = Them
         catch (e: Exception) { mutable.update { it.copy(error = e.message ?: e.javaClass.simpleName) } }
     }
     fun dismissCompleted() { mutable.update { it.copy(completed = null) } }
+    fun dismissError(expectedError: String) {
+        mutable.update { if (it.error == expectedError) it.copy(error = null, failedDownload = null) else it }
+    }
     fun delete(theme: StoreTheme) = viewModelScope.launch {
         try { repository.delete(theme); val locals = repository.local(); mutable.update { it.copy(local = locals) } }
         catch (e: CancellationException) { throw e }
@@ -157,6 +162,15 @@ fun ThemeStoreScreen(localOnly: Boolean = false, storeViewModel: ThemeStoreViewM
     val json = ThemeRuntime.observe()
     val prefs = AppearancePreferences.prefs(context)
     LaunchedEffect(localOnly) { viewModel.refresh(localOnly) }
+    LaunchedEffect(state.error) {
+        state.error?.let { message ->
+            val operation = state.failedDownload?.let { theme ->
+                "${context.getString(R.string.theme_download)} · ${theme.name}"
+            } ?: context.getString(if (localOnly) R.string.theme_library else R.string.theme_store)
+            OperationErrors.report(operation, UltraSdkLogging.redact(message))
+            viewModel.dismissError(message)
+        }
+    }
     var mode by rememberSaveable { mutableStateOf(prefs.getString("theme_store_mode", "builtin") ?: "builtin") }
     var intro by rememberSaveable { mutableStateOf(!localOnly && !prefs.getBoolean("theme_store_intro", false)) }
     var chooseMode by rememberSaveable { mutableStateOf(false) }
@@ -216,11 +230,6 @@ fun ThemeStoreScreen(localOnly: Boolean = false, storeViewModel: ThemeStoreViewM
             if (state.loading && !localOnly) item { Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 ThemeProgress(); ThemeText(stringResource(R.string.theme_store_loading), secondary = true)
             } }
-            state.error?.let { message -> item { ThemeCard { Column(Modifier.padding(16.dp)) {
-                ThemeText(message); ThemeButton(stringResource(R.string.theme_retry)) {
-                    state.failedDownload?.let(viewModel::download) ?: viewModel.refresh(localOnly)
-                }
-            } } } }
             state.paused?.let { theme -> item { ThemeCard { Column(Modifier.padding(16.dp)) {
                 ThemeText(theme.name)
                 FlowRow { ThemeButton(stringResource(R.string.theme_download_resume)) { viewModel.download(theme) }; ThemeButton(stringResource(R.string.theme_download_cancel)) { viewModel.discardPaused() } }

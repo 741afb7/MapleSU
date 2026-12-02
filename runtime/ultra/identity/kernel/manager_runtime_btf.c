@@ -144,6 +144,11 @@ noinline __used __visible int msu_runtime_btf_init(unsigned long (*lookup)(const
     if (!start || end <= start || end - start > MSU_BTF_MAX_BYTES || (start & 3)) return -EINVAL;
     return btf_open((const void *)start, (u32)(end - start));
 }
+bool msu_runtime_btf_available(void)
+{
+    return smp_load_acquire(&running_ready);
+}
+
 void msu_runtime_btf_release(void)
 {
     /* Only bootstrap failure releases facts; no published callback is a reader. */

@@ -1,7 +1,6 @@
 package com.maplesu.core.ui.viewmodel
 
 import android.system.OsConstants
-import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -22,12 +21,12 @@ import com.maplesu.core.data.repository.SettingsRepository
 import com.maplesu.core.data.repository.SettingsRepositoryImpl
 import com.maplesu.core.ksuApp
 import com.maplesu.core.Natives
+import com.maplesu.core.ui.component.OperationErrors
 import com.maplesu.core.ui.screen.settings.AppearancePrefsSnapshot
 import com.maplesu.core.ui.screen.settings.SettingsSnapshotCache
 import com.maplesu.core.ui.screen.settings.SettingsUiState
 import com.maplesu.core.ui.screen.settings.currentUltraComponentDiagnosticSnapshot
 import com.maplesu.core.ui.screen.settings.ultraComponentDiagnosticObservations
-import com.maplesu.core.ui.screen.settings.statusRes
 import com.maplesu.core.ui.screen.settings.NormalHiddenUi
 import com.maplesu.core.ui.screen.settings.NormalHiddenFailure
 import com.maplesu.core.ui.security.Stealth
@@ -36,6 +35,9 @@ import com.maplesu.core.ui.util.NavIcons
 import com.maplesu.core.ui.util.StatusDecoration
 import com.maplesu.core.ui.util.ThemeLock
 import com.maplesu.core.ui.util.WebAdminCli
+import dev.maplesu.manager.runtime.BoundedPageRead
+import dev.maplesu.manager.runtime.readResult
+import dev.maplesu.manager.runtime.isTransientPageReadCode
 import dev.maplesu.manager.workmode.storage.SettingsPrefsRouter
 import dev.maplesu.manager.litehidden.NormalHiddenController
 import dev.maplesu.manager.litehidden.NormalHiddenEnv
@@ -64,18 +66,28 @@ class SettingsViewModel(
     private var startupHiddenRead = false
     private val localRevision = AtomicLong()
     private val activeToggleWrites = AtomicInteger()
-    private class ToggleQueue(var committed: Boolean) {
+    private class ToggleQueue(var committed: Boolean, val activation: Any) {
         val mutex = Mutex()
         var generation = 0L
         var pending = 0
     }
     private val toggleQueues = mutableMapOf<String, ToggleQueue>()
     private val ultraPolicyMutex = Mutex()
+    private val ultraPolicyReads = BoundedPageRead<Result<dev.maplesu.manager.modules.UltraModulePolicyState>>()
     private var ultraPolicyGeneration = 0L
     private var ultraPolicyRead: Job? = null
+    private var ultraPolicyBootFailureActivation: Any? = null
+    private var ultraPolicyPending = 0
     private var ultraPolicyCommitted = dev.maplesu.manager.modules.UltraModulePolicyRepository.peek()
     private val jailbreakSelinuxHideMutex = Mutex()
+    private val jailbreakSelinuxReads = BoundedPageRead<dev.maplesu.manager.jailbreak.JailbreakSelinuxHideState>()
     private var jailbreakSelinuxHideGeneration = 0L
+    private var jailbreakSelinuxHidePending = 0
+    private var jailbreakSelinuxHideCommitted = dev.maplesu.manager.jailbreak.JailbreakSelinuxHideState()
+    private val importedThemeMutex = Mutex()
+    private var importedThemeCommitted: SettingsUiState? = null
+    private var importedThemePending = 0
+    private val importedThemeGenerations = mutableMapOf<String, Long>()
     private var normalHiddenController: NormalHiddenController? = null
     private var normalHiddenUrl: String? = null
     private var normalHiddenRevision = 0L
@@ -478,52 +490,98 @@ class SettingsViewModel(
     }
 
     fun setCheckUpdate(enabled: Boolean) {
-        localRevision.incrementAndGet()
-        repo.checkUpdate = enabled
-        _uiState.update { it.copy(checkUpdate = enabled) }
+        applyLocalSetting("checkUpdate", enabled, { it.checkUpdate },
+            { state, value -> state.copy(checkUpdate = value) }) { repo.checkUpdate = enabled }
     }
 
     private fun refreshUltraModulePolicy() {
-        if (dev.maplesu.manager.workmode.ModeRuntime.active != dev.maplesu.manager.workmode.WorkMode.LITE ||
-            ultraPolicyRead?.isActive == true) return
+        if (dev.maplesu.manager.workmode.ModeRuntime.active == dev.maplesu.manager.workmode.WorkMode.KSU ||
+            ultraPolicyPending != 0 || ultraPolicyRead?.isActive == true) return
         val generation = ultraPolicyGeneration
+        val activation = dev.maplesu.manager.workmode.ModeRuntime.activation
         ultraPolicyRead = viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { dev.maplesu.manager.modules.UltraModulePolicyRepository.read(ksuApp) }
+            ultraPolicyMutex.withLock {
+                if (generation != ultraPolicyGeneration || ultraPolicyPending != 0 ||
+                    activation !== dev.maplesu.manager.workmode.ModeRuntime.activation) return@withLock
+                val result = ultraPolicyReads.readResult(activation to generation) {
+                    withContext(Dispatchers.IO) {
+                        if (generation != ultraPolicyGeneration ||
+                            activation !== dev.maplesu.manager.workmode.ModeRuntime.activation)
+                            throw kotlinx.coroutines.CancellationException()
+                        runCatching { dev.maplesu.manager.modules.UltraModulePolicyRepository.read(ksuApp) }
+                    }
+                }
+                result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                if (generation != ultraPolicyGeneration ||
+                    activation !== dev.maplesu.manager.workmode.ModeRuntime.activation ||
+                    dev.maplesu.manager.workmode.ModeRuntime.active == dev.maplesu.manager.workmode.WorkMode.KSU) return@withLock
+                result.onSuccess { state ->
+                    ultraPolicyCommitted = state
+                    _uiState.update { it.copy(ultraModulePolicy = state) }
+                    state.error?.let { reportSettingFailure("modulePolicy/read", it) }
+                    reportUltraPolicyBootFailure(state, activation)
+                }.onFailure { error ->
+                    android.util.Log.w("MapleSUModulePolicy", "Settings read failed", error)
+                    _uiState.update { it.copy(ultraModulePolicy = it.ultraModulePolicy.copy(
+                        loaded = true, error = error.message ?: "MODULE_POLICY_READ_FAILED")) }
+                    reportSettingFailure("modulePolicy/read", error)
+                }
+                SettingsSnapshotCache.store(_uiState.value)
             }
-            if (generation != ultraPolicyGeneration ||
-                dev.maplesu.manager.workmode.ModeRuntime.active != dev.maplesu.manager.workmode.WorkMode.LITE) return@launch
-            result.onSuccess { state ->
-                ultraPolicyCommitted = state
-                _uiState.update { it.copy(ultraModulePolicy = state) }
-            }.onFailure { error ->
-                android.util.Log.w("MapleSUModulePolicy", "Settings read failed", error)
-                _uiState.update { it.copy(ultraModulePolicy = it.ultraModulePolicy.copy(
-                    loaded = true, error = "MODULE_POLICY_READ_FAILED")) }
-            }
-            SettingsSnapshotCache.store(_uiState.value)
         }
     }
 
+    private fun reportUltraPolicyBootFailure(
+        state: dev.maplesu.manager.modules.UltraModulePolicyState,
+        activation: Any,
+    ) {
+        if (!state.hideFailed) {
+            ultraPolicyBootFailureActivation = null
+            return
+        }
+        if (state.error != null || ultraPolicyBootFailureActivation === activation) return
+        ultraPolicyBootFailureActivation = activation
+        reportSettingFailure("modulePolicy/boot", ksuApp.getString(R.string.ultra_module_policy_hide_fallback))
+    }
+
     private fun refreshJailbreakSelinuxHide() {
+        if (jailbreakSelinuxHidePending != 0) return
         val generation = jailbreakSelinuxHideGeneration
         val mode = dev.maplesu.manager.workmode.ModeRuntime.active
+        val activation = dev.maplesu.manager.workmode.ModeRuntime.activation
         viewModelScope.launch {
             jailbreakSelinuxHideMutex.withLock {
-                val state = withContext(Dispatchers.IO) {
-                    val preparation = runCatching {
-                        dev.maplesu.manager.jailbreak.JailbreakSelinuxHide.prepareNormal(ksuApp)
-                        dev.maplesu.manager.jailbreak.JailbreakSelinuxHide.prepareHook(ksuApp)
-                    }.onFailure { android.util.Log.w("MapleSUSELinux", "Jailbreak hiding preparation failed", it) }
-                    val state = dev.maplesu.manager.jailbreak.JailbreakSelinuxHide.read(ksuApp)
-                    if (state.visible && preparation.isFailure) state.copy(error =
-                        preparation.exceptionOrNull()?.message ?: "JAILBREAK_SELINUX_PREPARE_FAILED")
-                    else state
+                if (generation != jailbreakSelinuxHideGeneration || jailbreakSelinuxHidePending != 0 ||
+                    activation !== dev.maplesu.manager.workmode.ModeRuntime.activation) return@withLock
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val preparation = runCatching {
+                            dev.maplesu.manager.jailbreak.JailbreakSelinuxHide.prepareNormal(ksuApp)
+                            dev.maplesu.manager.jailbreak.JailbreakSelinuxHide.prepareHook(ksuApp)
+                        }
+                        preparation.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                        val state = jailbreakSelinuxReads.read(activation to generation, retryIf = {
+                            isTransientPageReadCode(it.error)
+                        }) {
+                            if (generation != jailbreakSelinuxHideGeneration ||
+                                activation !== dev.maplesu.manager.workmode.ModeRuntime.activation)
+                                throw kotlinx.coroutines.CancellationException()
+                            dev.maplesu.manager.jailbreak.JailbreakSelinuxHide.queryStatus(ksuApp)
+                        }
+                        if (state.visible && preparation.isFailure) state.copy(error =
+                            preparation.exceptionOrNull()?.message ?: "JAILBREAK_SELINUX_PREPARE_FAILED")
+                        else state
+                    }
                 }
-                if (generation == jailbreakSelinuxHideGeneration)
-                    _uiState.update { it.copy(jailbreakSelinuxHide =
-                        if (mode == dev.maplesu.manager.workmode.ModeRuntime.active) state
-                        else dev.maplesu.manager.jailbreak.JailbreakSelinuxHideState()) }
+                result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                if (generation != jailbreakSelinuxHideGeneration ||
+                    activation !== dev.maplesu.manager.workmode.ModeRuntime.activation ||
+                    mode != dev.maplesu.manager.workmode.ModeRuntime.active) return@withLock
+                result.onSuccess { state ->
+                    jailbreakSelinuxHideCommitted = state
+                    _uiState.update { it.copy(jailbreakSelinuxHide = state) }
+                    state.error?.let { reportSettingFailure("jailbreakSelinuxHide/read", it) }
+                }.onFailure { reportSettingFailure("jailbreakSelinuxHide/read", it) }
             }
         }
     }
@@ -532,70 +590,90 @@ class SettingsViewModel(
         if (!_uiState.value.jailbreakSelinuxHide.visible) return
         val generation = ++jailbreakSelinuxHideGeneration
         val mode = dev.maplesu.manager.workmode.ModeRuntime.active
-        viewModelScope.launch {
-            jailbreakSelinuxHideMutex.withLock {
-                val result = withContext(Dispatchers.IO) {
-                    runCatching { dev.maplesu.manager.jailbreak.JailbreakSelinuxHide.save(ksuApp, enabled) }
+        val activation = dev.maplesu.manager.workmode.ModeRuntime.activation
+        if (jailbreakSelinuxHidePending == 0) jailbreakSelinuxHideCommitted = _uiState.value.jailbreakSelinuxHide
+        jailbreakSelinuxHidePending++
+        localRevision.incrementAndGet()
+        _uiState.update { it.copy(jailbreakSelinuxHide = it.jailbreakSelinuxHide.copy(requested = enabled, error = null)) }
+        viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                jailbreakSelinuxHideMutex.withLock {
+                    if (activation !== dev.maplesu.manager.workmode.ModeRuntime.activation ||
+                        mode != dev.maplesu.manager.workmode.ModeRuntime.active) return@withLock
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            check(activation === dev.maplesu.manager.workmode.ModeRuntime.activation)
+                            dev.maplesu.manager.jailbreak.JailbreakSelinuxHide.save(ksuApp, enabled)
+                        }
+                    }
+                    result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    if (activation !== dev.maplesu.manager.workmode.ModeRuntime.activation ||
+                        mode != dev.maplesu.manager.workmode.ModeRuntime.active) return@withLock
+                    result.onSuccess { jailbreakSelinuxHideCommitted = it }
+                    if (generation == jailbreakSelinuxHideGeneration) {
+                        _uiState.update { it.copy(jailbreakSelinuxHide = jailbreakSelinuxHideCommitted) }
+                        SettingsSnapshotCache.store(_uiState.value)
+                    }
+                    result.onFailure { reportSettingFailure("jailbreakSelinuxHide/save", it) }
+                    result.getOrNull()?.error?.let { reportSettingFailure("jailbreakSelinuxHide/save", it) }
                 }
-                if (generation != jailbreakSelinuxHideGeneration) return@withLock
-                if (mode != dev.maplesu.manager.workmode.ModeRuntime.active) {
-                    _uiState.update { it.copy(jailbreakSelinuxHide = dev.maplesu.manager.jailbreak.JailbreakSelinuxHideState()) }
-                    return@withLock
-                }
-                result.onSuccess { state -> _uiState.update { it.copy(jailbreakSelinuxHide = state) } }
-                val state = result.getOrNull()
-                val message = when {
-                    state == null -> R.string.ui_polish_setting_failed
-                    state.error == null && state.effective == state.requested -> R.string.settings_selinux_hide_applied
-                    else -> state.statusRes()
-                }
-                Toast.makeText(ksuApp, message, Toast.LENGTH_LONG).show()
+            } finally {
+                jailbreakSelinuxHidePending--
+                localRevision.incrementAndGet()
             }
         }
     }
 
     fun setUltraModulePolicyLoad(enabled: Boolean) {
         val current = _uiState.value.ultraModulePolicy
-        if (!current.operable) return
-        saveUltraModulePolicy(current.withLoad(enabled), notifyReboot = enabled)
+        saveUltraModulePolicy(current.withLoad(enabled))
     }
 
     fun setUltraModulePolicyHide(enabled: Boolean, acceptUnverified: Boolean = false) {
         val current = _uiState.value.ultraModulePolicy
-        if (!current.hideOperable || !current.loadRequested) return
+        if (!current.loadRequested) return
         if (enabled && current.hideNeedsRiskConfirmation && !acceptUnverified) return
-        saveUltraModulePolicy(current.withHide(enabled, acceptUnverified), notifyReboot = enabled)
+        saveUltraModulePolicy(current.withHide(enabled, acceptUnverified))
     }
 
-    private fun saveUltraModulePolicy(target: dev.maplesu.manager.modules.UltraModulePolicyState, notifyReboot: Boolean) {
-        if (dev.maplesu.manager.workmode.ModeRuntime.active != dev.maplesu.manager.workmode.WorkMode.LITE ||
+    private fun saveUltraModulePolicy(target: dev.maplesu.manager.modules.UltraModulePolicyState) {
+        if (dev.maplesu.manager.workmode.ModeRuntime.active == dev.maplesu.manager.workmode.WorkMode.KSU ||
             (target.requested == _uiState.value.ultraModulePolicy.requested &&
                 target.unverifiedHide == _uiState.value.ultraModulePolicy.unverifiedHide)) return
         val generation = ++ultraPolicyGeneration
+        val activation = dev.maplesu.manager.workmode.ModeRuntime.activation
+        if (ultraPolicyPending == 0) ultraPolicyCommitted = _uiState.value.ultraModulePolicy
+        ultraPolicyPending++
         localRevision.incrementAndGet()
         _uiState.update { it.copy(ultraModulePolicy = target) }
-        viewModelScope.launch {
-            ultraPolicyMutex.withLock {
-                val result = withContext(Dispatchers.IO) {
-                    runCatching {
-                        check(dev.maplesu.manager.workmode.ModeRuntime.active == dev.maplesu.manager.workmode.WorkMode.LITE)
-                        dev.maplesu.manager.modules.UltraModulePolicyRepository.save(ksuApp, target.requested, target.unverifiedHide)
+        viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                ultraPolicyMutex.withLock {
+                    if (activation !== dev.maplesu.manager.workmode.ModeRuntime.activation ||
+                        dev.maplesu.manager.workmode.ModeRuntime.active == dev.maplesu.manager.workmode.WorkMode.KSU) return@withLock
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            check(activation === dev.maplesu.manager.workmode.ModeRuntime.activation &&
+                                dev.maplesu.manager.workmode.ModeRuntime.active != dev.maplesu.manager.workmode.WorkMode.KSU)
+                            dev.maplesu.manager.modules.UltraModulePolicyRepository.save(ksuApp, target.requested, target.unverifiedHide)
+                        }
                     }
+                    result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    if (activation !== dev.maplesu.manager.workmode.ModeRuntime.activation) return@withLock
+                    result.onSuccess {
+                        ultraPolicyCommitted = it
+                        reportUltraPolicyBootFailure(it, activation)
+                    }
+                    if (generation == ultraPolicyGeneration) {
+                        _uiState.update { it.copy(ultraModulePolicy = ultraPolicyCommitted) }
+                        SettingsSnapshotCache.store(_uiState.value)
+                    }
+                    result.onFailure { reportSettingFailure("modulePolicy/save", it) }
+                    result.getOrNull()?.error?.let { reportSettingFailure("modulePolicy/save", it) }
                 }
-                result.onSuccess { ultraPolicyCommitted = it }
-                if (generation == ultraPolicyGeneration) {
-                    _uiState.update { it.copy(ultraModulePolicy = ultraPolicyCommitted) }
-                    if (result.isFailure) Toast.makeText(ksuApp, R.string.ui_polish_setting_failed, Toast.LENGTH_LONG).show()
-                    else if (notifyReboot || ultraPolicyCommitted.backend ==
-                        dev.maplesu.manager.modules.UltraModulePolicyBackend.HOOK) Toast.makeText(ksuApp,
-                        when {
-                            ultraPolicyCommitted.needsEnvironmentUpgrade -> R.string.ultra_module_policy_unavailable
-                            ultraPolicyCommitted.backend == dev.maplesu.manager.modules.UltraModulePolicyBackend.HOOK ->
-                                R.string.ultra_module_policy_hook_applied
-                            else -> R.string.ultra_module_policy_reboot
-                        }, Toast.LENGTH_LONG).show()
-                    SettingsSnapshotCache.store(_uiState.value)
-                }
+            } finally {
+                ultraPolicyPending--
+                localRevision.incrementAndGet()
             }
         }
     }
@@ -609,30 +687,76 @@ class SettingsViewModel(
         persist: suspend () -> String?,
     ) {
         if (dev.maplesu.manager.workmode.ModeRuntime.active != dev.maplesu.manager.workmode.WorkMode.KSU) return
+        val activation = dev.maplesu.manager.workmode.ModeRuntime.activation
         localRevision.incrementAndGet()
-        val queue = toggleQueues.getOrPut(key) { ToggleQueue(current(_uiState.value)) }
+        val queue = toggleQueues[key]?.takeIf { it.activation === activation }
+            ?: ToggleQueue(current(_uiState.value), activation).also { toggleQueues[key] = it }
         if (queue.pending == 0) queue.committed = current(_uiState.value)
         val generation = ++queue.generation
         queue.pending++
         activeToggleWrites.incrementAndGet()
         _uiState.update { update(it, enabled) }
-        viewModelScope.launch {
-            queue.mutex.withLock {
-                val failure = withContext(Dispatchers.IO) {
-                    if (dev.maplesu.manager.workmode.ModeRuntime.active != dev.maplesu.manager.workmode.WorkMode.KSU) {
-                        ksuApp.getString(R.string.ui_polish_setting_failed)
-                    } else runCatching { persist() }.getOrElse { ksuApp.getString(R.string.ui_polish_setting_failed) }
+        viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                queue.mutex.withLock {
+                    if (activation !== dev.maplesu.manager.workmode.ModeRuntime.activation ||
+                        dev.maplesu.manager.workmode.ModeRuntime.active != dev.maplesu.manager.workmode.WorkMode.KSU) return@withLock
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            check(activation === dev.maplesu.manager.workmode.ModeRuntime.activation &&
+                                dev.maplesu.manager.workmode.ModeRuntime.active == dev.maplesu.manager.workmode.WorkMode.KSU)
+                            persist()
+                        }
+                    }
+                    result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    if (activation !== dev.maplesu.manager.workmode.ModeRuntime.activation) return@withLock
+                    val failure = result.exceptionOrNull()
+                    val detail = result.getOrNull()
+                    if (failure == null && detail == null) queue.committed = enabled
+                    else {
+                        if (generation == queue.generation) _uiState.update { update(it, queue.committed) }
+                        if (failure != null) reportSettingFailure(key, failure)
+                        else reportSettingFailure(key, requireNotNull(detail))
+                    }
+                    SettingsSnapshotCache.store(_uiState.value)
                 }
-                if (failure == null) queue.committed = enabled
+            } finally {
                 queue.pending--
-                activeToggleWrites.decrementAndGet()
+                val remaining = activeToggleWrites.decrementAndGet()
                 localRevision.incrementAndGet()
-                if (failure != null && generation == queue.generation) {
-                    localRevision.incrementAndGet()
-                    _uiState.update { update(it, queue.committed) }
-                    Toast.makeText(ksuApp, failure, Toast.LENGTH_LONG).show()
-                }
+                if (remaining == 0 && activation === dev.maplesu.manager.workmode.ModeRuntime.activation) refresh()
             }
+        }
+    }
+
+    private fun reportSettingFailure(operation: String, error: Throwable) {
+        val detail = if (error is dev.maplesu.manager.modules.UltraModulePolicyException) error.receipt.raw
+            else error.message ?: error.javaClass.simpleName
+        reportSettingFailure(operation, detail)
+    }
+
+    private fun reportSettingFailure(operation: String, detail: String) {
+        val safe = detail.replace(Regex("(/x7k9f/)[0-9a-fA-F]{16,}"), "$1<REDACTED-TOKEN>")
+        OperationErrors.report("Settings/$operation", dev.maplesu.manager.runtime.ultra.UltraSdkLogging.redact(safe))
+    }
+
+    private fun <T> applyLocalSetting(
+        key: String,
+        target: T,
+        current: (SettingsUiState) -> T,
+        update: (SettingsUiState, T) -> SettingsUiState,
+        persist: () -> Unit,
+    ) {
+        val previous = current(_uiState.value)
+        localRevision.incrementAndGet()
+        _uiState.update { update(it, target) }
+        try {
+            persist()
+        } catch (error: Exception) {
+            _uiState.update { update(it, previous) }
+            reportSettingFailure(key, error)
+        } finally {
+            localRevision.incrementAndGet()
         }
     }
 
@@ -671,6 +795,8 @@ class SettingsViewModel(
                 throw cancelled
             } catch (error: Exception) {
                 android.util.Log.w("NormalHidden", "Configured-port probe failed", error)
+                if (revision == normalHiddenRevision && _uiState.value.normalHidden.visible)
+                    reportSettingFailure("normalHidden/configuredPort", error)
             } finally {
                 if (revision == normalHiddenRevision) _uiState.update {
                     it.copy(normalHidden = it.normalHidden.copy(checkingWebUi = false))
@@ -710,7 +836,7 @@ class SettingsViewModel(
                 }
                 normalHiddenController = controller
                 val (result, webUiState) = withContext(Dispatchers.IO) {
-                    val prepared = runCatching { controller?.prepare(ui.portText.toInt()) }.getOrNull()
+                    val prepared = controller?.prepare(ui.portText.toInt())
                     prepared to if (prepared?.ok == true) RecoveryWebUiState.RUNNING else RecoveryWebUiControl().status().state
                 }
                 if (revision != normalHiddenRevision || !_uiState.value.normalHidden.visible) {
@@ -723,6 +849,7 @@ class SettingsViewModel(
                 if (!ready) {
                     controller?.cancel()
                     android.util.Log.w("NormalHidden", "Preparation rejected: ${result?.code ?: "NORMAL_RECOVERY_UNAVAILABLE"}")
+                    reportSettingFailure("normalHidden/prepare", result?.code ?: "NORMAL_RECOVERY_UNAVAILABLE")
                 }
                 _uiState.update { it.copy(normalHidden = NormalHiddenUi(visible = true,
                     portText = ui.portText,
@@ -732,9 +859,12 @@ class SettingsViewModel(
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                normalHiddenController?.cancel()
-                normalHiddenUrl = null
                 android.util.Log.w("NormalHidden", "Preparation failed", error)
+                if (revision == normalHiddenRevision && _uiState.value.normalHidden.visible) {
+                    normalHiddenController?.cancel()
+                    normalHiddenUrl = null
+                    reportSettingFailure("normalHidden/prepare", error)
+                }
             } finally {
                 if (revision == normalHiddenRevision && _uiState.value.normalHidden.preparing) {
                     _uiState.update { it.copy(normalHidden = it.normalHidden.copy(
@@ -760,17 +890,19 @@ class SettingsViewModel(
         _uiState.update { it.copy(normalHidden = it.normalHidden.copy(
             linkAccessed = it.normalHidden.linkAccessed || copied,
             failure = if (copied) null else NormalHiddenFailure.COPY)) }
-        if (copied) Toast.makeText(ksuApp, R.string.work_mode_webadmin_copied, Toast.LENGTH_SHORT).show()
+        if (!copied) reportSettingFailure("normalHidden/copyLink", ksuApp.getString(R.string.work_mode_webadmin_copy_failed))
     }
 
     fun openNormalHiddenLink() {
         val ui = _uiState.value.normalHidden
         val url = normalHiddenUrl
         if (!ui.visible || ui.busy || ui.completed || !ui.linkAvailable || url.isNullOrBlank()) return
-        val opened = WebAdminCli.openInBrowser(ksuApp, url) == null
+        val error = WebAdminCli.openInBrowser(ksuApp, url)
+        val opened = error == null
         _uiState.update { it.copy(normalHidden = it.normalHidden.copy(
             linkAccessed = it.normalHidden.linkAccessed || opened,
             failure = if (opened) null else NormalHiddenFailure.OPEN)) }
+        if (error != null) reportSettingFailure("normalHidden/openLink", error)
     }
 
     fun saveNormalHiddenLink() {
@@ -788,7 +920,13 @@ class SettingsViewModel(
         _uiState.update { it.copy(normalHidden = it.normalHidden.copy(activating = true, failure = null)) }
         viewModelScope.launch {
             val result = try {
-                withContext(Dispatchers.IO) { runCatching { controller.activate() }.getOrNull() }
+                withContext(Dispatchers.IO) { controller.activate() }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (revision == normalHiddenRevision && _uiState.value.normalHidden.visible)
+                    reportSettingFailure("normalHidden/activate", error)
+                null
             } finally {
                 activeToggleWrites.decrementAndGet()
                 localRevision.incrementAndGet()
@@ -803,6 +941,7 @@ class SettingsViewModel(
                         stealth = it.bFeatures.stealth.copy(enabled = true))) }
             } else {
                 controller.cancel()
+                result?.let { reportSettingFailure("normalHidden/activate", it.code) }
                 _uiState.update { it.copy(normalHidden = NormalHiddenUi(visible = true,
                     portText = it.normalHidden.portText,
                     failure = NormalHiddenFailure.ACTIVATE)) }
@@ -833,35 +972,38 @@ class SettingsViewModel(
     /** 复制网页管理器访问地址（含一次性 key，只走内存，不进 state/日志）。 */
     fun copyWebAdminUrl() {
         viewModelScope.launch {
-            val url = withContext(Dispatchers.IO) { runCatching { WebAdminCli.url() }.getOrDefault("") }
-            val message = if (url.isBlank()) {
-                R.string.work_mode_webadmin_failed
-            } else if (WebAdminCli.copyUrl(ksuApp, url)) {
-                R.string.work_mode_webadmin_copied
-            } else {
-                R.string.work_mode_webadmin_copy_failed
+            try {
+                val url = withContext(Dispatchers.IO) { WebAdminCli.url() }
+                if (url.isBlank()) reportSettingFailure("webAdmin/url", ksuApp.getString(R.string.work_mode_webadmin_failed))
+                else if (!WebAdminCli.copyUrl(ksuApp, url))
+                    reportSettingFailure("webAdmin/copyUrl", ksuApp.getString(R.string.work_mode_webadmin_copy_failed))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                reportSettingFailure("webAdmin/copyUrl", error)
             }
-            Toast.makeText(ksuApp, message, Toast.LENGTH_SHORT).show()
         }
     }
 
     /** 用浏览器打开网页管理器（地址含 key）。 */
     fun openWebAdminUrl() {
         viewModelScope.launch {
-            val url = withContext(Dispatchers.IO) { runCatching { WebAdminCli.url() }.getOrDefault("") }
-            if (url.isBlank()) {
-                Toast.makeText(ksuApp, R.string.work_mode_webadmin_failed, Toast.LENGTH_LONG).show()
-                return@launch
-            }
-            val error = WebAdminCli.openInBrowser(ksuApp, url)
-            if (error != null) {
-                Toast.makeText(ksuApp, error, Toast.LENGTH_LONG).show()
+            try {
+                val url = withContext(Dispatchers.IO) { WebAdminCli.url() }
+                if (url.isBlank()) {
+                    reportSettingFailure("webAdmin/url", ksuApp.getString(R.string.work_mode_webadmin_failed))
+                    return@launch
+                }
+                WebAdminCli.openInBrowser(ksuApp, url)?.let { reportSettingFailure("webAdmin/openUrl", it) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                reportSettingFailure("webAdmin/openUrl", error)
             }
         }
     }
 
     fun setUiMode(mode: String) {
-        localRevision.incrementAndGet()
         val oldMode = repo.uiMode
         val currentThemeMode = repo.themeMode
 
@@ -891,26 +1033,25 @@ class SettingsViewModel(
             else -> currentThemeMode
         }
 
-        repo.uiMode = mode
-        repo.themeMode = newThemeMode
-        _uiState.update { it.copy(
-            uiMode = mode,
-            themeMode = newThemeMode,
-            enablePredictiveBack = repo.enablePredictiveBack,
-            enableBlur = repo.enableBlur,
-            enableFloatingBottomBar = repo.enableFloatingBottomBar,
-            enableFloatingBottomBarBlur = repo.enableFloatingBottomBarBlur,
-        ) }
+        applyLocalSetting("uiMode", mode to newThemeMode, { it.uiMode to it.themeMode },
+            { state, value -> state.copy(uiMode = value.first, themeMode = value.second) }) {
+            repo.uiMode = mode
+            repo.themeMode = newThemeMode
+            _uiState.update { it.copy(
+                enablePredictiveBack = repo.enablePredictiveBack,
+                enableBlur = repo.enableBlur,
+                enableFloatingBottomBar = repo.enableFloatingBottomBar,
+                enableFloatingBottomBarBlur = repo.enableFloatingBottomBarBlur,
+            ) }
+        }
     }
 
     fun setCheckModuleUpdate(enabled: Boolean) {
-        localRevision.incrementAndGet()
-        repo.checkModuleUpdate = enabled
-        _uiState.update { it.copy(checkModuleUpdate = enabled) }
+        applyLocalSetting("checkModuleUpdate", enabled, { it.checkModuleUpdate },
+            { state, value -> state.copy(checkModuleUpdate = value) }) { repo.checkModuleUpdate = enabled }
     }
 
     fun setThemeMode(mode: Int) {
-        localRevision.incrementAndGet()
         // 主题锁定:忽略
         if (ThemeLock.ENABLED) return
         val currentUiMode = repo.uiMode
@@ -919,42 +1060,48 @@ class SettingsViewModel(
         } else {
             mode
         }
-        if (editImportedThemeColors(mapOf("nightModeFollowSys" to (mode == 0),"nightModeEnabled" to (mode == 2),"maplesu.amoled" to false))) return
-        repo.themeMode = effectiveMode
-        _uiState.update { it.copy(themeMode = effectiveMode) }
+        val current: (SettingsUiState) -> Int = { it.themeMode }
+        val update: (SettingsUiState, Int) -> SettingsUiState = { state, value -> state.copy(themeMode = value) }
+        if (editImportedThemeColors("themeMode", effectiveMode, current, update,
+                mapOf("nightModeFollowSys" to (mode == 0), "nightModeEnabled" to (mode == 2), "maplesu.amoled" to false))) return
+        applyLocalSetting("themeMode", effectiveMode, current, update) { repo.themeMode = effectiveMode }
     }
 
     fun setHomeLargeCard(enabled: Boolean) {
-        localRevision.incrementAndGet()
-        repo.homeLargeCard = enabled
-        _uiState.update { it.copy(appearance = it.appearance.copy(homeLargeCard = enabled)) }
+        applyLocalSetting("homeLargeCard", enabled, { it.appearance.homeLargeCard },
+            { state, value -> state.copy(appearance = state.appearance.copy(homeLargeCard = value)) }) {
+            repo.homeLargeCard = enabled
+        }
     }
 
     fun applyComicPreset() {
-        localRevision.incrementAndGet()
-        repo.applyComicPreset(true)
-        _uiState.update { it.copy(
-            appearance = readAppearanceLocal(it.appearance),
-            enableBlur = repo.enableBlur,
-            enableFloatingBottomBar = repo.enableFloatingBottomBar,
-            enableFloatingBottomBarBlur = repo.enableFloatingBottomBarBlur,
-        ) }
+        val appearance = _uiState.value.appearance.copy(homeLargeCard = true, snowEnabled = true,
+            trollRainEnabled = false, decorationAnchor = 0, decorationZoom = 1f, decorationDim = 0.35f,
+            decorationHideText = false)
+        applyLocalSetting("comicPreset", appearance to Triple(true, true, true),
+            { it.appearance to Triple(it.enableBlur, it.enableFloatingBottomBar, it.enableFloatingBottomBarBlur) },
+            { state, value -> state.copy(appearance = value.first, enableBlur = value.second.first,
+                enableFloatingBottomBar = value.second.second, enableFloatingBottomBarBlur = value.second.third) }) {
+            repo.applyComicPreset(true)
+            _uiState.update { it.copy(appearance = readAppearanceLocal(it.appearance)) }
+        }
     }
 
     fun setColorMode(mode: ColorMode) {
-        localRevision.incrementAndGet()
         // 主题锁定:忽略
         if (ThemeLock.ENABLED) return
-        if (editImportedThemeColors(mapOf("nightModeFollowSys" to mode.isSystem,"nightModeEnabled" to mode.isDark,"maplesu.amoled" to mode.isAmoled))) return
-        repo.themeMode = mode.value
-        _uiState.update { it.copy(themeMode = mode.value) }
+        val current: (SettingsUiState) -> Int = { it.themeMode }
+        val update: (SettingsUiState, Int) -> SettingsUiState = { state, value -> state.copy(themeMode = value) }
+        if (editImportedThemeColors("themeMode", mode.value, current, update,
+                mapOf("nightModeFollowSys" to mode.isSystem, "nightModeEnabled" to mode.isDark, "maplesu.amoled" to mode.isAmoled))) return
+        applyLocalSetting("themeMode", mode.value, current, update) { repo.themeMode = mode.value }
     }
 
     fun setMiuixMonet(enabled: Boolean) {
-        localRevision.incrementAndGet()
         // 主题锁定:忽略
         if (ThemeLock.ENABLED) return
-        if (editImportedThemeColors(mapOf("useSystemDynamicColor" to enabled))) return
+        if (editImportedThemeColors("miuixMonet", enabled, { it.miuixMonet },
+                { state, value -> state.copy(miuixMonet = value) }, mapOf("useSystemDynamicColor" to enabled))) return
         val currentThemeMode = repo.themeMode
         val colorMode = ColorMode.fromValue(currentThemeMode)
         val newThemeMode = if (enabled) {
@@ -962,109 +1109,137 @@ class SettingsViewModel(
         } else {
             if (colorMode.isMonet) colorMode.toNonMonetMode() else currentThemeMode
         }
-        repo.miuixMonet = enabled
-        repo.themeMode = newThemeMode
-        _uiState.update { it.copy(miuixMonet = enabled, themeMode = newThemeMode) }
+        val current: (SettingsUiState) -> Pair<Boolean, Int> = { it.miuixMonet to it.themeMode }
+        val update: (SettingsUiState, Pair<Boolean, Int>) -> SettingsUiState = { state, value ->
+            state.copy(miuixMonet = value.first, themeMode = value.second) }
+        applyLocalSetting("miuixMonet", enabled to newThemeMode, current, update) {
+            repo.miuixMonet = enabled
+            repo.themeMode = newThemeMode
+        }
     }
 
     fun setKeyColor(color: Int) {
-        localRevision.incrementAndGet()
-        if (editImportedThemeColors(mapOf("useSystemDynamicColor" to (color == 0),"finasu_keyColor" to color))) return
-        repo.keyColor = color
-        _uiState.update { it.copy(keyColor = color) }
+        val current: (SettingsUiState) -> Int = { it.keyColor }
+        val update: (SettingsUiState, Int) -> SettingsUiState = { state, value -> state.copy(keyColor = value) }
+        if (editImportedThemeColors("keyColor", color, current, update,
+                mapOf("useSystemDynamicColor" to (color == 0), "finasu_keyColor" to color))) return
+        applyLocalSetting("keyColor", color, current, update) { repo.keyColor = color }
     }
 
     fun setColorStyle(style: String) {
-        localRevision.incrementAndGet()
-        if (editImportedThemeColors(mapOf("colorStyle" to style.replace(Regex("([a-z])([A-Z])"),"$1_$2").uppercase()))) return
-        repo.colorStyle = style
-        _uiState.update { it.copy(colorStyle = style) }
+        val current: (SettingsUiState) -> String = { it.colorStyle }
+        val update: (SettingsUiState, String) -> SettingsUiState = { state, value -> state.copy(colorStyle = value) }
+        if (editImportedThemeColors("colorStyle", style, current, update,
+                mapOf("colorStyle" to style.replace(Regex("([a-z])([A-Z])"), "$1_$2").uppercase()))) return
+        applyLocalSetting("colorStyle", style, current, update) { repo.colorStyle = style }
     }
 
     fun setColorSpec(spec: String) {
-        localRevision.incrementAndGet()
-        if (editImportedThemeColors(mapOf("colorStandard" to if (spec == "SPEC_2021") "MD3_2021" else "M3E_2025"))) return
-        repo.colorSpec = spec
-        _uiState.update { it.copy(colorSpec = spec) }
+        val current: (SettingsUiState) -> String = { it.colorSpec }
+        val update: (SettingsUiState, String) -> SettingsUiState = { state, value -> state.copy(colorSpec = value) }
+        if (editImportedThemeColors("colorSpec", spec, current, update,
+                mapOf("colorStandard" to if (spec == "SPEC_2021") "MD3_2021" else "M3E_2025"))) return
+        applyLocalSetting("colorSpec", spec, current, update) { repo.colorSpec = spec }
     }
 
     /** Theme edits share the import mutex and publish document/preferences as one snapshot. */
-    private fun editImportedThemeColors(changes: Map<String,Any>): Boolean {
+    private fun <T> editImportedThemeColors(
+        key: String,
+        target: T,
+        current: (SettingsUiState) -> T,
+        update: (SettingsUiState, T) -> SettingsUiState,
+        changes: Map<String, Any>,
+    ): Boolean {
         if (!com.maplesu.core.ui.util.AppearancePreferences.prefs(ksuApp).contains("theme_document")) return false
-        viewModelScope.launch {
-            try { com.maplesu.core.theme.ThemeRepository(ksuApp).edit(changes); refresh() }
-            catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { Toast.makeText(ksuApp,e.message ?: e.javaClass.simpleName,Toast.LENGTH_LONG).show(); refresh() }
+        if (importedThemePending == 0) importedThemeCommitted = _uiState.value
+        val generation = (importedThemeGenerations[key] ?: 0L) + 1L
+        importedThemeGenerations[key] = generation
+        importedThemePending++
+        activeToggleWrites.incrementAndGet()
+        localRevision.incrementAndGet()
+        _uiState.update { update(it, target) }
+        viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                importedThemeMutex.withLock {
+                    try {
+                        com.maplesu.core.theme.ThemeRepository(ksuApp).edit(changes)
+                        importedThemeCommitted = update(requireNotNull(importedThemeCommitted), target)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (generation == importedThemeGenerations[key]) {
+                            val committed = current(requireNotNull(importedThemeCommitted))
+                            _uiState.update { update(it, committed) }
+                        }
+                        reportSettingFailure("theme/$key", error)
+                    }
+                }
+            } finally {
+                importedThemePending--
+                activeToggleWrites.decrementAndGet()
+                localRevision.incrementAndGet()
+                if (importedThemePending == 0) refresh()
+            }
         }
         return true
     }
 
     fun setEnablePredictiveBack(enabled: Boolean) {
-        localRevision.incrementAndGet()
-        repo.enablePredictiveBack = enabled
-        _uiState.update { it.copy(enablePredictiveBack = enabled) }
+        applyLocalSetting("predictiveBack", enabled, { it.enablePredictiveBack },
+            { state, value -> state.copy(enablePredictiveBack = value) }) { repo.enablePredictiveBack = enabled }
     }
 
     fun setEnableSwipeDismiss(enabled: Boolean) {
-        localRevision.incrementAndGet()
-        repo.enableSwipeDismiss = enabled
-        _uiState.update { it.copy(enableSwipeDismiss = enabled) }
+        applyLocalSetting("swipeDismiss", enabled, { it.enableSwipeDismiss },
+            { state, value -> state.copy(enableSwipeDismiss = value) }) { repo.enableSwipeDismiss = enabled }
     }
 
     fun setPagerInterceptionMode(mode: Int) {
-        localRevision.incrementAndGet()
-        repo.pagerInterceptionMode = mode
-        _uiState.update { it.copy(pagerInterceptionMode = mode.coerceIn(0, 2)) }
+        applyLocalSetting("pagerInterception", mode.coerceIn(0, 2), { it.pagerInterceptionMode },
+            { state, value -> state.copy(pagerInterceptionMode = value) }) { repo.pagerInterceptionMode = mode }
     }
 
     fun setEnableBlur(enabled: Boolean) {
-        localRevision.incrementAndGet()
         // 主题锁定:忽略
         if (ThemeLock.ENABLED) return
-        repo.enableBlur = enabled
-        _uiState.update { it.copy(enableBlur = enabled) }
+        applyLocalSetting("blur", enabled, { it.enableBlur },
+            { state, value -> state.copy(enableBlur = value) }) { repo.enableBlur = enabled }
     }
 
     fun setEnableFloatingBottomBar(enabled: Boolean) {
-        localRevision.incrementAndGet()
         // 主题锁定:忽略
         if (ThemeLock.ENABLED) return
-        repo.enableFloatingBottomBar = enabled
-        _uiState.update { it.copy(enableFloatingBottomBar = enabled) }
+        applyLocalSetting("floatingBottomBar", enabled, { it.enableFloatingBottomBar },
+            { state, value -> state.copy(enableFloatingBottomBar = value) }) { repo.enableFloatingBottomBar = enabled }
     }
 
     fun setEnableFloatingBottomBarBlur(enabled: Boolean) {
-        localRevision.incrementAndGet()
         // 主题锁定:忽略
         if (ThemeLock.ENABLED) return
-        repo.enableFloatingBottomBarBlur = enabled
-        _uiState.update { it.copy(enableFloatingBottomBarBlur = enabled) }
+        applyLocalSetting("floatingBottomBarBlur", enabled, { it.enableFloatingBottomBarBlur },
+            { state, value -> state.copy(enableFloatingBottomBarBlur = value) }) { repo.enableFloatingBottomBarBlur = enabled }
     }
 
     fun setEnableNavigationBadge(enabled: Boolean) {
-        localRevision.incrementAndGet()
         // 主题锁定:忽略
         if (ThemeLock.ENABLED) return
-        repo.enableNavigationBadge = enabled
-        _uiState.update { it.copy(enableNavigationBadge = enabled) }
+        applyLocalSetting("navigationBadge", enabled, { it.enableNavigationBadge },
+            { state, value -> state.copy(enableNavigationBadge = value) }) { repo.enableNavigationBadge = enabled }
     }
 
     fun setPageScale(scale: Float) {
-        localRevision.incrementAndGet()
-        repo.pageScale = scale
-        _uiState.update { it.copy(pageScale = scale) }
+        applyLocalSetting("pageScale", scale, { it.pageScale },
+            { state, value -> state.copy(pageScale = value) }) { repo.pageScale = scale }
     }
 
     fun setModuleDescriptionMaxLines(lines: Int) {
-        localRevision.incrementAndGet()
-        repo.moduleDescriptionMaxLines = lines
-        _uiState.update { it.copy(moduleDescriptionMaxLines = lines) }
+        applyLocalSetting("moduleDescriptionMaxLines", lines, { it.moduleDescriptionMaxLines },
+            { state, value -> state.copy(moduleDescriptionMaxLines = value) }) { repo.moduleDescriptionMaxLines = lines }
     }
 
     fun setEnableWebDebugging(enabled: Boolean) {
-        localRevision.incrementAndGet()
-        repo.enableWebDebugging = enabled
-        _uiState.update { it.copy(enableWebDebugging = enabled) }
+        applyLocalSetting("webDebugging", enabled, { it.enableWebDebugging },
+            { state, value -> state.copy(enableWebDebugging = value) }) { repo.enableWebDebugging = enabled }
     }
 
     fun setSuCompatMode(mode: Int) {
@@ -1075,9 +1250,6 @@ class SettingsViewModel(
         }) {
             if (repo.setSuEnabled(enabled)) {
                 repo.setSuCompatModePref(mode)
-                if (!enabled) withContext(Dispatchers.Main) {
-                    Toast.makeText(ksuApp, R.string.maplesu_su_off_keeps_delivered, Toast.LENGTH_LONG).show()
-                }
                 null
             } else ksuApp.getString(R.string.ui_polish_setting_failed)
         }
@@ -1094,27 +1266,20 @@ class SettingsViewModel(
         when (val result = repo.setSelinuxHideEnabled(enabled)) {
             0, -OsConstants.EAGAIN -> {
                 repo.execKsudFeatureSave()
-                withContext(Dispatchers.Main) {
-                    val message = if (result == -OsConstants.EAGAIN) R.string.settings_selinux_hide_reboot_required
-                        else R.string.settings_selinux_hide_applied
-                    Toast.makeText(ksuApp, message, Toast.LENGTH_LONG).show()
-                }
                 null
             }
-            else -> ksuApp.getString(R.string.ui_polish_setting_failed)
+            else -> "SET_SELINUX_HIDE_FAILED:result=$result"
         }
     }
 
     fun setAutoJailbreak(enabled: Boolean) {
-        localRevision.incrementAndGet()
-        repo.autoJailbreak = enabled
-        _uiState.update { it.copy(autoJailbreak = enabled) }
+        applyLocalSetting("autoJailbreak", enabled, { it.autoJailbreak },
+            { state, value -> state.copy(autoJailbreak = value) }) { repo.autoJailbreak = enabled }
     }
 
     fun setUseSoftReboot(enabled: Boolean) {
-        localRevision.incrementAndGet()
-        repo.useSoftReboot = enabled
-        _uiState.update { it.copy(useSoftReboot = enabled) }
+        applyLocalSetting("softReboot", enabled, { it.useSoftReboot },
+            { state, value -> state.copy(useSoftReboot = value) }) { repo.useSoftReboot = enabled }
     }
 
     fun setSulogEnabled(enabled: Boolean) = applyToggle("sulog", enabled,

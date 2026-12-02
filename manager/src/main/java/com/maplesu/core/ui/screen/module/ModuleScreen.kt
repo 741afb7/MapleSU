@@ -227,7 +227,7 @@ fun ModulePager(
             when (activeMode) {
                 WorkMode.LITE -> navigator.push(Route.MapleMarket)
                 WorkMode.KSU -> navigator.push(Route.ModuleRepo)
-                null -> viewModel.emitEffect(ModuleEffect.Toast(resource.getString(R.string.maple_market_confirming_environment)))
+                null -> navigator.push(Route.MapleMarket)
             }
         },
         onToggleSortActionFirst = {

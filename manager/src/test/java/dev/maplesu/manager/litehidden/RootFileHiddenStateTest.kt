@@ -10,7 +10,7 @@ class RootFileHiddenStateTest {
 
     @Test fun admissionBusyBeforeWriteIsRetriedUntilTheWriteIsSubmitted() {
         val responses = ArrayDeque(listOf(
-            RecoveryCommandResult(-1, "ULTRA_ROOT_FAILED:MAPLESU_SDK_BUSY"),
+            RecoveryCommandResult(-1, "ROOT_EXECUTION_BUSY", notSubmitted = true),
             RecoveryCommandResult(0, "LITE_OK\n"),
         ))
         val commands = mutableListOf<String>()
@@ -22,8 +22,8 @@ class RootFileHiddenStateTest {
     @Test fun admissionBusyAfterSuccessfulWriteDoesNotTurnTheReadbackIntoFailure() {
         val responses = ArrayDeque(listOf(
             RecoveryCommandResult(0, "LITE_OK\n"),
-            RecoveryCommandResult(-1, "ROOT_EXECUTION_BUSY"),
-            RecoveryCommandResult(-1, "ULTRA_ROOT_FAILED:MAPLESU_SDK_BUSY"),
+            RecoveryCommandResult(-1, "ROOT_EXECUTION_BUSY", notSubmitted = true),
+            RecoveryCommandResult(-1, "ROOT_EXECUTION_BUSY", notSubmitted = true),
             RecoveryCommandResult(0, "1\n"),
         ))
         val commands = mutableListOf<String>()
@@ -50,6 +50,15 @@ class RootFileHiddenStateTest {
         }
     }
 
+    @Test fun sdkBusyWithUnknownEffectsIsNeverReplayed() {
+        var calls = 0
+        val result = RecoveryCommandResult(-1006, "partial output", "ULTRA_ROOT_FAILED:MAPLESU_SDK_BUSY;sdkCode=-1006",
+            nativeReceipt = "{\"sdkErrorCode\":-1006,\"data\":{\"effects\":7}}")
+        val state = RootFileHiddenState(HiddenRootRunner { calls++; result }, pause = { fail("unknown submission must not replay") })
+        assertFalse(state.write(true))
+        assertEquals(1, calls)
+    }
+
     @Test fun shellReadFailureDoesNotTurnIntoOffOrRetry() {
         var calls = 0
         val state = RootFileHiddenState(HiddenRootRunner { calls++; RecoveryCommandResult(1, "0\n") })
@@ -62,7 +71,7 @@ class RootFileHiddenStateTest {
             var calls = 0
             val pauses = mutableListOf<Long>()
             val state = RootFileHiddenState(
-                HiddenRootRunner { calls++; RecoveryCommandResult(-1, "ROOT_EXECUTION_BUSY") },
+                HiddenRootRunner { calls++; RecoveryCommandResult(-1, "ROOT_EXECUTION_BUSY", notSubmitted = true) },
                 pause = { pauses += it },
             )
             if (write) assertFalse(state.write(true)) else assertNull(state.read())
@@ -86,7 +95,7 @@ class RootFileHiddenStateTest {
     @Test fun cancellationDuringBackoffDoesNotSubmitAnotherWrite() {
         var calls = 0
         val state = RootFileHiddenState(
-            HiddenRootRunner { calls++; RecoveryCommandResult(-1, "ROOT_EXECUTION_BUSY") },
+            HiddenRootRunner { calls++; RecoveryCommandResult(-1, "ROOT_EXECUTION_BUSY", notSubmitted = true) },
             pause = { throw InterruptedException() },
         )
         assertFalse(state.write(true))

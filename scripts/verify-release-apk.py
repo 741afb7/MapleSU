@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from policy_claim_routes import verify_manifest_routes
@@ -292,7 +293,9 @@ def verify_claim_assets(archive, names, execution, receipt):
             allowed = {'bytes', 'sha256', 'entryOffset', 'imports', 'relocations', 'sourceInputsIdentity',
                        'retirement', 'bootEntryOffset', 'deploymentBootEntryOffset', 'deploymentAnchorVersion',
                        'deploymentBindingBytes', 'deploymentConfigBytes', 'deploymentRecordBytes', 'path',
-                       'nativeCfiPolicy', 'nativeCommandIdentity'}
+                       'nativeCfiPolicy', 'nativeCommandIdentity', 'deploymentSourceBootEntryOffset',
+                       'sourceAnchorVersion', 'sourceAnchorBytes', 'sourceBindingBytes',
+                       'sourceConfigBytes', 'sourceRecordBytes'}
             require(isinstance(bootstrap, dict) and set(bootstrap) <= allowed and
                     bootstrap.get('path') == family + '/bootstrap.bin', 'CLAIM_BOOTSTRAP_PATH: ' + family)
             if 'nativeCfiPolicy' in bootstrap or 'nativeCommandIdentity' in bootstrap:
@@ -315,6 +318,26 @@ def verify_claim_assets(archive, names, execution, receipt):
                     bootstrap['bytes'] > 0 and bootstrap.get('imports') == [] and
                     type(bootstrap.get('relocations')) is int and bootstrap['relocations'] == 0,
                     'CLAIM_BOOTSTRAP_ENTRY: ' + family)
+            source_facts = dict(sourceAnchorVersion=5, sourceAnchorBytes=96,
+                                sourceBindingBytes=56, sourceConfigBytes=88, sourceRecordBytes=24)
+            materializer = support['materializer']
+            materializer_facts = dict(sourceProtocolVersion=4, sourceHeaderBytes=56,
+                                      sourceBytesOffset=52, sourceChunkBytes=8)
+            require(isinstance(materializer, dict), 'CLAIM_MATERIALIZER')
+            if (set(source_facts) | {'deploymentSourceBootEntryOffset'}) & set(bootstrap) or \
+                    (set(materializer_facts) | {'sourceEntryOffset'}) & set(materializer):
+                source_entry = bootstrap.get('deploymentSourceBootEntryOffset')
+                materializer_entry = materializer.get('sourceEntryOffset')
+                require(all(type(bootstrap.get(key)) is int and bootstrap[key] == value
+                            for key, value in source_facts.items()) and
+                        all(type(materializer.get(key)) is int and materializer[key] == value
+                            for key, value in materializer_facts.items()) and
+                        type(source_entry) is int and source_entry >= 0 and source_entry % 4 == 0 and
+                        source_entry + 4 <= bootstrap['bytes'] and source_entry not in
+                        (bootstrap.get('bootEntryOffset'), bootstrap.get('deploymentBootEntryOffset')) and
+                        type(materializer_entry) is int and materializer_entry > 0 and
+                        materializer_entry % 4 == 0 and type(materializer.get('bytes')) is int and
+                        materializer_entry + 4 <= materializer['bytes'], 'CLAIM_SOURCE_SUPPORT: ' + family)
             check_file(family + '/bootstrap.bin', bootstrap)
     for name, row in support.items():
         check_file(name + '.bin', row)
@@ -510,6 +533,112 @@ def verify_bridge_input_binding(item, declared, bundle, bundled, host_proof=None
     return binding
 
 
+def verify_component_package(plan_path, bundle, package_path, output):
+    """Replay the publisher next to this verifier; --root selects APK inputs only."""
+    require(not bundle.is_symlink(), 'COMPONENT_PACKAGE_ASSET_PATH')
+    plan_path, bundle, package_path = [path.resolve() for path in (plan_path, bundle, package_path)]
+    package, package_record = load_bound_json(package_path, 'COMPONENT_PACKAGE_RECEIPT_CHANGED')
+    require(package.get('schema') == 'maplesu-init-bridge-package/1' and
+            package.get('status') == 'PACKAGED' and
+            type(package.get('exitCode')) is int and package['exitCode'] == 0 and
+            type(package.get('componentCatalogExitCode')) is int and package['componentCatalogExitCode'] == 0 and
+            package.get('packageMode') == 'component-catalog-only' and
+            package.get('targetArguments') == {} and package.get('missingInputs') == [] and
+            package.get('artifactQualified') is False, 'COMPONENT_PACKAGE_NOT_SUCCESSFUL')
+    producer_root = ROOT / 'runtime/ultra/boot/init-bridge'
+    producer_sources = [record(producer_root / name) for name in
+                        ('package.py', 'package_catalog.py', 'legacy_direct.py')]
+    require(Path(package['source']['path']).resolve() == producer_root / 'package.py',
+            'COMPONENT_PACKAGE_PRODUCER_BINDING')
+    matches(producer_root / 'package.py', package['source'])
+    plan, plan_record = load_bound_json(plan_path, 'COMPONENT_PLAN_CHANGED')
+    rows = plan.get('components')
+    require(plan.get('schema') == 'maplesu-init-bridge-catalog-plan/2' and
+            isinstance(rows, list) and 1 <= len(rows) <= 64, 'COMPONENT_PLAN_NONEMPTY_REQUIRED')
+    command = package.get('componentCatalogCommand')
+    require(isinstance(command, list) and len(command) == 7 and
+            Path(command[1]).resolve() == producer_root / 'package_catalog.py' and
+            command[2] == '--plan' and Path(command[3]).resolve() == plan_path and
+            command[4] == '--output' and Path(command[5]).resolve() == bundle and
+            command[6] == '--append-to-default', 'COMPONENT_PACKAGE_COMMAND_BINDING')
+    inputs = package.get('inputs')
+    require(isinstance(inputs, list) and inputs, 'COMPONENT_PACKAGE_INPUTS_REQUIRED')
+    source_bindings = [matches(Path(row['path']), row) for row in inputs]
+    input_paths = {row['path'] for row in source_bindings}
+    require(len(input_paths) == len(source_bindings) and plan_record['path'] in input_paths,
+            'COMPONENT_PACKAGE_INPUT_SET')
+    spec = importlib.util.spec_from_file_location('release_component_catalog', producer_root / 'package_catalog.py')
+    producer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(producer)
+    components = [producer.inspect_component(row, plan_path.parent) for row in rows]
+    dependencies = [matches(path, expected) for component in components
+                    for path, expected in component['dependencies']]
+    require({row['path'] for row in dependencies} <= input_paths, 'COMPONENT_PACKAGE_SOURCE_CLOSURE')
+    require(bundle.is_dir() and not bundle.is_symlink() and
+            not any(path.is_symlink() for path in bundle.rglob('*')), 'COMPONENT_PACKAGE_ASSET_PATH')
+    files = {path.relative_to(bundle).as_posix(): path for path in sorted(bundle.rglob('*')) if path.is_file()}
+    declared = package.get('files')
+    require(isinstance(declared, list) and declared, 'COMPONENT_PACKAGE_FILES_REQUIRED')
+    declared_paths = [Path(row['path']).resolve() for row in declared]
+    require(len(set(declared_paths)) == len(declared_paths) and
+            all(path.is_relative_to(bundle) for path in declared_paths) and
+            set(declared_paths) == set(files.values()), 'COMPONENT_PACKAGE_FILE_SET')
+    asset_bindings = [matches(Path(row['path']), row) for row in declared]
+    with tempfile.TemporaryDirectory(prefix='component-replay-', dir=output) as temporary:
+        replay = Path(temporary) / 'assets'
+        catalog = producer.package(plan_path, replay)
+        replay_files = {path.relative_to(replay).as_posix(): path for path in replay.rglob('*') if path.is_file()}
+        require(set(files) == set(replay_files), 'COMPONENT_PACKAGE_REPLAY_FILE_SET')
+        for name, source in files.items():
+            matches(source, record(replay_files[name]))
+    bindings = {row['path']: row for row in [plan_record, package_record, *producer_sources,
+                                            *source_bindings, *dependencies, *asset_bindings]}
+    result = dict(plan=plan_record, packageReceipt=package_record, catalog=catalog, bundleRoot=str(bundle),
+                  assets=asset_bindings, inputs=list(bindings.values()), producerSources=producer_sources,
+                  productionReplay=True,
+                  artifactQualified=False, deviceQualified=False)
+    verify_component_package_unchanged(result)
+    return result
+
+
+def verify_component_package_unchanged(result):
+    bundle = Path(result['bundleRoot'])
+    require(bundle.is_dir() and not bundle.is_symlink() and
+            not any(path.is_symlink() for path in bundle.rglob('*')), 'COMPONENT_PACKAGE_ASSET_PATH')
+    require({path.resolve() for path in bundle.rglob('*') if path.is_file()} ==
+            {Path(row['path']) for row in result['assets']}, 'COMPONENT_PACKAGE_ASSET_SET_CHANGED')
+    for row in result['inputs']:
+        require(record(Path(row['path'])) == row, 'COMPONENT_PACKAGE_INPUT_CHANGED: ' + row['path'])
+    require({path.resolve() for path in bundle.rglob('*') if path.is_file()} ==
+            {Path(row['path']) for row in result['assets']} and
+            not any(path.is_symlink() for path in bundle.rglob('*')), 'COMPONENT_PACKAGE_ASSET_SET_CHANGED')
+
+
+def verify_retained_claim_assets(root, archive, names):
+    """Bind retained legacy bytes without granting their old generation qualification."""
+    source = root / 'manager/src/main/assets/ultra-manager-claim'
+    expected = {'assets/ultra-manager-claim/' + path.relative_to(source).as_posix(): path
+                for path in source.rglob('*') if path.is_file()}
+    require({name for name in names if name.startswith('assets/ultra-manager-claim/') and
+             not name.endswith('/')} == set(expected), 'RETAINED_CLAIM_ASSET_SET')
+    bindings = []
+    for entry, path in expected.items():
+        actual = record(path)
+        data = archive.read(entry)
+        require(len(data) == actual['size'] and digest(data) == actual['sha256'],
+                'RETAINED_CLAIM_ASSET_DRIFT: ' + entry)
+        bindings.append(dict(entry=entry, source=actual))
+    return dict(sourceRoot=str(source), bindings=bindings, legacyClaimQualified=False)
+
+
+def verify_retained_claim_assets_unchanged(result):
+    source = Path(result['sourceRoot'])
+    require({path.resolve() for path in source.rglob('*') if path.is_file()} ==
+            {Path(row['source']['path']) for row in result['bindings']}, 'RETAINED_CLAIM_ASSET_SET_CHANGED')
+    for row in result['bindings']:
+        require(record(Path(row['source']['path'])) == row['source'], 'RETAINED_CLAIM_ASSET_CHANGED')
+
+
 def verify(args, receipt):
     root, base, sdk, apk = [path.resolve() for path in
                             (args.root, args.manager_build, args.sdk, args.apk)]
@@ -520,7 +649,17 @@ def verify(args, receipt):
     receipt['execution'] = execution_record
     sdk_release_path = sdk / 'SDK-RELEASE.json'
     receipt['sdkRelease'] = matches(sdk_release_path, execution['sdkRelease'])
-    matches(Path(execution['bridgeBindings']['path']), execution['bridgeBindings'])
+    component_only = 'componentPlan' in execution or 'componentPackageReceipt' in execution
+    if component_only:
+        require(isinstance(execution.get('componentPlan'), dict) and
+                isinstance(execution.get('componentPackageReceipt'), dict) and
+                not any(name in execution for name in ('bridgeBindings', 'bridgeInputs', 'bridgeCatalogPlan')),
+                'COMPONENT_RELEASE_EXECUTION_BINDING')
+        component_plan, component_package = execution['componentPlan'], execution['componentPackageReceipt']
+        matches(Path(component_plan['path']), component_plan)
+        matches(Path(component_package['path']), component_package)
+    else:
+        matches(Path(execution['bridgeBindings']['path']), execution['bridgeBindings'])
     release, release_record = load_bound_json(sdk_release_path, 'SDK_RELEASE_INPUT_CHANGED')
     require(release_record == receipt['sdkRelease'], 'SDK_RELEASE_INPUT_CHANGED')
     require('gateRevalidation' not in release.get('sourceBuild', {}),
@@ -576,15 +715,27 @@ def verify(args, receipt):
     native = packaged_native_inputs(root, base, receipt)
     bundle = base / 'generated/ultraInitBridgeAssets/ultra-init-bridge'
     bundle_sources_path = bundle / 'BUNDLE-SOURCES.json'
-    require((bundle / 'manifest.json').is_file() and bundle_sources_path.is_file(),
-            'INIT_BOOT_BRIDGE_MANIFEST_MISSING')
-    assets = {'assets/ultra-init-bridge/' + path.relative_to(bundle).as_posix(): path
-              for path in sorted(bundle.rglob('*')) if path.is_file()}
+    if component_only:
+        receipt['componentPackage'] = verify_component_package(Path(component_plan['path']), bundle,
+                                                               Path(component_package['path']), args.output)
+        require(receipt['componentPackage']['plan'] == matches(Path(component_plan['path']), component_plan) and
+                receipt['componentPackage']['packageReceipt'] == matches(Path(component_package['path']), component_package),
+                'COMPONENT_RELEASE_EXECUTION_BINDING')
+    else:
+        require((bundle / 'manifest.json').is_file() and bundle_sources_path.is_file(),
+                'INIT_BOOT_BRIDGE_MANIFEST_MISSING')
+    asset_paths = ([Path(row['path']) for row in receipt['componentPackage']['assets']] if component_only else
+                   [path for path in sorted(bundle.rglob('*')) if path.is_file()])
+    assets = {'assets/ultra-init-bridge/' + path.relative_to(bundle).as_posix(): path for path in asset_paths}
     unchanged_apk('zip.before')
     with zipfile.ZipFile(apk) as archive:
         names = archive.namelist()
         require(len(names) == len(set(names)), 'DUPLICATE_ZIP_NAMES')
-        verify_claim_assets(archive, names, execution, receipt)
+        if component_only:
+            require('claimManifest' not in execution, 'COMPONENT_RELEASE_EXECUTION_BINDING')
+            receipt['retainedClaimAssets'] = verify_retained_claim_assets(root, archive, names)
+        else:
+            verify_claim_assets(archive, names, execution, receipt)
         require({name for name in names if name.startswith('lib/') and name.endswith('.so')} == set(native),
                 'PACKAGED_NATIVE_SET_MISMATCH')
         require({name for name in names if name.startswith('assets/ultra-init-bridge/') and not name.endswith('/')} == set(assets),
@@ -635,6 +786,30 @@ def verify(args, receipt):
 
     unchanged_apk('zip.after')
 
+    if component_only:
+        verify_component_package_unchanged(receipt['componentPackage'])
+    else:
+        verify_legacy_bridge_inputs(execution, bundle, bundle_sources_path, bundle_sources_record, receipt)
+    class_file = base / 'intermediates/built_in_kotlinc/release/compileReleaseKotlin/classes/com/maplesu/core/ui/webui/ModuleWebUIActivity.class'
+    require(b'$$$$$NON_LOCAL_RETURN$$$$$' not in class_file.read_bytes(), 'NON_LOCAL_RETURN_MARKER_REMAINS')
+    receipt['composeClass'] = record(class_file)
+    receipt['nonLocalReturnMarkerAbsent'] = True
+    require(record(args.execution) == execution_record, 'RELEASE_EXECUTION_INPUT_CHANGED')
+    require(record(sdk_release_path) == release_record, 'SDK_RELEASE_INPUT_CHANGED')
+    require(record(pin_path) == pin_record, 'KSU_IDENTITY_MANIFEST_INPUT_CHANGED')
+    if component_only:
+        verify_component_package_unchanged(receipt['componentPackage'])
+        verify_retained_claim_assets_unchanged(receipt['retainedClaimAssets'])
+    else:
+        require(record(bundle_sources_path) == receipt['bridgeBundleSources'], 'INIT_BOOT_BRIDGE_SOURCES_INPUT_CHANGED')
+    require(record(Path(receipt['nativePackagingFilter']['source']['path'])) == receipt['nativePackagingFilter']['source'],
+            'MANAGER_PACKAGING_ABI_SOURCE_CHANGED')
+    verify_normal_jni_inputs_unchanged(receipt['normalSourceObjectBindings'])
+    unchanged_apk('complete')
+    receipt['passed'] = True
+
+
+def verify_legacy_bridge_inputs(execution, bundle, bundle_sources_path, bundle_sources_record, receipt):
     inputs = execution['bridgeInputs']
     input_names = {row['name'] for row in inputs}
     expected_inputs = (BRIDGE_INPUTS - {'btf'}) | ({'btf', 'session-abi', 'task-profile-abi'} & input_names)
@@ -642,6 +817,7 @@ def verify(args, receipt):
             'INIT_BOOT_BRIDGE_INPUT_SET_MISMATCH')
     bundled_document, bundled_record = load_bound_json(bundle_sources_path, 'INIT_BOOT_BRIDGE_SOURCES_INPUT_CHANGED')
     require(bundled_record == bundle_sources_record, 'INIT_BOOT_BRIDGE_SOURCES_INPUT_CHANGED')
+    receipt['bridgeBundleSources'] = bundled_record
     bundled = bundled_document['inputs']
     require(set(bundled) == {name.replace('-', '_') for name in expected_inputs},
             'INIT_BOOT_BRIDGE_SOURCE_SET_MISMATCH')
@@ -671,34 +847,39 @@ def verify(args, receipt):
             for row in [binding['transformationProof'], *binding.get('transformationProofSources', [])]:
                 require(record(Path(row['path'])) == row, 'INIT_BOOT_BRIDGE_TRANSFORMATION_PROOF_CHANGED')
         receipt['bridgeInputBindings'].append(binding)
-    class_file = base / 'intermediates/built_in_kotlinc/release/compileReleaseKotlin/classes/com/maplesu/core/ui/webui/ModuleWebUIActivity.class'
-    require(b'$$$$$NON_LOCAL_RETURN$$$$$' not in class_file.read_bytes(), 'NON_LOCAL_RETURN_MARKER_REMAINS')
-    receipt['composeClass'] = record(class_file)
-    receipt['nonLocalReturnMarkerAbsent'] = True
-    require(record(args.execution) == execution_record, 'RELEASE_EXECUTION_INPUT_CHANGED')
-    require(record(sdk_release_path) == release_record, 'SDK_RELEASE_INPUT_CHANGED')
-    require(record(pin_path) == pin_record, 'KSU_IDENTITY_MANIFEST_INPUT_CHANGED')
-    require(record(bundle_sources_path) == bundled_record, 'INIT_BOOT_BRIDGE_SOURCES_INPUT_CHANGED')
-    require(record(Path(receipt['nativePackagingFilter']['source']['path'])) == receipt['nativePackagingFilter']['source'],
-            'MANAGER_PACKAGING_ABI_SOURCE_CHANGED')
-    verify_normal_jni_inputs_unchanged(receipt['normalSourceObjectBindings'])
-    unchanged_apk('complete')
-    receipt['passed'] = True
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=ROOT)
-    for name in ('apk', 'execution', 'sdk', 'manager-build', 'build-tools', 'output'):
-        parser.add_argument('--' + name, type=Path, required=True)
+    for name in ('apk', 'execution', 'sdk', 'manager-build', 'build-tools',
+                 'component-package-receipt', 'component-plan', 'component-assets'):
+        parser.add_argument('--' + name, type=Path)
+    parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args(argv)
+    component_mode = any(getattr(args, name) is not None for name in
+                         ('component_package_receipt', 'component_plan', 'component_assets'))
+    required = ('component_package_receipt', 'component_plan', 'component_assets') if component_mode else (
+                'apk', 'execution', 'sdk', 'manager_build', 'build_tools')
+    if not all(getattr(args, name) is not None for name in required):
+        parser.error('required arguments: ' + ', '.join('--' + name.replace('_', '-') for name in required))
+    if component_mode and any(getattr(args, name) is not None for name in
+                              ('apk', 'execution', 'sdk', 'manager_build', 'build_tools')):
+        parser.error('component package verification and APK verification are separate modes')
     args.output.mkdir(parents=True, exist_ok=False)
     receipt = dict(schema='maplesu-release-apk-verification/1',
         startedUtc=datetime.now(timezone.utc).isoformat(), verifier=record(Path(__file__)), passed=False,
         scope='Release signature, packaged bytes and recorded SDK/bridge pairing; source behavior and device acceptance remain separate.',
         formalAcceptance=False, behaviorAcceptance=False, deviceAcceptance=False, deviceOperations=0)
     try:
-        verify(args, receipt)
+        if component_mode:
+            receipt['scope'] = 'Production KMI component package replay and input/asset closure; device acceptance remains separate.'
+            receipt['componentPackage'] = verify_component_package(args.component_plan, args.component_assets,
+                                                                   args.component_package_receipt, args.output)
+            receipt['passed'] = True
+        else:
+            verify(args, receipt)
+        require(record(Path(__file__)) == receipt['verifier'], 'RELEASE_VERIFIER_INPUT_CHANGED')
     except Exception as exc:
         receipt['failure'] = type(exc).__name__ + ': ' + str(exc)
     receipt['finishedUtc'] = datetime.now(timezone.utc).isoformat()

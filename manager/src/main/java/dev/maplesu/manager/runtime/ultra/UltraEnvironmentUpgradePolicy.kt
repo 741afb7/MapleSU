@@ -95,6 +95,8 @@ data class UltraEnvFacts(
     val observationScope: String? = null,
     /** Current SDK absence receipt plus a live kernel channel; empty facts never establish this. */
     val freshKernelInstall: Boolean = false,
+    /** Display only: an explicit SDK absence receipt in this observation scope. */
+    val installationMissing: Boolean = false,
 )
 
 /** A display observation; retained facts never replace the upgrade's fresh preflight. */

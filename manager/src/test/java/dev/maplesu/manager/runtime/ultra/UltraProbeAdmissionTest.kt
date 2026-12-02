@@ -70,6 +70,39 @@ class UltraProbeAdmissionTest {
         } finally { UltraEnvironmentProbe.publishSnapshot(previous) }
     }
 
+    @Test fun legacyUidFailureRetainsItsOriginalReceiptWithAnOkEnvironment() {
+        val environment = receipt("get_env_state", data = """{"state":"Running"}""")
+        val failed = receipt("run_root_cmd", "ERR_READ_CHILD_ERRCODE", -11,
+            """{"result":"","phase":11,"childStatus":256}""")
+        val observed = UltraEnvironmentProbe.legacyHealthSnapshot(environment, failed, null, "current-legacy")
+        assertEquals("current-legacy", observed.legacyCredentialFingerprint)
+        assertNull(observed.managerOwnerIdentity)
+        assertEquals(UltraEnvironmentProbe.State.Running, observed.state)
+        assertFalse(observed.rootAvailable)
+        assertEquals(failed.raw, observed.rootProbeDetail)
+        assertTrue(observed.rootProbeDetail!!.contains("-11"))
+        assertTrue(observed.detail!!.contains("sdkError=OK"))
+    }
+
+    @Test fun legacyRootRequiresASuccessfulReceiptAndActualUidZero() {
+        val environment = receipt("get_env_state", data = """{"state":"Running"}""")
+        val root = receipt("run_root_cmd", data = """{"result":"0"}""")
+        val healthy = UltraEnvironmentProbe.legacyHealthSnapshot(environment, root, 0, "current-legacy")
+        assertTrue(healthy.rootAvailable)
+        assertNull(healthy.rootProbeDetail)
+        for (uid in listOf(null, 2000)) {
+            val unready = UltraEnvironmentProbe.legacyHealthSnapshot(environment, root, uid, "current-legacy")
+            assertFalse(unready.rootAvailable)
+            assertEquals(root.raw, unready.rootProbeDetail)
+        }
+        val failed = receipt("run_root_cmd", "ERR_READ_CHILD_ERRCODE", -11)
+        val invalidProof = UltraEnvironmentProbe.legacyHealthSnapshot(environment, failed, 0, "current-legacy")
+        assertFalse(invalidProof.rootAvailable)
+        val unknown = UltraEnvironmentProbe.legacyHealthSnapshot(environment, null, null, "current-legacy")
+        assertFalse(unknown.rootAvailable)
+        assertNull(unknown.rootProbeDetail)
+    }
+
     @Test fun rootFailureReceiptSurvivesAnOkEnvironmentAndCurrentSignedOwner() {
         val environment = receipt("get_env_state", data = """{"state":"Running"}""")
         val failed = receipt("probe_manager_owner_root", "ERR_READ_CHILD_ERRCODE", -19914,

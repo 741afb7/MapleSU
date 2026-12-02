@@ -62,11 +62,18 @@ class UltraUidSuperuserBackendTest {
         assertEquals(false, port.profiles?.get(110123)?.allow)
     }
 
-    @Test fun unreadableUidStateDoesNotAcknowledgeOrWriteGrant() {
+    @Test fun unreadableInitialUidStateStillSubmitsAndConfirmsGrant() {
         val port = Port().apply { profiles = null }
         val report = UltraSuperuserBackend(port).apply(listOf(view(110123)), emptyList(), 4)
-        assertEquals("A_ULTRA_UID_READ_FAILED", report.failed.single().code)
-        assertTrue(port.writes.isEmpty())
+        assertTrue(report.succeeded)
+        assertEquals(listOf(SuUidProfile(110123, true, "example.app")), port.writes)
+    }
+
+    @Test fun unreadablePostWriteUidStateStillFailsAfterOneSubmission() {
+        val port = Port().apply { profiles = null; applyWrite = false }
+        val report = UltraSuperuserBackend(port).apply(listOf(view(110123)), emptyList(), 4)
+        assertEquals("A_ULTRA_UID_READBACK_FAILED", report.failed.single().code)
+        assertEquals(listOf(SuUidProfile(110123, true, "example.app")), port.writes)
     }
 
     @Test fun failedRevocationRemainsDangerousDespiteReadback() {

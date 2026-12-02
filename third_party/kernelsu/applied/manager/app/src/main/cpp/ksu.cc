@@ -128,38 +128,44 @@ static inline int scan_driver_fd() {
     }
 
     int found = -1;
+    int scan_error = 0;
     struct dirent *de;
     char path[64];
     char target[PATH_MAX];
 
-    while ((de = readdir(dir)) != NULL) {
-        if (de->d_name[0] == '.') {
-            continue;
+    for (;;) {
+        errno = 0;
+        de = readdir(dir);
+        if (de == nullptr) {
+            if (errno && !scan_error) scan_error = errno;
+            break;
         }
-
-        char *endptr = NULL;
+        if (de->d_name[0] == '.') continue;
+        char *endptr = nullptr;
         long fd_long = strtol(de->d_name, &endptr, 10);
-        if (!de->d_name[0] || *endptr != '\0' || fd_long < 0 || fd_long > INT_MAX) {
-            continue;
-        }
-
+        if (!de->d_name[0] || *endptr != '\0' || fd_long < 0 || fd_long > INT_MAX) continue;
         snprintf(path, sizeof(path), "/proc/self/fd/%s", de->d_name);
         ssize_t n = readlink(path, target, sizeof(target) - 1);
         if (n < 0) {
+            // A descriptor can close during enumeration. Other read failures
+            // leave the channel unresolved rather than proving its absence.
+            if (errno != ENOENT && !scan_error) scan_error = errno ? errno : EIO;
+            continue;
+        }
+        if (static_cast<size_t>(n) == sizeof(target) - 1) {
+            if (!scan_error) scan_error = ENAMETOOLONG;
             continue;
         }
         target[n] = '\0';
-
         const char *base = strrchr(target, '/');
         base = base ? base + 1 : target;
-
         if (strstr(base, kName)) {
-            found = (int)fd_long;
+            found = static_cast<int>(fd_long);
             break;
         }
     }
-
-    closedir(dir);
+    if (closedir(dir) != 0 && !scan_error) scan_error = errno ? errno : EIO;
+    errno = found < 0 ? scan_error : 0;
     return found;
 }
 
@@ -208,8 +214,13 @@ static int ksuctl(unsigned long op, Args &&... args) {
     return ioctl(fd, op, std::forward<Args>(args)...);
 }
 
-int get_current_info(struct ksu_get_info_cmd &info) {
+int get_current_info(struct ksu_get_info_cmd &info, bool fresh) {
     info = {};
+    if (fresh && fd < 0) {
+        errno = 0;
+        fd = scan_driver_fd();
+        if (fd < 0) return errno ? -errno : KSU_CURRENT_INFO_ABSENT;
+    }
     if (ksuctl(KSU_IOCTL_GET_INFO, &info) == 0) {
         return 0;
     }
@@ -231,7 +242,7 @@ int get_current_info(struct ksu_get_info_cmd &info) {
 
 struct ksu_get_info_cmd get_info() {
     struct ksu_get_info_cmd info {};
-    get_current_info(info);
+    get_current_info(info, false);
     return info;
 }
 

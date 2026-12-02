@@ -68,6 +68,10 @@ static noinline u64 __nocfi msu_legacy_hook_begin(u64 gateway_id)
             msu_dynamic_put_cred(old);
             session->legacy_active = true;
             id = session->id;
+        } else if (!session->legacy_gateway && session->legacy_packet &&
+            !session->legacy_active && !msu_management_legacy_adopt(session)) {
+            session->legacy_active = true;
+            id = session->id;
         }
         mutex_unlock(&session->operation);
         msu_management_put(session);
@@ -129,10 +133,11 @@ static noinline int __nocfi msu_legacy_hook_end(u64 scope)
      * release receipt. The command response carries that result. */
     if (!session) return 0;
     mutex_lock(&session->operation);
-    if (session->legacy_gateway && session->legacy_active &&
+    if ((session->legacy_gateway || (session->legacy_compat_enabled && session->legacy_packet)) &&
+        session->legacy_active &&
         msu_management_task_matches(session)) {
         session->legacy_active = false;
-        if (!session->legacy_opened) msu_management_retire(session);
+        if (session->legacy_gateway && !session->legacy_opened) msu_management_retire(session);
         error = 0;
     }
     mutex_unlock(&session->operation);
@@ -164,7 +169,7 @@ static int __nocfi msu_legacy_hook_dispatch(u64 scope, u32 command,
     session = msu_management_get(scope);
     if (!session) { error = -ESTALE; goto finish; }
     mutex_lock(&session->operation);
-    if (!session->legacy_gateway ||
+    if (!(session->legacy_gateway || (session->legacy_compat_enabled && session->legacy_packet)) ||
         (!session->legacy_active && !(closing && scope == session->id)) ||
         (scope && scope != session->id) ||
         (!closing && command != MAPLESU_REQUEST_SESSION_OPEN && operation->session != session->id)) {
@@ -188,7 +193,7 @@ static int __nocfi msu_legacy_hook_dispatch(u64 scope, u32 command,
     if (error) goto unlock;
     switch (command) {
     case MAPLESU_REQUEST_SESSION_OPEN:
-        session->legacy_opened = true;
+        if (session->legacy_gateway) session->legacy_opened = true;
         management.ever_opened = true;
         response->result = session->id;
         break;
@@ -234,7 +239,8 @@ static int __nocfi msu_legacy_hook_dispatch(u64 scope, u32 command,
         raw_spin_unlock_irqrestore(&msu_management_lock, flags);
         if (!publication) { error = -ESTALE; break; }
         mutex_lock(&publication->operation);
-        if (publication->id != operation->handle || !publication->legacy ||
+        if (publication->id != operation->handle ||
+            publication->legacy != !!session->legacy_gateway || publication->root != session->root ||
             (!publication->ever_exposed && !publication->canceled && publication->session != session))
             error = -ESTALE;
         else if (command == MAPLESU_REQUEST_PUBLICATION_PUBLISH)

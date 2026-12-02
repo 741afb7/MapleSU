@@ -59,6 +59,14 @@ extern "C" int __wrap_lstat(const char* path, struct stat* value) {
     if (!result && source && fixture::scenario == fixture::Case::PathReplaced) ++value->st_ino;
     return result;
 }
+extern "C" int __real_getresuid(uid_t*, uid_t*, uid_t*);
+extern "C" int __wrap_getresuid(uid_t* real, uid_t* effective, uid_t* saved) {
+    if (!fixture::root_entered || getpid() == fixture::parent)
+        return __real_getresuid(real, effective, saved);
+    // Root transition is a fixture boundary; never change the host credentials.
+    *real = *effective = *saved = 0;
+    return 0;
+}
 extern "C" void maplesu_request_fork_prepare() noexcept {}
 extern "C" void maplesu_hook_fork_prepare() noexcept {}
 extern "C" bool maplesu_hook_try_fork_prepare() noexcept { return true; }
@@ -108,8 +116,9 @@ int main(int argc, char** argv) {
     counts = static_cast<Counters*>(mmap(nullptr, sizeof(Counters), PROT_READ | PROT_WRITE,
         MAP_SHARED | MAP_ANONYMOUS, -1, 0));
     if (counts == MAP_FAILED) return 70;
-    char name[] = "/tmp/maplesu-helper-stream-XXXXXX";
-    const int source = mkstemp(name);
+    const char* temporary = std::getenv("TMPDIR");
+    auto name = std::string(temporary && *temporary ? temporary : "/tmp") + "/maplesu-helper-stream-XXXXXX";
+    const int source = mkstemp(name.data());
     if (source < 0) return 71;
     source_path = name;
     std::string expected((scenario == Case::Large ? 16 : 2) * maplesu::kInstalledHelperReadbackChunkBytes + 13, '\0');
@@ -173,7 +182,7 @@ int main(int argc, char** argv) {
         int status = 0;
         while (waitpid(static_cast<pid_t>(out.child_pid), &status, 0) < 0 && errno == EINTR) {}
     }
-    CHECK(unlink(name) == 0);
+    CHECK(unlink(name.c_str()) == 0);
     munmap(counts, sizeof(Counters));
     return failures ? 1 : 0;
 }

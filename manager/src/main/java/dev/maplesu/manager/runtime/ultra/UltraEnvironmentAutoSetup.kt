@@ -9,7 +9,6 @@ import dev.maplesu.manager.modules.UltraRootKeyStore
 import dev.maplesu.manager.workmode.ModeRuntime
 import dev.maplesu.manager.workmode.service.ModeSwitchProgress
 import dev.maplesu.manager.workmode.WorkMode
-import dev.maplesu.manager.workmode.detect.ModeState
 import dev.maplesu.manager.workmode.superuser.LiteImplantCodes
 import dev.maplesu.manager.workmode.superuser.LiteImplantQuiesceGate
 import dev.maplesu.manager.workmode.ui.WorkModeSwitchSession
@@ -17,10 +16,9 @@ import java.io.File
 
 /**
  * Startup re-identifies the current signed installation before entering this setup.
- * A fresh SDK NotInstalled observation permits one durable helper submission per boot.
+ * The SDK performs installation after the existing durable submission guard.
  * Only a confirmed pre-submission failure permits retry in the same boot.
- * Running is reused. Unknown can recover a verified idle helper or install through
- * the current verified kernel Root channel; Unknown alone never permits installation.
+ * Running is reused by automatic startup; other observations do not gate the SDK call.
  */
 object UltraEnvironmentAutoSetup {
 
@@ -28,12 +26,31 @@ object UltraEnvironmentAutoSetup {
     private const val PREFS = "ultra-auto-setup"
     private const val KEY_LAST_BOOT = "lastBootId"
     private const val KEY_SUBMITTED_BOOT = "submittedBootId"
+    private const val KEY_COMPLETED_BOOT = "completedBootId"
 
     @Volatile
     private var processBootId: String? = null
 
-    data class Result(val attempted: Boolean, val installed: Boolean, val reason: String) {
+    private val unsubmittedGuard = UltraKnownUnsubmittedGuard("INSTALL_GUARD_CLEAR_FAILED")
+
+    data class Result(val attempted: Boolean, val installed: Boolean, val reason: String,
+                      val sdkReceipts: List<NativeReceipt> = emptyList(),
+                      val authorizationImport: dev.maplesu.manager.runtime.authorization.SuperuserControl.Result? = null,
+                      val authorizationReconciled: Boolean? = null) {
+        override fun toString() = "Result(attempted=$attempted, installed=$installed, reason=$reason)"
         val installationFailed: Boolean get() = UltraEnvironmentUpgrade.isPreparationFailure(reason)
+
+        internal fun guardCleanupScopeReason(): String? {
+            val recovery = reason.substringAfter(";recovery=", "").substringBefore(';')
+            if (!reason.contains(";cleanup=INSTALL_GUARD_CLEAR_FAILED:") &&
+                !reason.contains(";cleanup=IDLE_GUARD_CLEAR_FAILED:") &&
+                !recovery.startsWith("INSTALL_GUARD_CLEAR_FAILED:") &&
+                !recovery.startsWith("IDLE_GUARD_CLEAR_FAILED:") &&
+                recovery != "INSTALL_GUARD_CLEAR_FAILED_GUARD_CHANGED" &&
+                recovery != "IDLE_GUARD_CLEAR_FAILED_GUARD_CHANGED") return null
+            val scope = ";scope=SDK_IDENTITY_SCOPE_CHANGED"
+            return if (reason.endsWith(scope)) reason else "$reason$scope"
+        }
     }
 
     /** Startup and foreground requests reconcile the current environment; idempotent. */
@@ -53,7 +70,8 @@ object UltraEnvironmentAutoSetup {
         }
         return if (current()) result else result.copy(
             installed = false,
-            reason = if (result.installationFailed) "${result.reason};scope=SDK_IDENTITY_SCOPE_CHANGED"
+            reason = result.guardCleanupScopeReason()
+                ?: if (result.installationFailed) "${result.reason};scope=SDK_IDENTITY_SCOPE_CHANGED"
                 else if (result.reason == "AUTHORIZATION_SYNC_PENDING") result.reason
                 else "SDK_IDENTITY_SCOPE_CHANGED",
         )
@@ -77,6 +95,7 @@ object UltraEnvironmentAutoSetup {
         }
         val appContext = context.applicationContext
         if (!current()) return Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
+        unsubmittedGuard.retryPendingCleanup()?.let { return Result(false, false, it) }
         val hook = dev.maplesu.manager.runtime.HookRootExecutor.production(appContext).available()
         if (!current()) return Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
         blockedReason(appContext, bootSession = hook || UltraSdkSession.current(appContext) != null)
@@ -94,75 +113,113 @@ object UltraEnvironmentAutoSetup {
         val session = UltraSdkSession.current(appContext)
         if (session != null) {
             val result = UltraSdkSession.ensure(appContext, session, current)
-            fun changed() = Result(result.submitted, false, "SDK_IDENTITY_SCOPE_CHANGED")
-            if (!current()) return changed()
-            if (result.ready) {
-                val scope = UltraAuthorization.captureScope(appContext, session, current) ?: return changed()
-                val imported = dev.maplesu.manager.runtime.authorization.SuperuserControl.migrate(appContext, scope)
-                if (!scope.current()) return if (imported.ok && imported.pendingApply)
-                    Result(result.submitted, false, "AUTHORIZATION_SYNC_PENDING") else changed()
-                if (!imported.ok) return Result(result.submitted, false, "AUTHORIZATION_IMPORT_PENDING")
-                val reconciled = dev.maplesu.manager.runtime.authorization.SuperuserControl
-                    .reconcilePending(appContext, scope, force = true)
-                if (!scope.current()) return changed()
-                if (!reconciled) return Result(result.submitted, false, "AUTHORIZATION_SYNC_PENDING")
+            fun observed(reason: String, imported: dev.maplesu.manager.runtime.authorization.SuperuserControl.Result? = null,
+                         reconciled: Boolean? = null, installed: Boolean = false) =
+                Result(result.submitted, installed, reason, result.receipts, imported, reconciled)
+            if (!current()) return observed("SDK_IDENTITY_SCOPE_CHANGED")
+            val scope = UltraAuthorization.captureScope(appContext, session, current)
+                ?: return observed("SDK_IDENTITY_SCOPE_CHANGED")
+            val imported = dev.maplesu.manager.runtime.authorization.SuperuserControl.migrate(appContext, scope)
+            if (!scope.current()) return observed(
+                if (imported.ok && imported.pendingApply) "AUTHORIZATION_SYNC_PENDING" else "SDK_IDENTITY_SCOPE_CHANGED",
+                imported)
+            val reconciled = dev.maplesu.manager.runtime.authorization.SuperuserControl
+                .reconcilePending(appContext, scope, force = true)
+            if (!scope.current()) return observed("SDK_IDENTITY_SCOPE_CHANGED", imported, reconciled)
+            val reason = when {
+                !result.ready -> result.reason
+                !imported.ok -> "AUTHORIZATION_IMPORT_PENDING"
+                !reconciled -> "AUTHORIZATION_SYNC_PENDING"
+                else -> result.reason
             }
-            return Result(result.submitted, result.ready, result.reason)
+            return observed(reason, imported, reconciled, result.ready && imported.ok && reconciled)
         }
         if (!current()) return Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
-        if (!hasVerifiedUltraIdentity(appContext)) return Result(false, false, "INSTALL_IDENTITY_PENDING")
         if (bootId.isNullOrBlank()) return Result(false, false, "BOOT_ID_UNAVAILABLE")
         val prefs = appContext.ultraPreferences(PREFS, Context.MODE_PRIVATE)
         val marker = UltraSdkCredentials.captureOwnerMarker(appContext)
         fun scopeCurrent() = current() && marker()
         val client = UltraSdkCredentials.client(appContext, ::scopeCurrent)
         var installSkipped = false
-        val result = UltraAutoSetupAttempt.run(
-            object : UltraAutoSetupAttempt.Port {
-                override fun blockedReason(): String? = when {
-                    !scopeCurrent() -> "SDK_IDENTITY_SCOPE_CHANGED"
-                    currentBootId() != bootId -> "BOOT_CHANGED"
-                    else -> UltraEnvironmentAutoSetup.blockedReason(appContext)
+        val reservation = unsubmittedGuard.attempt(prefs, KEY_SUBMITTED_BOOT, bootId)
+        val port = object : UltraAutoSetupAttempt.Port {
+            override fun blockedReason(): String? = when {
+                !scopeCurrent() -> "SDK_IDENTITY_SCOPE_CHANGED"
+                currentBootId() != bootId -> "BOOT_CHANGED"
+                else -> UltraEnvironmentAutoSetup.blockedReason(appContext)
+            }
+            override fun state() = UltraEnvironmentProbe.refresh(appContext)
+            override fun recordAttempt() {
+                if (current()) prefs.edit().putString(KEY_LAST_BOOT, bootId).apply()
+            }
+            override fun alreadySubmitted() = submitted(appContext, bootId) ||
+                UltraIdleEnvironmentRecovery.submitted(appContext, bootId)
+            override fun completeSubmitted() = scopeCurrent() &&
+                completeSubmitted(appContext, bootId, bootId) && scopeCurrent()
+            override fun reconcileSubmitted(): Boolean {
+                fun reconciliationCurrent() = blockedReason() == null
+                val pending = prefs.all[KEY_SUBMITTED_BOOT] as? String
+                val idle = UltraIdleEnvironmentRecovery.submittedBoot(appContext)
+                if (!submissionHeld(pending) && !submissionHeld(idle)) return false
+                if (!reconciliationCurrent()) return false
+                // This is readback of the original operation, never another installation.
+                val state = client.environmentState()
+                if (!reconciliationCurrent() || !state.succeeded || state.string("state") != "Running") return false
+                val observation = UltraInstalledIdentityProbe.readAndVerify(appContext, client)
+                if (!reconciliationCurrent() || !observation.verification.verified ||
+                    observation.identity.source != Source.Readback || observation.identity.bootId != bootId) return false
+                if (!reconciliationCurrent() ||
+                    !UltraInstalledIdentityProbe.persist(appContext, observation.identity) || !reconciliationCurrent()) return false
+                val automaticComplete = !submissionHeld(pending) ||
+                    reconciliationCurrent() && completeSubmitted(appContext, pending!!, bootId)
+                val idleComplete = !submissionHeld(idle) ||
+                    reconciliationCurrent() && UltraIdleEnvironmentRecovery.completeSubmitted(appContext, idle!!, bootId)
+                return automaticComplete && idleComplete && reconciliationCurrent()
+            }
+            override fun markSubmitted() = scopeCurrent() && reservation.markSubmitted()
+            override fun clearUnsubmitted() = reservation.clearUnsubmitted()
+            override fun install(): UltraEnvironmentInstaller.Outcome {
+                if (!scopeCurrent()) {
+                    installSkipped = true
+                    return UltraEnvironmentInstaller.Outcome(false, "SDK_IDENTITY_SCOPE_CHANGED")
                 }
-                override fun state() = UltraEnvironmentProbe.refresh(appContext)
-                override fun kernelRootVerified() = scopeCurrent() &&
-                    UltraEnvironmentProbe.hasCurrentRootProof(appContext) && scopeCurrent()
-                override fun recordAttempt() {
-                    if (current()) prefs.edit().putString(KEY_LAST_BOOT, bootId).apply()
-                }
-                override fun alreadySubmitted() = prefs.all[KEY_SUBMITTED_BOOT] == bootId
-                override fun markSubmitted() = scopeCurrent() &&
-                    prefs.edit().putString(KEY_SUBMITTED_BOOT, bootId).commit()
-                override fun clearUnsubmitted() {
-                    if (scopeCurrent()) prefs.edit().remove(KEY_SUBMITTED_BOOT).commit()
-                }
-                override fun install(): UltraEnvironmentInstaller.Outcome {
-                    if (!scopeCurrent()) {
-                        installSkipped = true
-                        return UltraEnvironmentInstaller.Outcome(false, "SDK_IDENTITY_SCOPE_CHANGED")
+                return UltraEnvironmentInstaller.install(appContext, client,
+                    UltraEnvironmentInstaller.Intent.InstallToBundledBuild)
+                    .also {
+                        if (scopeCurrent() && !it.ok && it.sdkError == "POLICY_BACKEND_PREPARATION_FAILED")
+                            UltraEnvironmentUpgrade.recordPreparationFailure(appContext, it)
+                        Log.i(TAG, "环境自动安装 ${it.summary}")
                     }
-                    return UltraEnvironmentInstaller.install(appContext, client,
-                        UltraEnvironmentInstaller.Intent.InstallToBundledBuild)
-                        .also {
-                            if (scopeCurrent() && !it.ok && it.sdkError == "POLICY_BACKEND_PREPARATION_FAILED")
-                                UltraEnvironmentUpgrade.recordPreparationFailure(appContext, it)
-                            Log.i(TAG, "环境自动安装 ${it.summary}")
-                        }
-                }
-                override fun refresh() { if (scopeCurrent()) UltraEnvironmentProbe.refresh(appContext) }
-            }, recoverIdle = { UltraIdleEnvironmentRecovery.ensure(appContext, bootId, ::scopeCurrent) })
+            }
+            override fun refresh() { if (scopeCurrent()) UltraEnvironmentProbe.refresh(appContext) }
+        }
+        val result = try {
+            UltraAutoSetupAttempt.run(port, recoverIdle = { UltraIdleEnvironmentRecovery.ensure(appContext, bootId, ::scopeCurrent) })
+        } catch (error: Throwable) {
+            unsubmittedGuard.rememberFailure("EXCEPTION:${error.javaClass.simpleName}")
+            throw error
+        }
+        unsubmittedGuard.rememberFailure(result.reason)
         return if (scopeCurrent()) result else result.copy(
             attempted = result.attempted && !installSkipped,
-            reason = if (result.installationFailed) "${result.reason};scope=SDK_IDENTITY_SCOPE_CHANGED"
+            reason = result.guardCleanupScopeReason()
+                ?: if (result.installationFailed) "${result.reason};scope=SDK_IDENTITY_SCOPE_CHANGED"
                 else "SDK_IDENTITY_SCOPE_CHANGED",
         )
     }
 
-    /** Verified installation identity never substitutes for live Root capability. */
-    internal fun hasVerifiedUltraIdentity(context: Context): Boolean =
-        UltraEnvironmentProbe.currentSnapshot(context).let {
-            it.managerOwnerIdentity != null || it.legacyCredentialFingerprint != null
-        }
+    internal fun submissionHeld(value: Any?): Boolean = value is String && value.isNotBlank()
+
+    internal fun submitted(context: Context, bootId: String): Boolean {
+        val saved = context.ultraPreferences(PREFS, Context.MODE_PRIVATE).all
+        return submissionHeld(saved[KEY_SUBMITTED_BOOT]) || saved[KEY_COMPLETED_BOOT] == bootId
+    }
+
+    private fun completeSubmitted(context: Context, expected: String, bootId: String): Boolean {
+        val prefs = context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.all[KEY_SUBMITTED_BOOT] != expected) return false
+        return prefs.edit().putString(KEY_COMPLETED_BOOT, bootId).remove(KEY_SUBMITTED_BOOT).commit()
+    }
 
     internal fun resumedInstallResult(resumed: UltraEnvironmentUpgrade.Result?, pendingThisBoot: Boolean,
                                      preparationFailure: String? = null): Result? = when {
@@ -182,8 +239,6 @@ object UltraEnvironmentAutoSetup {
         !bootSession && UltraRootKeyStore.isSuspended(context) -> "SUSPENDED"
         WorkModeSwitchSession.executing -> "SWITCH_PENDING"
         ModeRuntime.active == WorkMode.KSU -> "MODE_KSU"
-        ModeRuntime.latestDetection?.state == ModeState.FOREIGN_SU ||
-            ModeRuntime.latestDetection?.trace?.firstOrNull { it.id == "S1" }?.ok == true -> "ROOT_CONFLICT"
         else -> null
     }
 

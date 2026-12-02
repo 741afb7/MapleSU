@@ -224,10 +224,11 @@ class SuperuserBackendsTest {
     }
 
     @Test
-    fun ultraUnavailableRejects() {
+    fun ultraInactiveObservationStillSubmitsGrant() {
         val port = FakeUltraPort().apply { active = false }
         val report = UltraSuperuserBackend(port).apply(listOf(Fixtures.view()), emptyList(), 1)
-        assertEquals("A_ULTRA_UNAVAILABLE", report.failed.single().code)
+        assertTrue(report.succeeded)
+        assertEquals(listOf(Fixtures.APP), port.grantCalls)
     }
 
     // ------------------------------------------------------------------ B_KSU

@@ -77,6 +77,29 @@ int msu_management_authorize(u32 *principal_uid, u32 *epoch);
  * (UID_COMMIT/READBACK handle=0), never create UID policy or control installation.
  * Stale sessions retain their failure instead of reopening through UID0. */
 int msu_management_authorize_request(u32 command, u32 *principal_uid, u32 *epoch);
+/* Explicit legacy module opt-in on an existing, legal Root execution session.
+ * The packet boundary may adopt the old SDK's private reply cred only after
+ * validating this same task/mm/exec and the original principal/Owner epoch.
+ * No mutex remains held over producer work or JIT callbacks. A successful BEGIN
+ * returns one held opaque session reference, consumed exactly once by END even
+ * after revoke/CLOSE detaches it. ENOENT selects the separate authenticated Root
+ * producer with no packet reference, never Manager authority. */
+int msu_management_legacy_enable(void);
+int msu_management_legacy_packet_begin(void **packet);
+int msu_management_legacy_packet_end(void *packet);
+/* Persistent raw allocations retain their creation authority across task exit,
+ * fork and exec. UID zero is the independent Root domain; an Owner allocation
+ * retains the original fullUID/epoch even when accessed by real Root workers.
+ * These are trusted producer records, never user-supplied wire credentials. */
+struct msu_legacy_resource_authority {
+    u32 principal_uid, epoch;
+};
+int msu_management_legacy_resource_capture(void *packet,
+    struct msu_legacy_resource_authority *authority);
+/* Non-sleeping: actual Owner invalidation advances the epoch before notifying
+ * producer cleanup. Session CLOSE/task exit alone does not revoke this domain. */
+bool msu_management_legacy_resource_live(
+    const struct msu_legacy_resource_authority *authority);
 /* Dialect only, after authorize. Helper has its own installation-held session
  * and is never an APK Manager claim or an unrestricted mutation principal. */
 bool msu_management_current_helper(void);

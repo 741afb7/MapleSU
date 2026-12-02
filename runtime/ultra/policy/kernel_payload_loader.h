@@ -44,7 +44,10 @@ struct PolicyKernelIo {
     virtual void select_bundle(const KernelPolicyBundle&) {}
     // Persisted before mutations so a reboot retains the last attempted phase.
     virtual void progress(std::string_view) noexcept {}
+    // Callable SDK imports may be typed forwarding entries. Observations,
+    // relocations and hook targets require the original running-kernel symbol.
     virtual uint64_t lookup(const char* name) = 0;
+    virtual uint64_t native_symbol(const char* name) { return lookup(name); }
     virtual uint64_t allocate(uint32_t size) = 0;
     virtual void release(uint64_t address) = 0;
     virtual void read(uint64_t address, std::span<uint8_t> bytes) = 0;
@@ -59,8 +62,9 @@ struct PolicyKernelIo {
 unsigned install_policy_view(const KernelPolicyBundle& bundle, std::string_view build_id,
                              uint32_t page_size, const std::vector<uint8_t>& btf, PolicyKernelIo& io,
                              std::string_view release = {}, std::string_view config = {}, bool allow_unverified = false);
-// Verify image, layout, imports and entry bytes without allocations, writes or
-// kernel execution. Live SCS state is checked by installation, not this probe.
+// Verify image, layout, imports and entry bytes without policy allocations,
+// writes or hook installation. Symbol observation may use authenticated resolver
+// execution; live SCS state is checked by installation, not this probe.
 void preflight_policy_view(const KernelPolicyBundle& bundle, std::string_view build_id,
                            uint32_t page_size, const std::vector<uint8_t>& btf, PolicyKernelIo& io,
                            std::string_view release = {}, std::string_view config = {}, bool allow_unverified = false);

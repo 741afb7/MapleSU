@@ -283,6 +283,110 @@ class StageChecks(unittest.TestCase):
                 finally:
                     self.files.update(removed)
 
+    def domain_runtime_facts(self):
+        self.formal_target_child()
+        names = [unit + suffix for unit in ("manager_dynamic_layout", *stage.RUNTIME_FACT_UNITS)
+                 for suffix in (".c", ".h")]
+        names += [*stage.RUNTIME_FACT_HEADERS, "manager_su_runtime_target_profile.h"]
+        rows = []
+        for name in names:
+            path = self.host / "domain-runtime-facts" / name
+            self.files[path] = ("/* selected runtime fact " + name + " */\n").encode()
+            rows.append({"logicalPath": self.private + name,
+                "before": self.runtime_members[name] if name == "manager_su_runtime_target_profile.h" else None,
+                "after": stage.identity(path, self.files[path])})
+        selection = self.repo / "domain-runtime-layout.json"
+        self.files[selection] = json.dumps({"schema": "maplesu-claim-runtime-layout-source-selection/1", "files": rows}).encode()
+        self.argv += ["--runtime-facts", "--runtime-layout-source-selection", str(selection),
+                      "--runtime-layout-source-selection-sha256", stage.identity(selection, self.files[selection])["sha256"]]
+        source, build = (self.repo.parent / "kernel" / name for name in ("source", "build"))
+        self.files[build / ".config"] += b"CONFIG_SECURITY_SELINUX=y\n"
+        # Follow the actual objsec/avc/security/policycap source include chain.
+        native = {
+            "objsec.h": b'#include <linux/cred.h>\n#include "flask.h"\n#include "avc.h"\n/* #include "unrelated.h" */\n',
+            "avc.h": b'#include "flask.h"\n#include "av_permissions.h"\n#include "security.h"\n',
+            "security.h": b'#include "flask.h"\n#include "policycap.h"\n',
+            "policycap.h": b"/* native policy capabilities */\n",
+        }
+        headers = {}
+        for name, data in native.items():
+            path = source / "security/selinux/include" / name
+            self.files[path], headers[name] = data, path
+        for name in ("flask.h", "av_permissions.h"):
+            path = build / "security/selinux" / name
+            self.files[path], headers[name] = ("/* native generated " + name + " */\n").encode(), path
+        self.files[source / "security/selinux/include/unrelated.h"] = b"not in the selected include closure"
+        self.directories.update(parent for path in self.files for parent in path.parents)
+        return headers
+
+    def test_runtime_domain_selects_native_private_closure_and_real_compiler_flags(self):
+        headers = self.domain_runtime_facts()
+        receipt = self.run_stage()
+        selected = {row["staged"]: row for row in receipt["inputs"]}
+        private = {row["staged"]: row for row in receipt["selectedNativePrivateHeaders"]}
+        self.assertEqual(set(private), {"native-private/selinux/" + name for name in headers})
+        for name, source in headers.items():
+            staged = "native-private/selinux/" + name
+            expected = stage.identity(source, self.files[source])
+            self.assertEqual(self.files[self.output / staged], self.files[source])
+            self.assertEqual(selected[staged]["selected"], expected)
+            self.assertEqual(selected[staged]["selection"], "native-kernel-private-header")
+            self.assertEqual(private[staged]["source"], expected)
+            self.assertIn(expected, receipt["generatedFrom"])
+            self.assertEqual(sum(row["staged"] == staged for row in receipt["inputs"]), 1)
+        self.assertNotIn(self.output / "native-private/selinux/unrelated.h", self.files)
+        flags = self.files[self.output / "selected-core.mk"].decode()
+        self.assertEqual(flags.count("-DMSU_MANAGEMENT_PROFILE_DOMAIN_VERIFIED=1"), 1)
+        self.assertIn("CFLAGS_host/manager_credential_domain.o += -DMSU_MANAGEMENT_PROFILE_DOMAIN_VERIFIED=1 "
+                      "-I$(src)/native-private/selinux\n", flags)
+        self.assertNotIn("ccflags-y += -DMSU_MANAGEMENT_PROFILE_DOMAIN_VERIFIED=1", flags)
+        self.assertIn("-DMSU_INIT_BRIDGE_RUNTIME_FACTS=1", flags)
+        kbuild = self.files[self.output / "Kbuild"].decode()
+        host_tus = next(line for line in kbuild.splitlines() if line.startswith("host_tus :=")).split()
+        self.assertEqual(host_tus.count("manager_credential_domain"), 1)
+        self.assertIn("-DMSU_INIT_BRIDGE_HOST_IMPORTS=1 -include $(src)/native_imports.h", kbuild)
+        self.assertFalse(receipt["compiled"])
+        self.assertFalse(receipt["targetQualified"])
+
+    def test_domain_stays_closed_without_runtime_facts_or_enabled_selinux(self):
+        for runtime, config in ((False, b"CONFIG_SECURITY_SELINUX=y\n"),
+                                (True, b"# CONFIG_SECURITY_SELINUX is not set\n"),
+                                (True, b"# CONFIG_SECURITY_SELINUX=y\n"),
+                                (True, b"CONFIG_SECURITY_SELINUX=m\n")):
+            with self.subTest(runtime=runtime, config=config):
+                self.setUp()
+                headers = self.domain_runtime_facts() if runtime else {}
+                build = self.repo.parent / "kernel/build"
+                self.files[build / ".config"] = b"CONFIG_ARM64_4K_PAGES=y\n" + config
+                receipt = self.run_stage()
+                for name in ("Kbuild", "selected-core.mk", "host/msu_resolver_build_config.h"):
+                    self.assertNotIn(b"MSU_MANAGEMENT_PROFILE_DOMAIN_VERIFIED=1", self.files[self.output / name])
+                self.assertFalse(any(row["staged"].startswith("native-private/selinux/") for row in receipt["inputs"]))
+                self.assertFalse(any(path in self.reads for path in headers.values()))
+
+    def test_missing_runtime_domain_private_or_generated_header_has_no_success_receipt(self):
+        headers = self.domain_runtime_facts()
+        original, directories = dict(self.files), set(self.directories)
+        for name, source in headers.items():
+            with self.subTest(header=name):
+                self.files, self.directories = dict(original), set(directories)
+                del self.files[source]
+                with self.assertRaisesRegex(ValueError, "ULTRA_BRIDGE_SOURCE_MISSING:.*" + name):
+                    self.run_stage()
+                self.assertNotIn(self.output, self.directories)
+                self.assertNotIn(self.output / "SOURCE-SELECTION.json", self.files)
+
+    def test_runtime_domain_header_drift_has_no_success_receipt(self):
+        headers = self.domain_runtime_facts()
+        original, directories = dict(self.files), set(self.directories)
+        for mutation in ("replace_after_read", "replace_during_write"):
+            for name, source in headers.items():
+                with self.subTest(mutation=mutation, header=name):
+                    self.files, self.directories = dict(original), set(directories)
+                    with self.assertRaisesRegex(ValueError, "ULTRA_BRIDGE_SOURCE_CHANGED_DURING_SELECTION:.*" + name):
+                        self.run_stage(**{mutation: source})
+                    self.assertNotIn(self.output / "SOURCE-SELECTION.json", self.files)
+
     def test_captured_source_and_generation_inputs_must_remain_unchanged(self):
         source = self.core / self.private / "manager_management.c"
         config = next(path for path in self.files if path.name == ".config")
@@ -323,6 +427,7 @@ class StageChecks(unittest.TestCase):
             self.assertIn("host/" + name, selected)
         self.assertIn("request_protocol.h", selected)
         self.assertNotIn("-DMSU_MANAGEMENT_PROFILE_DOMAIN_VERIFIED=1", kbuild)
+        self.assertNotIn(b"-DMSU_MANAGEMENT_PROFILE_DOMAIN_VERIFIED=1", self.files[self.output / "selected-core.mk"])
         self.assertNotIn("-DMSU_SU_NAMESPACE_NATIVE_VERIFIED=1", kbuild)
         self.assertNotIn("MSU_MANAGEMENT_PUBLICATION_GATE_VERIFIED", kbuild)
         self.assertFalse(any("su_native_reader_abi.h" in name for name in selected))

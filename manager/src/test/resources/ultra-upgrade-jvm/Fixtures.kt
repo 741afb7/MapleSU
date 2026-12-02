@@ -16,6 +16,10 @@ object Fixture {
     var state = "Running"
     var probeState = UltraEnvironmentProbe.State.Running
     var stateOk = true
+    var verify = true
+    var moduleListOk = true
+    var rootUid = 0
+    var onInstall: (() -> Unit)? = null
     var kernelRequired = false
     var onCarrier: (() -> Unit)? = null
     var onKernelObserve: (() -> Unit)? = null
@@ -44,6 +48,7 @@ object Fixture {
     fun reset() {
         context = Context(); boot = "boot-1"; owner = null; snapshotOwner = null; state = "Running"
         probeState = UltraEnvironmentProbe.State.Running; stateOk = true; kernelRequired = false
+        verify = true; moduleListOk = true; rootUid = 0; onInstall = null
         onCarrier = null; onCall = null; calls.clear(); clients.clear()
         onKernelObserve = null; onKernelSigning = null; onKernelInstall = null
         carrierPartition = "boot_a"; kernelOutcome = com.maplesu.core.ui.util.FlashResult()
@@ -63,6 +68,7 @@ data class NativeReceipt(val operation: String, val ok: Boolean = true, val sdkE
                          val schemaVersion: Int = 1, val bridgeVersion: Int = 1, val backend: String = UltraRuntimeClient.BACKEND) {
     val succeeded get() = ok && sdkError == "OK" && sdkErrorCode == 0
     fun string(key: String) = fields[key]
+    fun array(key: String): List<Any>? = if (key == "modules" && ok) emptyList() else null
 }
 class UltraRuntimeClient private constructor(private val legacy: UltraLegacyCredential?, private val current: () -> Boolean) {
     constructor() : this(null, { true })
@@ -86,6 +92,7 @@ class UltraRuntimeClient private constructor(private val legacy: UltraLegacyCred
     fun installedEnvironmentVersion() = invoke("installed-version", mapOf("version" to "5.2.1"))
     fun sdkVersion() = invoke("sdk-version", mapOf("version" to "5.2.1"))
     fun runRootCommand(script: String) = invoke("root", emptyMap())
+    fun moduleList() = NativeReceipt("modules", Fixture.moduleListOk).also { Fixture.calls += "modules" }
     fun decodeText(value: String?) = value
 }
 object UltraSdkCredentials {
@@ -108,6 +115,7 @@ object UltraEnvironmentProbe {
     fun refresh(context: Context, force: Boolean): State { Fixture.calls += "refresh"; return Fixture.probeState }
     fun currentSnapshot(context: Context = Fixture.context) = Snapshot(Fixture.snapshotOwner)
     fun isKernelRootVerified(context: Context) = false
+    fun invalidateAvailability() {}
 }
 object UltraEnvironmentAutoSetup { fun currentBootId() = Fixture.boot }
 object UltraIdleEnvironmentRecovery { fun submittedThisBoot(context: Context) = false }
@@ -119,6 +127,13 @@ data class InstalledIdentity(val helperSha256: String? = null, val helperPath: S
     companion object { fun unknown() = InstalledIdentity() }
 }
 object UltraInstalledIdentityProbe {
+    data class Verification(val verified: Boolean)
+    data class Observation(val verification: Verification, val identity: InstalledIdentity)
+    fun readAndVerify(context: Context, client: UltraRuntimeClient): Observation {
+        Fixture.calls += "verify"
+        return Observation(Verification(Fixture.verify), InstalledIdentity.unknown())
+    }
+    fun persist(context: Context, identity: InstalledIdentity): Boolean { Fixture.calls += "persist"; return true }
     fun read(context: Context, client: UltraRuntimeClient, force: Boolean = false): InstalledIdentity {
         Fixture.calls += "helper"; Fixture.clients += "helper" to client; Fixture.onCall?.invoke("helper", client)
         return InstalledIdentity.unknown()
@@ -144,6 +159,6 @@ object UltraEnvironmentInstaller {
     data class Outcome(val ok: Boolean, val sdkError: String, val reason: String? = null, val verified: Boolean = false,
                        val submissionUnknown: Boolean = false, val sdkErrorCode: Int? = null, val detail: String? = null, val buildId: String? = null)
     fun install(context: Context, client: UltraRuntimeClient, intent: Intent): Outcome {
-        Fixture.calls += "install"; Fixture.clients += "install" to client; return Fixture.outcome
+        Fixture.calls += "install"; Fixture.clients += "install" to client; Fixture.onInstall?.invoke(); return Fixture.outcome
     }
 }

@@ -7,6 +7,8 @@ import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import com.maplesu.core.Natives
 import com.maplesu.core.ui.webui.WebUIActivity
+import com.maplesu.core.ui.util.DownloadService
+import com.maplesu.core.ui.screen.flash.FlashIt
 import dev.maplesu.manager.modules.ModuleEnvironmentWatch
 import dev.maplesu.manager.modules.ModuleWebUiLauncher
 import dev.maplesu.manager.liteweb.LiteWebProxyBase
@@ -45,9 +47,11 @@ class WebUiDeepLinkRouteJvmTest {
         dispatchUri(uri.build())
     }
 
-    private fun dispatchUri(uri: Uri) {
+    private fun dispatchUri(uri: Uri) = dispatchIntent(Intent().setData(uri))
+
+    private fun dispatchIntent(intent: Intent) {
         val intents = Channel<Intent>(1)
-        check(intents.trySend(Intent().setData(uri)).isSuccess)
+        check(intents.trySend(intent).isSuccess)
         intents.close()
         IntentDispatcher(intents)
     }
@@ -111,19 +115,21 @@ class WebUiDeepLinkRouteJvmTest {
         assertEquals(0, LiteWebProxyBase.calls)
     }
 
-    @Test fun browserLinkChecksManagerBeforeReadingProtectedConfiguration() {
+    @Test fun browserLinkUsesItsTokenDespiteStaleManagerObservation() {
         Natives.isManager = false
+        LiteWebProxyBase.url = "http://127.0.0.1:18427/x7k9f/${"a".repeat(64)}/"
         dispatchBrowserLink("script")
-        assertTrue(context.activities.isEmpty())
-        assertEquals(0, LiteWebProxyBase.calls)
+        assertEquals(1, context.activities.size)
+        assertEquals(1, LiteWebProxyBase.calls)
     }
 
-    @Test fun browserLinkChecksEnvironmentBeforeReadingProtectedConfiguration() {
+    @Test fun browserLinkUsesItsTokenWithoutWaitingForEnvironmentReadiness() {
         ModuleEnvironmentWatch.waitReason = "fixture-starting"
         ModuleEnvironmentWatch.ready = false
+        LiteWebProxyBase.url = "http://127.0.0.1:18427/x7k9f/${"a".repeat(64)}/"
         dispatchBrowserLink("script")
-        assertTrue(context.activities.isEmpty())
-        assertEquals(0, LiteWebProxyBase.calls)
+        assertEquals(1, context.activities.size)
+        assertEquals(1, LiteWebProxyBase.calls)
     }
 
     @Test fun nativeShortcutUsesSdkLauncherWithExactIdAndExplicitOrigin() {
@@ -166,19 +172,34 @@ class WebUiDeepLinkRouteJvmTest {
         assertTrue(ModuleWebUiLauncher.calls.isEmpty())
     }
 
-    @Test fun managerIdentityRemainsRequired() {
+    @Test fun staleManagerObservationDoesNotBlockTheSdkCall() {
         Natives.isManager = false
         dispatch(nativeId)
         assertTrue(context.activities.isEmpty())
-        assertTrue(ModuleWebUiLauncher.calls.isEmpty())
+        assertEquals(1, ModuleWebUiLauncher.calls.size)
     }
 
-    @Test fun environmentReadinessRemainsRequired() {
+    @Test fun unknownEnvironmentDoesNotBlockTheSdkCall() {
         ModuleEnvironmentWatch.waitReason = "fixture-starting"
         ModuleEnvironmentWatch.ready = false
         dispatch(nativeId)
         assertTrue(context.activities.isEmpty())
-        assertTrue(ModuleWebUiLauncher.calls.isEmpty())
+        assertEquals(1, ModuleWebUiLauncher.calls.size)
+    }
+
+    @Test fun installNotificationReachesTheInstallerDespiteCachedEnvironmentFlags() {
+        Natives.isManager = false
+        Natives.isSafeMode = true
+        ModuleEnvironmentWatch.waitReason = "fixture-starting"
+        ModuleEnvironmentWatch.ready = false
+        dispatchIntent(Intent().apply {
+            action = DownloadService.ACTION_INSTALL_MODULE
+            putExtra(DownloadService.EXTRA_TOKEN, "fixture-token")
+            putExtra(DownloadService.EXTRA_MODULE_URI, "content://fixture/module.zip")
+        })
+        val route = LocalNavigator.current.backStack.single() as Route.Flash
+        assertEquals("content://fixture/module.zip", (route.operation as FlashIt.FlashModules).uris.single().toString())
+        assertTrue(Toast.messages.isEmpty())
     }
 
     @Test fun sdkFailureIsShownAndDoesNotFallBackToWrongAssetDirectory() {

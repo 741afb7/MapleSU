@@ -6,8 +6,17 @@ internal data class LiteHiddenStateRead(val state: LiteHiddenState, val failure:
 
 /** Only this read-only query may retry admission failures; mutations never pass here. */
 internal object LiteHiddenStateReader {
-    private const val MAX_ATTEMPTS = 4
+    private const val MAX_ATTEMPTS = 3
     private val admissionFailures = setOf("ROOT_EXECUTION_BUSY", "ULTRA_ROOT_FAILED:MAPLESU_SDK_BUSY")
+
+    /** One page-owned attempt; the page retains its deadline and retry budget. */
+    fun readOnce(execute: (String) -> RootExecResult): LiteHiddenStateRead {
+        val result = execute(LiteHiddenPaths.stateReadScript())
+        if (!result.ok) return LiteHiddenStateRead(LiteHiddenState.UNKNOWN,
+            result.detail.ifEmpty { "${result.backend}:code=${result.code}" })
+        val state = parse(result.output)
+        return LiteHiddenStateRead(state, if (state == LiteHiddenState.UNKNOWN) "HIDDEN_STATE_INVALID" else null)
+    }
 
     fun read(
         execute: (String) -> RootExecResult,

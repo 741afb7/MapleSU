@@ -70,9 +70,9 @@ import com.maplesu.core.ui.component.material.SearchAppBar
 import com.maplesu.core.ui.component.material.SegmentedColumn
 import com.maplesu.core.ui.component.material.SegmentedItem
 import com.maplesu.core.ui.component.material.SegmentedListItem
+import com.maplesu.core.ui.component.material.SegmentedSwitchItem
 import com.maplesu.core.ui.component.statustag.StatusTag
 import com.maplesu.core.ui.util.ownerNameForUid
-import com.maplesu.core.ui.util.suStateLabel
 import com.maplesu.core.ui.viewmodel.AppSortType
 
 @Composable
@@ -353,30 +353,12 @@ fun SuperUserPagerMaterial(
                     bottom = 16.dp + bottomInnerPadding
                 ),
             ) {
-                if (uiState.blockedReason != null) {
-                    item(key = "mode-blocked") {
-                        com.maplesu.core.ui.component.material.WarningCard(
-                            message = uiState.blockedReason,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                    }
-                }
-                if (uiState.error != null && uiState.blockedReason == null) {
-                    item(key = "load-error") {
-                        com.maplesu.core.ui.component.material.WarningCard(
-                            message = stringResource(R.string.maplesu_superuser_load_failed,
-                                uiState.error.localizedMessage ?: uiState.error.javaClass.simpleName),
-                            modifier = Modifier.padding(bottom = 8.dp),
-                            onClick = actions.onRefresh,
-                        )
-                    }
-                }
                 if (uiState.suEnabled == false) {
                     item(key = "su-disabled") {
-                        com.maplesu.core.ui.component.material.WarningCard(
-                            message = stringResource(R.string.maplesu_su_disabled_enable),
-                            modifier = Modifier.padding(bottom = 8.dp),
-                            onClick = actions.onEnableSu,
+                        SegmentedSwitchItem(
+                            title = stringResource(R.string.superuser),
+                            checked = false,
+                            onCheckedChange = { if (it) actions.onEnableSu() },
                         )
                     }
                 }
@@ -542,17 +524,7 @@ private fun GroupItem(
                     overflow = TextOverflow.Ellipsis,
                     maxLines = 1
                 )
-                if (group.anyAllowSu) {
-                    // "ROOT" only says the grant exists. Delivery and PATH wiring are separate
-                    // facts, and the row must not let the grant imply a bare `su` already works.
-                    Text(
-                        text = stringResource(suStateLabel(group.suState)),
-                        color = colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        overflow = TextOverflow.Ellipsis,
-                        maxLines = 1
-                    )
-                }
+
             }
         },
         trailingContent = {

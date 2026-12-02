@@ -85,7 +85,7 @@ object JailbreakSelinuxHide {
             .put("policyload", fields.int).put("denyUnknown", fields.int))
     }
 
-    private fun current(context: Context): JailbreakStatus? {
+    private fun current(context: Context, prepare: Boolean = true): JailbreakStatus? {
         val status = JailbreakStatus.read(context) ?: return null
         val bootId = DirtyfragAttempt.readBootId()
         if (bootId.isNullOrBlank() || status.stage != JailbreakStatus.STAGE_DAEMON_READY || status.failure != null ||
@@ -98,7 +98,7 @@ object JailbreakSelinuxHide {
             }
             WorkMode.KSU -> {
                 if (status.rootBackend != JailbreakRequest.BACKEND_KSU) return null
-                if (!com.maplesu.core.Natives.isLateLoadMode)
+                if (prepare && !com.maplesu.core.Natives.isLateLoadMode)
                     dev.maplesu.manager.workmode.backend.KsuBackendRegistry.prepareJailbreakManager(context)
                 status.takeIf { com.maplesu.core.Natives.isLateLoadMode }
             }
@@ -164,8 +164,14 @@ object JailbreakSelinuxHide {
         return JSONObject(result.output.trim())
     }
 
-    fun read(context: Context): JailbreakSelinuxHideState {
-        val status = runCatching { current(context) }.getOrNull() ?: return JailbreakSelinuxHideState()
+    fun read(context: Context): JailbreakSelinuxHideState = readState(context, prepare = true)
+
+    /** Status queries never prepare a backend or capture a baseline. */
+    fun queryStatus(context: Context): JailbreakSelinuxHideState = readState(context, prepare = false)
+
+    private fun readState(context: Context, prepare: Boolean): JailbreakSelinuxHideState {
+        val status = (if (prepare) runCatching { current(context) }.getOrNull()
+            else current(context, prepare = false)) ?: return JailbreakSelinuxHideState()
         val target = requested(context)
         return runCatching {
             val effective = if (status.rootBackend == JailbreakRequest.BACKEND_KSU) {
@@ -178,19 +184,23 @@ object JailbreakSelinuxHide {
                 val data = queryHook(context)
                 check(data.getBoolean("available")) { "JAILBREAK_SELINUX_BACKEND_UNAVAILABLE" }
                 if (!data.getBoolean("initialized")) {
-                    baseline(context, status)
+                    if (prepare) baseline(context, status)
                     error("JAILBREAK_SELINUX_INITIALIZATION_PENDING")
                 }
-                record(context, checkNotNull(status.attemptId), "query", data.put("bootId", status.bootId)
+                if (prepare) record(context, checkNotNull(status.attemptId), "query", data.put("bootId", status.bootId)
                     .put("requested", target))
                 data.getBoolean("effective")
             }
             JailbreakSelinuxHideState(true, target, effective)
         }.getOrElse { error ->
-            Log.w("MapleSUSELinux", "Jailbreak status view query failed", error)
-            record(context, checkNotNull(status.attemptId), "query", JSONObject()
-                .put("bootId", status.bootId).put("requested", target)
-                .put("error", error.message ?: error.javaClass.simpleName))
+            if (!prepare && (error is kotlinx.coroutines.CancellationException || Thread.currentThread().isInterrupted))
+                throw error
+            if (prepare) {
+                Log.w("MapleSUSELinux", "Jailbreak status view query failed", error)
+                record(context, checkNotNull(status.attemptId), "query", JSONObject()
+                    .put("bootId", status.bootId).put("requested", target)
+                    .put("error", error.message ?: error.javaClass.simpleName))
+            }
             JailbreakSelinuxHideState(true, target, effective = null, error = error.message ?: error.javaClass.simpleName)
         }
     }

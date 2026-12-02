@@ -17,6 +17,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import dev.maplesu.manager.runtime.BoundedPageRead
+import dev.maplesu.manager.runtime.PageReadDeadline
 import me.weishu.kernelsu.data.registry.DownloadVerificationException
 import me.weishu.kernelsu.data.registry.ExpectedFile
 import me.weishu.kernelsu.data.registry.RegistryDownloadStore
@@ -157,32 +159,36 @@ class MapleMarketRepository internal constructor(
             throw MarketException(MarketErrorCode.INVALID_SOURCE, "市场来源已变更，请重新加载")
     }
 
-    private suspend fun bytes(url: String, limit: Int, code: MarketErrorCode): ByteArray = request(url) { response, checkActive ->
-        if (response.body.contentLength() > limit) throw MarketException(code, "市场资源超出大小限制")
-        response.body.byteStream().use { input ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            while (true) {
-                checkActive()
-                val read = input.read(buffer)
-                if (read == -1) break
-                if (read > limit - output.size()) throw MarketException(code, "市场资源超出大小限制")
-                output.write(buffer, 0, read)
+    private suspend fun bytes(url: String, limit: Int, code: MarketErrorCode): ByteArray =
+        BoundedPageRead<ByteArray>().read(Triple(url, limit, code)) {
+            request(url, deadlineNanos = PageReadDeadline.limitNanos(1_500L)) { response, checkActive ->
+                if (response.body.contentLength() > limit) throw MarketException(code, "市场资源超出大小限制")
+                response.body.byteStream().use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        checkActive()
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        if (read > limit - output.size()) throw MarketException(code, "市场资源超出大小限制")
+                        output.write(buffer, 0, read)
+                    }
+                    output.toByteArray()
+                }
             }
-            output.toByteArray()
         }
-    }
 
     private class Redirect(val url: String) : IOException()
 
     private suspend fun <T> request(
         url: String,
         discard: (T) -> Unit = {},
+        deadlineNanos: Long? = null,
         read: (Response, () -> Unit) -> T,
     ): T {
         var current = url
         repeat(4) { hop ->
-            try { return requestOnce(current, discard, read) }
+            try { return requestOnce(current, discard, deadlineNanos, read) }
             catch (redirect: Redirect) {
                 if (hop == 3) throw MarketException(MarketErrorCode.NETWORK, "市场地址重定向次数过多")
                 current = redirect.url
@@ -194,6 +200,7 @@ class MapleMarketRepository internal constructor(
     private suspend fun <T> requestOnce(
         url: String,
         discard: (T) -> Unit,
+        deadlineNanos: Long?,
         read: (Response, () -> Unit) -> T,
     ): T = suspendCancellableCoroutine { continuation ->
         val requested = MarketCatalogCodec.httpsUrl(url)
@@ -202,6 +209,7 @@ class MapleMarketRepository internal constructor(
             return@suspendCancellableCoroutine
         }
         val call = client.newCall(Request.Builder().url(requested).build())
+        deadlineNanos?.let { call.timeout().deadlineNanoTime(it) }
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, error: IOException) {

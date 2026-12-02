@@ -20,7 +20,6 @@ import androidx.core.content.IntentCompat
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.maplesu.core.Natives
 import com.maplesu.core.R
 import com.maplesu.core.theme.ThemeImportPolicy
 import com.maplesu.core.data.repository.SettingsRepositoryImpl
@@ -30,7 +29,6 @@ import com.maplesu.core.ui.screen.flash.FlashIt
 import com.maplesu.core.ui.util.DownloadService
 import com.maplesu.core.ui.util.getFileName
 import com.maplesu.core.ui.webui.WebUIActivity
-import dev.maplesu.manager.modules.ModuleEnvironmentWatch
 import dev.maplesu.manager.modules.ModuleWebUiLauncher
 import dev.maplesu.manager.liteweb.LiteWebProxyBase
 import dev.maplesu.manager.liteweb.LiteWebToken
@@ -156,7 +154,7 @@ private fun parseDeepLink(uri: Uri?): KsuDeepLink? {
         }
     }
     // A browser knows the existing webadmin token, never the app-private shortcut token.
-    // Only WebUI can carry this proof; compare the protected current config after readiness.
+    // Only WebUI can carry this proof; compare the protected current config when opening it.
     val webToken = uri.getQueryParameter(PARAM_WEB_TOKEN)?.takeIf(LiteWebToken::isValid) ?: return null
     return if (uri.host == HOST_WEBUI) KsuDeepLink.WebUi(moduleId, webToken) else null
 }
@@ -214,25 +212,9 @@ fun IntentDispatcher(intentChannel: ReceiveChannel<Intent>) {
             return@CollectIntentChannel
         }
         val action = resolveIntent(intent) ?: return@CollectIntentChannel
-        if (!awaitIntentManager(
-                awaitEnvironment = {
-                    val reason = ModuleEnvironmentWatch.facts().waitReason
-                    reason == null || ModuleEnvironmentWatch.awaitReady(reason, 15_000L)
-                },
-                isManager = { runCatching { Natives.isManager }.getOrDefault(false) },
-            )) return@CollectIntentChannel
 
         when (action) {
             is PendingAction.InstallModule -> {
-                val isSafeMode = runCatching { Natives.isSafeMode }.getOrDefault(false)
-                if (isSafeMode) {
-                    Toast.makeText(
-                        context,
-                        resources.getString(R.string.safe_mode_module_disabled),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    return@CollectIntentChannel
-                }
                 if (action.requiresConfirmation) {
                     pendingZipInstall = action
                     installDialog.showConfirm(

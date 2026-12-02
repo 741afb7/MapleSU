@@ -9,19 +9,24 @@ class UltraDirectUpgradeWiringTest {
 
     @Test fun explicitRepairAndInstallCheckBootCarrierBeforeSdkOnlyUpgrade() {
         val upgrade = source("dev/maplesu/manager/runtime/ultra/UltraEnvironmentUpgrade.kt")
-        assertTrue(upgrade.indexOf("UltraKernelEnvironmentUpgrade.required(app)") <
+        val preflight = upgrade.indexOf("UltraKernelEnvironmentUpgrade.preflight(app)")
+        assertTrue(preflight >= 0 && preflight <
             upgrade.indexOf("UltraInstalledIdentityProbe.invalidate()"))
+        assertTrue(upgrade.contains("submitKernelUpdate(app, installActivation, installBoot, preflight)"))
         assertTrue(upgrade.contains("installUltraKernelUpdate(taskId, onTaskSelected = { selectedTask = it }"))
+        assertTrue(upgrade.contains("preflight = preflight, verifyScope = {"))
         assertTrue(upgrade.contains("InstallerServiceClient.rebootAfterInstallation(context, selectedTask)"))
         val cli = source("com/maplesu/core/ui/util/KsuCli.kt")
-        assertTrue(cli.contains("UltraKernelEnvironmentUpgrade.required(ksuApp)"))
         val kernelUpdate = cli.substringAfter("internal fun installUltraKernelUpdate(")
             .substringBefore("private class InstallBuildStopped")
         val observed = kernelUpdate.indexOf("InstallerServiceClient.observeBootChain(ksuApp)")
-        val carrier = kernelUpdate.indexOf("InstallerServiceClient.installedCarrierPartition(ksuApp, observed)")
+        val carrier = kernelUpdate.indexOf("InstallerServiceClient.installedPartition(ksuApp, observed)")
         val signing = kernelUpdate.indexOf("UltraKernelEnvironmentUpgrade.signingOptions(ksuApp)")
         val install = kernelUpdate.indexOf("val first = install(partition, taskId)")
         assertTrue(observed >= 0 && carrier > observed && signing > carrier && install > signing)
+        assertTrue(kernelUpdate.contains("preflight?.snapshot ?: InstallerServiceClient.observeBootChain(ksuApp)"))
+        assertTrue(kernelUpdate.contains("preflight?.partition ?: InstallerServiceClient.installedPartition(ksuApp, observed)"))
+        assertTrue(kernelUpdate.contains("UltraKernelEnvironmentUpgrade.signingOptions(ksuApp, preflight)"))
         val startup = source("dev/maplesu/manager/runtime/ultra/UltraEnvironmentAutoSetup.kt")
         assertFalse(startup.contains("UltraKernelEnvironmentUpgrade"))
         assertFalse(startup.contains("installUltraKernelUpdate"))

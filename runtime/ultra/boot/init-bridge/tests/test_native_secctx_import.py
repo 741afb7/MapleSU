@@ -1,4 +1,4 @@
-"""The real KSU SID call must use the bridge's typed native import path."""
+"""The real custom-domain SID call must use the bridge's typed native import path."""
 import importlib.util
 import os
 from pathlib import Path
@@ -29,8 +29,8 @@ class SecctxImportChecks(unittest.TestCase):
         self.assertIsNotNone(invocation, "typed SID import thunk missing")
         macros = re.findall(r"^#define IMPORT_RETURN\([^\n]*\\\n(?:[^\n]*\\\n)*[^\n]*", source, re.M)
         self.assertEqual(len(macros), 2)
-        caller = (BRIDGE.parents[1] / "identity/kernel/manager_ksu_compat.c").read_text()
-        call = re.search(r"error = " + NAME + r"\(\"u:r:ksu:s0\"[^;]+;", caller)
+        caller = (BRIDGE.parents[1] / "identity/kernel/manager_credential_domain.c").read_text()
+        call = re.search(r"error = " + NAME + r"\(domain, length, &sid\);", caller)
         self.assertIsNotNone(call)
         length = "unsigned long" if incompatible else "u32"
         return "\n".join([
@@ -41,7 +41,7 @@ class SecctxImportChecks(unittest.TestCase):
             declaration.group(), macros[0 if legacy else 1], invocation.group(),
             "static typeof(&" + NAME + ") fixture_reference __used = ref_" + NAME + ";",
             mapping.group(),
-            "int actual_ksu_sid_call(void) { u32 root_sid = 0; int error;",
+            "int actual_custom_domain_sid_call(const char *domain, u32 length) { u32 sid = 0; int error;",
             call.group(), "return error; }",
         ])
 
@@ -54,7 +54,7 @@ class SecctxImportChecks(unittest.TestCase):
                                 capture_output=True, text=True, timeout=25)
         return result, obj
 
-    def test_real_ksu_call_uses_only_the_selected_native_binding(self):
+    def test_real_custom_domain_call_uses_only_the_selected_native_binding(self):
         for legacy in (False, True):
             with self.subTest(legacy=legacy), tempfile.TemporaryDirectory(prefix="bridge-secctx-") as temp:
                 result, obj = self.compile_fixture(self.fixture(legacy), Path(temp))

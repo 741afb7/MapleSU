@@ -22,6 +22,12 @@ DEFINITIONS = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+/* Keep every original condition; terminate without the Windows CRT dialog. */
+#undef assert
+#define assert(expression) do { if (!(expression)) { \
+    fprintf(stderr, "fixture assertion line %d: %s\n", __LINE__, #expression); \
+    exit(EXIT_FAILURE); \
+} } while (0)
 #ifndef EWOULDBLOCK
 #define EWOULDBLOCK EAGAIN
 #endif
@@ -124,7 +130,24 @@ void kvfree(void *pointer) { free(pointer); }
 ssize_t kernel_read(struct file *file, void *buffer, size_t bytes, loff_t *position) {
     (void)file; (void)buffer; (void)bytes; (void)position; return -EIO;
 }
-#define pr_warn(...) ((void)0)
+#include <stdarg.h>
+static char diagnostic_text[32768];
+static size_t diagnostic_used;
+static void fixture_diagnostic(const char *format, ...) {
+    va_list arguments; va_start(arguments, format);
+    int written = vsnprintf(diagnostic_text + diagnostic_used,
+        sizeof(diagnostic_text) - diagnostic_used, format, arguments);
+    va_end(arguments);
+    assert(written >= 0 && (size_t)written < sizeof(diagnostic_text) - diagnostic_used);
+    diagnostic_used += (size_t)written;
+}
+static int __attribute__((unused)) diagnostic_count(const char *text) {
+    int count = 0; const char *at = diagnostic_text;
+    while ((at = strstr(at, text))) { ++count; at += strlen(text); }
+    return count;
+}
+#define pr_info(...) fixture_diagnostic(__VA_ARGS__)
+#define pr_warn(...) fixture_diagnostic(__VA_ARGS__)
 int preinit_releases;
 void msu_preinit_release(void) { ++preinit_releases; }
 int file_count(struct file *file) { return file->refs; }
@@ -242,6 +265,7 @@ ssize_t native_read(struct file *file, char *buffer, size_t count, loff_t *offse
 }
 static void reset_boot(bool iter) {
     assert(!queued_work && !event_lifecycle.held && !event_io.held);
+    diagnostic_used = 0; diagnostic_text[0] = 0;
     memset(&events, 0, sizeof events);
     events.probe.symbol_name = "vfs_read"; events.probe.pre_handler = boot_read_pre;
     event_lifecycle.held = event_io.held = 0;
@@ -281,6 +305,7 @@ static ssize_t read_file(char *buffer, size_t count) {
     ssize_t result = rc_file.f_op->read_iter(&request, &to); position = request.ki_pos; return result;
 }
 static int close_file(bool stop_before_fops_put) {
+    CHECK(rc_file.refs == 1); /* Final fd ownership, after all syscall pins return. */
     CHECK(rc_file.f_op == &events.proxy && bridge_module.refs >= 1);
     CHECK(rc_file.f_op->release(&rc_inode, &rc_file) == -EIO);
     CHECK(fs_module.refs == 0 && init_task.refs == 1 && release_calls == 1);
@@ -293,11 +318,12 @@ static int close_file(bool stop_before_fops_put) {
     CHECK(removals == 1 && !events.owner && !events.rc_bytes && !queued_work);
     return 0;
 }
-static int check_stream(bool iter) {
+static int check_stream(bool iter, int references) {
     reset_boot(iter); CHECK(arm() == 0 && registrations == 1 && init_task.refs == 2);
+    rc_file.refs = references; /* fdget() pins a shared files table's file during read. */
     char suffix[MSU_BOOT_RC_BYTES], output[MSU_BOOT_RC_BYTES + sizeof original_bytes + 1];
     size_t suffix_bytes = events.rc_bytes, used = 0; memcpy(suffix, events.rc, suffix_bytes);
-    CHECK(events.rc[0] == '\n' && strstr(events.rc, "exec -- /data/aB3dE6gH9jK2mN5p/init --boot-event post-fs-data"));
+    CHECK(events.rc[0] == '\n' && strstr(events.rc, "exec u:r:init:s0 root -- /data/aB3dE6gH9jK2mN5p/init --boot-event post-fs-data"));
     CHECK(strstr(events.rc, "on nonencrypted") && strstr(events.rc, "vold.decrypt=trigger_restart_framework"));
     CHECK(strstr(events.rc, "sys.boot_completed=1") && !strstr(events.rc, "--boot-event post-mount"));
     CHECK(!strstr(events.rc, "setenforce") && !strstr(events.rc, "setprop ") && !strstr(events.rc, "daemon"));
@@ -319,6 +345,8 @@ static int check_stream(bool iter) {
     CHECK(!memcmp(output + sizeof original_bytes - 1, suffix, suffix_bytes));
     CHECK(position == (loff_t)used && events.emitted == suffix_bytes);
     CHECK(read_file(output, sizeof output) == 0);
+    CHECK(rc_file.refs == references); /* Proxy ownership must not consume fdget's pin. */
+    if (references == 2) --rc_file.refs; /* fdput() returns the transient syscall pin. */
     CHECK(close_file(iter) == 0);
     CHECK(arm() == -EALREADY); /* A published proxy is never reused. */
     return 0;
@@ -356,16 +384,59 @@ static int check_failures(bool iter) {
     CHECK(!memcmp(bytes, events.rc + 3, 9));
     position = 0; CHECK(read_file(bytes, 2) == 2 && !events.linear);
     CHECK(close_file(false) == 0);
-    reset_boot(iter); CHECK(arm() == 0 && bind_file() == 0);
+    reset_boot(iter); rc_file.refs = 2; CHECK(arm() == 0 && bind_file() == 0);
     fixture_current = &other_task;
     CHECK(read_file(bytes, sizeof bytes) == (ssize_t)(sizeof original_bytes - 1) && !events.linear && !events.emitted);
     fixture_current = &init_task; CHECK(read_file(bytes, sizeof bytes) == 0);
+    CHECK(rc_file.refs == 2); --rc_file.refs;
     CHECK(close_file(false) == 0);
     return 0;
 }
+static int check_observations(bool iter) {
+    reset_boot(iter); CHECK(arm() == 0);
+    CHECK(diagnostic_count("stage=armed ") == 1);
+    CHECK(diagnostic_count("stage=bound ") == 0);
+    CHECK(strstr(events.rc, "write /dev/kmsg \"MSU_BOOT_ACTION post-fs-data\"\n    exec u:r:init:s0 root --"));
+    CHECK(events.rc_bytes < sizeof(events.rc));
+    CHECK(bind_file() == 0); run_queued_work();
+    CHECK(diagnostic_count("stage=bound ") == 1);
+    CHECK(diagnostic_count("stage=base-copied ") == 0);
+    char bytes[MSU_BOOT_RC_BYTES];
+    CHECK(read_file(bytes, sizeof bytes) == (ssize_t)(sizeof original_bytes - 1));
+    copy_limit = 3; CHECK(read_file(bytes, 7) == 3);
+    CHECK(diagnostic_count("stage=base-copied ") == 0);
+    copy_limit = 0; CHECK(read_file(bytes, 7) == -EFAULT);
+    CHECK(diagnostic_count("stage=base-copied ") == 0);
+    copy_limit = SIZE_MAX;
+    for (;;) { ssize_t got = read_file(bytes, 7); CHECK(got >= 0); if (!got) break; }
+    CHECK(diagnostic_count("stage=base-copied ") == 1);
+    CHECK(read_file(bytes, sizeof bytes) == 0);
+    CHECK(diagnostic_count("stage=base-copied ") == 1);
+    CHECK(close_file(false) == 0);
+    CHECK(diagnostic_count("stage=incomplete ") == 0);
+
+    reset_boot(iter); CHECK(arm() == 0 && bind_file() == 0); run_queued_work();
+    CHECK(read_file(bytes, sizeof bytes) == (ssize_t)(sizeof original_bytes - 1));
+    copy_limit = 3; CHECK(read_file(bytes, 7) == 3);
+    position = 0; CHECK(read_file(bytes, 1) == 1 && !events.linear);
+    CHECK(close_file(false) == 0);
+    CHECK(diagnostic_count("stage=incomplete ") == 1);
+    CHECK(diagnostic_count("stage=base-copied ") == 0);
+    CHECK(strstr(diagnostic_text, "stage=incomplete copied=3 "));
+
+    reset_boot(iter); probe_error = -EPERM;
+    CHECK(arm() == -EPERM);
+    CHECK(diagnostic_count("stage=armed ") == 0);
+    CHECK(diagnostic_count("stage=bound ") == 0);
+    CHECK(diagnostic_count("stage=base-copied ") == 0);
+    return 0;
+}
+
 static void completed(void) {}
 int main(void) {
-    CHECK(check_stream(false) == 0 && check_stream(true) == 0);
+    CHECK(check_observations(false) == 0 && check_observations(true) == 0);
+    CHECK(check_stream(false, 1) == 0 && check_stream(true, 1) == 0);
+    CHECK(check_stream(false, 2) == 0 && check_stream(true, 2) == 0);
     CHECK(check_stop_pending_work(false) == 0 && check_stop_pending_work(true) == 0);
     CHECK(check_failures(false) == 0 && check_failures(true) == 0);
     for (int which = 0; which < 8; ++which) {
@@ -375,7 +446,7 @@ int main(void) {
         case 1: rc_inode.i_uid = 1000; break;
         case 2: rc_inode.i_mode |= S_IWGRP; break;
         case 3: file_cred.euid = 1000; break;
-        case 4: rc_file.refs = 2; break;
+        case 4: rc_file.f_mode |= FMODE_WRITE; break;
         case 5: position = 1; break;
         case 6: path_error = 1; break;
         case 7: fixture_current = &other_task; break;

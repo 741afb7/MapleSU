@@ -22,7 +22,6 @@ import dev.maplesu.manager.modules.compat.UltraModuleJournal
 import dev.maplesu.manager.modules.compat.UltraModuleUninstallTransaction
 import dev.maplesu.manager.modules.compat.UltraRuntimeModuleHost
 import dev.maplesu.manager.modules.compat.confirmedUltraModuleInstall
-import dev.maplesu.manager.modules.compat.ultraEnvironmentStateLabel
 import dev.maplesu.manager.ultra.model.MapleSuModInstalledItem
 import dev.maplesu.manager.ultra.model.MapleSuModPrinter
 import dev.maplesu.manager.runtime.ultra.NativeReceipt
@@ -41,6 +40,43 @@ import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.StandardOpenOption
 import java.util.UUID
+
+/** A list observation retains its original receipt and exact retry eligibility. */
+internal class UltraModuleListException(val receipt: NativeReceipt) : IllegalStateException(
+    "ULTRA_MODULE_LIST_FAILED:${receipt.sdkError}:${receipt.sdkErrorCode}" +
+        receipt.reason?.let { ":$it" }.orEmpty(),
+), dev.maplesu.manager.runtime.PageReadFailure {
+    override val retryablePageRead: Boolean = retryableModuleListReceipt(receipt)
+}
+
+private fun retryableModuleListReceipt(receipt: NativeReceipt): Boolean {
+    if (receipt.succeeded || receipt.operation != "get_all_modules_list") return false
+    val raw = runCatching { JSONObject(receipt.raw) }.getOrNull() ?: return false
+    fun integer(name: String): Int? = when (val value = raw.opt(name)) {
+        is Int -> value
+        is Long -> value.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
+        else -> null
+    }
+    if (integer("schemaVersion") != 1 || raw.opt("backend") != "maplesu_ultra" ||
+        integer("bridgeVersion") != 1 || raw.opt("operation") != receipt.operation ||
+        raw.opt("ok") != false || raw.opt("sdkError") != receipt.sdkError ||
+        integer("sdkErrorCode") != receipt.sdkErrorCode) return false
+    if (raw.has("authModeRestoreErrorCode") && integer("authModeRestoreErrorCode") != 0) return false
+    // This admission result proves that no native request was submitted.
+    if (receipt.sdkError == "MAPLESU_SDK_BUSY" && receipt.sdkErrorCode == -1005)
+        return raw.keys().asSequence().none { it == "bridgeError" || it == "operationCompleted" || it.startsWith("sdkScope") }
+    if (!((receipt.sdkError == "ERR_READ_CHILD_ERRCODE" && receipt.sdkErrorCode == -19914) ||
+          (receipt.sdkError == "MAPLESU_SDK_PROCESS_ERROR" && receipt.sdkErrorCode == -1006))) return false
+    if (receipt.sdkError == "ERR_READ_CHILD_ERRCODE" &&
+        (raw.opt("bridgeError") != "MAPLESU_SDK_PROCESS_ERROR" || integer("bridgeErrorCode") != -1006)) return false
+    if (receipt.sdkError == "MAPLESU_SDK_PROCESS_ERROR" && raw.has("bridgeError")) return false
+    if (integer("sdkScopeProcessError") !in setOf(11, 110)) return false
+    // A failed read may start again only after the real worker and cleanup have ended.
+    return (raw.opt("sdkScopeCleanupOwnerGeneration") as? String)?.toLongOrNull()?.let { it > 0 } == true &&
+        integer("sdkScopeCleanupError") == 0 && integer("sdkScopeCleanupPendingFds") == 0 &&
+        integer("sdkScopeCleanupPendingProcesses") == 0 && raw.opt("sdkScopeCleanupPending") == false &&
+        raw.opt("sdkScopeCleanupScheduled") == false && raw.opt("sdkScopeCleanupAdmissionReleasePending") == false
+}
 
 /**
  * Ultra (MapleSU) module backend.
@@ -157,7 +193,7 @@ class MapleSuModuleBackend(
         onCommitted = { ModuleWebUiSessions.committed("maplesu:$it") },
     )
 
-    /** Capability flags come from both the linked SDK and the installed helper. */
+    /** Operation availability permits an SDK attempt; diagnostic state stays independent. */
     data class ModuleCapabilities(
         val bridgeLoaded: Boolean,
         val sdkCompatible: Boolean,
@@ -177,21 +213,12 @@ class MapleSuModuleBackend(
             bridgeLoaded = caps.bridgeLoaded,
             sdkCompatible = caps.sdkCompatible,
             environmentReady = caps.ultraEnvironmentReady,
-            supportsInstall = caps.ultraEnvironmentReady,
-            supportsDevRunOnce = caps.ultraEnvironmentReady,
-            supportsUninstall = caps.bridgeLoaded && caps.sdkCompatible &&
-                dev.maplesu.manager.runtime.ultra.UltraReadinessRules.moduleRecoveryAvailable(caps.environmentState),
-            supportsEnableToggle = caps.supportsModuleToggle,
-            supportsUpdate = caps.ultraEnvironmentReady,
-            unsupportedReason = when {
-                !caps.bridgeLoaded -> caps.failure ?: "系统环境未响应"
-                !caps.sdkCompatible -> "系统环境未返回版本信息"
-                dev.maplesu.manager.runtime.ultra.UltraReadinessRules.isSafeMode(caps.environmentState) ->
-                    "环境处于安全模式；仅支持查看和卸载模块"
-                !caps.ultraEnvironmentReady ->
-                    "系统环境状态为${ultraEnvironmentStateLabel(caps.environmentState)}；模块操作需要系统环境已就绪"
-                else -> null
-            },
+            supportsInstall = true,
+            supportsDevRunOnce = true,
+            supportsUninstall = true,
+            supportsEnableToggle = true,
+            supportsUpdate = true,
+            unsupportedReason = null,
         )
     }
 
@@ -201,7 +228,7 @@ class MapleSuModuleBackend(
     @JvmOverloads
     fun listItems(required: Boolean = false): List<MapleSuModInstalledItem>? {
         val receipt = client.moduleList()
-        check(!required || receipt.succeeded) { "ULTRA_MODULE_LIST_FAILED:${receipt.sdkError}:${receipt.sdkErrorCode}" }
+        if (required && !receipt.succeeded) throw UltraModuleListException(receipt)
         if (!receipt.succeeded) return null
         return try {
             val items = verifiedModules(receipt)
@@ -280,11 +307,12 @@ class MapleSuModuleBackend(
         )
     }
 
-    fun setEnabled(id32: String, enabled: Boolean): UltraReceipt =
-        dev.maplesu.manager.modules.compat.UltraModuleToggleTransaction(
+    fun setEnabled(id32: String, enabled: Boolean): UltraReceipt {
+        val activation = dev.maplesu.manager.workmode.ModeRuntime.activation
+        return dev.maplesu.manager.modules.compat.UltraModuleToggleTransaction(
             host,
             mutationAllowed = {
-                dev.maplesu.manager.workmode.ModeRuntime.active == dev.maplesu.manager.workmode.WorkMode.LITE &&
+                dev.maplesu.manager.workmode.ModeRuntime.activation === activation &&
                     !dev.maplesu.manager.workmode.ui.WorkModeSwitchSession.executing
             },
             beforeMutation = { operations.appendDurably(it).getOrThrow() },
@@ -293,6 +321,7 @@ class MapleSuModuleBackend(
             recorded.exceptionOrNull()?.let { error -> receipt.copy(unknowns = receipt.unknowns +
                 ("operationLog" to (error.message ?: "operation_log_write_failed"))) } ?: receipt
         }
+    }
 
     /** Mirrors the reference delete action: uninstall by id32, then re-read the list. */
     fun uninstall(id32: String): UltraReceipt {

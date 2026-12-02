@@ -55,10 +55,44 @@ void stalled_command() {
         output == "unchanged" && !result.receipt_complete && !result.root_report_received,
         "real m060 stalled command remains unconfirmed within shared budget", elapsed, system_error);
 }
+void pipeline_cleanup() {
+    if(seteuid(0))_exit(85);
+    for(const char* path:{"/work/p1-root","/work/p1-left","/work/p1-right"})std::remove(path);
+    prepare();
+    const auto start=monotonic_now();
+    maplesu_request_set_operation_deadline_nanos(start+100000000);
+    std::string output="unchanged";
+    const auto error=maplesu::sdk::run_root_cmd("echo $$ >/work/p1-root; sh -c 'sleep 5 & echo \"$$ $!\" >/work/p1-left; wait' | sh -c 'cat & echo \"$$ $!\" >/work/p1-right; wait'",output);
+    const auto elapsed=monotonic_now()-start;
+    maplesu_request_set_operation_deadline_nanos(0);
+    check(is_failed(error)&&elapsed<200000000,"pipeline frontend uses original deadline",elapsed);
+    std::vector<pid_t> descendants;
+    for(const char* path:{"/work/p1-root","/work/p1-left","/work/p1-right"}){
+        FILE* stream=std::fopen(path,"r");long pid;
+        if(stream){while(std::fscanf(stream,"%ld",&pid)==1)descendants.push_back(static_cast<pid_t>(pid));std::fclose(stream);}
+    }
+    bool worker_reaped=false,all_gone=false;
+    for(unsigned attempt=0;attempt<1000;++attempt){
+        siginfo_t info{};errno=0;
+        worker_reaped=waitid(P_PID,fixture::shared->root_pid,&info,WEXITED|WNOHANG|WNOWAIT)<0&&errno==ECHILD;
+        all_gone=descendants.size()==5;
+        for(const auto pid:descendants)if(kill(pid,0)==0||errno!=ESRCH)all_gone=false;
+        if(worker_reaped&&all_gone)break;
+        timespec tick{0,1000000};nanosleep(&tick,nullptr);
+    }
+    check(worker_reaped,"production parent finally reaps root worker without fixture wait");
+    check(all_gone,"root worker kills and reaps real shell pipeline descendants");
+    if(seteuid(0))_exit(86);
+    if(!all_gone){if(!descendants.empty())kill(-descendants.front(),SIGKILL);for(auto pid:descendants)kill(pid,SIGKILL);}
+    if(!worker_reaped){int status;kill(fixture::shared->root_pid,SIGKILL);while(waitpid(fixture::shared->root_pid,&status,0)<0&&errno==EINTR){}}
+}
+
 void completed_receipt_stalled_exit() {
     using namespace maplesu::sdk;
     prepare();
     maplesu_request_set_operation_deadline_nanos(monotonic_now() + 25000000);
+    maplesu::process::ChildOwner owner;
+    if (!owner.prepare()) _exit(87);
     fork_pipe_info info;
     if (fork_pipe_child_process(info)) {
         RootCommandResult result;
@@ -80,10 +114,11 @@ void completed_receipt_stalled_exit() {
         while (nanosleep(&delay, &delay) < 0 && errno == EINTR) {}
         _exit(0);
     }
+    owner.bind(info.child_pid);
     RootCommandResult result;
     std::string output;
     const auto start = monotonic_now();
-    receive_command_result(info, result, &output, 0);
+    receive_command_result(info, result, &output, 0, &owner);
     const auto elapsed = monotonic_now() - start;
     maplesu_request_set_operation_deadline_nanos(0);
     check(is_failed(result.error) && result.transport_phase == RootCommandPhase::Wait &&
@@ -93,10 +128,18 @@ void completed_receipt_stalled_exit() {
         (result.root_transition.credentials.effects & MAPLESU_EFFECT_COMMITTED) &&
         result.owner_close.completed && output == "committed" && elapsed < 100000000,
         "real m060 wait timeout retains received committed facts and output", elapsed, result.transport_error);
-    if (!result.child_status_valid) {
+    bool owned_reap = false;
+    for (unsigned attempt = 0; attempt < 1000; ++attempt) {
+        siginfo_t info_status{};
+        if (waitid(P_PID, info.child_pid, &info_status, WEXITED | WNOHANG | WNOWAIT) < 0 && errno == ECHILD) {
+            owned_reap = true; break;
+        }
+        const timespec tick{0, 1000000}; nanosleep(&tick, nullptr);
+    }
+    check(owned_reap, "received facts do not transfer final worker reap to the test");
+    if (!owned_reap) {
         kill(info.child_pid, SIGKILL);
-        int status;
-        while (waitpid(info.child_pid, &status, 0) < 0 && errno == EINTR) {}
+        int status; while (waitpid(info.child_pid, &status, 0) < 0 && errno == EINTR) {}
     }
 }
 #ifndef MAPLESU_DEADLINE_BASELINE
@@ -128,6 +171,7 @@ int main() {
     if (fixture::shared == MAP_FAILED || geteuid() != 0) return 80;
     complete_command();
     stalled_command();
+    pipeline_cleanup();
     completed_receipt_stalled_exit();
 #ifndef MAPLESU_DEADLINE_BASELINE
     explicit_shell_wait();

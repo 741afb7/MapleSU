@@ -525,7 +525,9 @@ class NativeSuDirectoryProvider : ContentProvider() {
         if (method == "revokeSessions") {
             check(caller == app.applicationInfo.uid) { "SU_DIRECTORY_MANAGER_ONLY" }
             val uid = extras?.getInt("uid", -1) ?: -1
-            val killed = if (uid >= 0) SuSessionRegistry.shared.killUid(uid) else 0
+            val deadline = extras?.takeIf { it.containsKey("deadlineNanos") }?.getLong("deadlineNanos")
+            val killed = if (uid < 0) 0 else if (deadline == null) SuSessionRegistry.shared.killUid(uid)
+                else PageReadDeadline.onWorker(deadline) { SuSessionRegistry.shared.killUid(uid) }
             val pending = if (uid >= 0) SuSessionRegistry.shared.activeForUid(uid) else 0
             return Bundle().apply {
                 putInt("killed", killed)

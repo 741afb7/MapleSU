@@ -37,6 +37,7 @@ static const char *const direct_targets_v2[] = {
     "file_open_root",
     "filp_open",
     "find_task_by_pid_ns",
+    "force_sig",
     "fortify_panic",
     "free_nsproxy",
     "fsnotify_add_mark",

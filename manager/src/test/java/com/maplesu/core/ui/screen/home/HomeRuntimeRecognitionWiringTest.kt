@@ -50,10 +50,17 @@ class HomeRuntimeRecognitionWiringTest {
         assertTrue(policy.contains("mode != WorkMode.KSU && activeMode != WorkMode.KSU && !hidden && !transitionPending"))
     }
 
-    @Test fun modeAndSameModeSdkChangesRefreshTheInstallCardInBothThemes() {
+    @Test fun modeAndSameModeSdkChangesRefreshTheSharedNoticeInBothThemes() {
+        val screen = source("com/maplesu/core/ui/screen/home/HomeScreen.kt")
+        assertTrue(screen.contains("val sdkInstallation = rememberUltraEnvironmentInstallPanel(displayState.environmentMode)"))
+        assertTrue(screen.contains("val sdkNotice = rememberHomeSdkNotice("))
+        assertTrue(screen.contains("installation = sdkInstallation"))
+        assertEquals(2, screen.split("sdkNotice = sdkNotice").size - 1)
         for (theme in listOf("HomeMaterial.kt", "HomeMiuix.kt")) {
-            assertTrue(source("com/maplesu/core/ui/screen/home/$theme")
-                .contains("rememberUltraEnvironmentInstallPanel(state.environmentMode, state.environmentConfirmedAbsent)"))
+            val code = source("com/maplesu/core/ui/screen/home/$theme")
+            assertFalse(code.contains("rememberUltraEnvironmentInstallPanel("))
+            assertTrue(code.contains("sdkNotice: HomeSdkNoticeState? = null"))
+            assertTrue(code.contains("HomeSdkNotice(sdkNotice"))
         }
         val remember = source("com/maplesu/core/ui/screen/settings/UltraEnvironmentSettings.kt")
             .substringAfter("fun rememberUltraEnvironmentInstallPanel(")

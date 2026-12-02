@@ -357,7 +357,6 @@ class ParasiteBackendTest {
         probe: HiddenDaemonProbe = FakeProbe(),
         state: HiddenStatePort = FakeState(),
         suAuth: HiddenSuAuth = FakeSuAuth(),
-        rootAvailable: Boolean = true,
         prepareBoot: () -> Boolean = { true },
         identity: RecoveryIdentity? = RecoveryIdentity.of("0123456789abcdef", "dev.maplesu.manager", 10489),
         logger: (String) -> Unit = {},
@@ -370,7 +369,6 @@ class ParasiteBackendTest {
                 root = ultraRoot,
                 suAuth = suAuth,
                 state = state,
-                rootAvailable = { rootAvailable },
                 identity = { identity },
                 prepareBoot = prepareBoot,
             ),
@@ -379,7 +377,6 @@ class ParasiteBackendTest {
                 root = ksuRoot,
                 suAuth = KsuPolicySuAuth,
                 state = state,
-                rootAvailable = { rootAvailable },
                 identity = { identity },
             ),
         ),
@@ -447,11 +444,11 @@ class ParasiteBackendTest {
     @Test
     fun activationSurvivesPreSubmissionBusyAtWriteReadbackAndFinalVerification() {
         val replies = ArrayDeque(listOf(
-            RecoveryCommandResult(-1, "ULTRA_ROOT_FAILED:MAPLESU_SDK_BUSY"),
+            RecoveryCommandResult(-1, "ROOT_EXECUTION_BUSY", notSubmitted = true),
             RecoveryCommandResult(0, "LITE_OK\n"),
-            RecoveryCommandResult(-1, "ROOT_EXECUTION_BUSY"),
+            RecoveryCommandResult(-1, "ROOT_EXECUTION_BUSY", notSubmitted = true),
             RecoveryCommandResult(0, "1\n"),
-            RecoveryCommandResult(-1, "ULTRA_ROOT_FAILED:MAPLESU_SDK_BUSY"),
+            RecoveryCommandResult(-1, "ROOT_EXECUTION_BUSY", notSubmitted = true),
             RecoveryCommandResult(0, "1\n"),
         ))
         val commands = mutableListOf<String>()
@@ -812,7 +809,7 @@ class ParasiteBackendTest {
         assertEquals("HOST_UNSUPPORTED", result.code)
         assertEquals(HiddenFailure.HOST_REJECTED, result.failure)
         assertTrue(result.steps.single().detail.contains("extractNativeLibs=false"))
-        assertEquals("拒绝时不得写任何 root 状态（只跑过 root 自检）", 1, root.scripts.size)
+        assertTrue("目标参数无效时不提交 root 操作", root.scripts.isEmpty())
     }
 
     // 5
@@ -883,24 +880,21 @@ class ParasiteBackendTest {
 
     // 11
     @Test
-    fun activateFailsClosedWhenRootBackendUnavailable() {
+    fun activateUsesRealOperationsWithoutAvailabilityAdmission() {
         val root = FakeRoot()
-        val b = backend(ultraRoot = root, rootAvailable = false)
+        val b = backend(ultraRoot = root)
         val result = activate(b)
-        assertFalse(result.success)
-        assertEquals(HiddenFailure.ROOT_UNAVAILABLE.wire, result.code)
-        assertTrue("后端不可用时一条命令都不该执行", root.scripts.isEmpty())
+        assertTrue(result.success)
+        assertTrue(root.scripts.any { it.contains("HostSoPatchMain") })
     }
 
     // 12
     @Test
-    fun activateFailsClosedWhenRootProbeIsNotUidZero() {
+    fun activateDoesNotRunIndependentRootProbe() {
         val root = FakeRoot().apply { uid = "2000" }
-        val b = backend(ultraRoot = root)
-        val result = activate(b)
-        assertFalse(result.success)
-        assertEquals(HiddenFailure.ROOT_UNAVAILABLE.wire, result.code)
-        assertEquals(1, root.scripts.size)
+        val result = activate(backend(ultraRoot = root))
+        assertTrue(result.success)
+        assertFalse(root.scripts.contains(ParasiteScripts.probeRoot()))
     }
 
     // 13
@@ -1242,14 +1236,13 @@ class ParasiteBackendTest {
     }
 
     @Test
-    fun deactivateVerifiesActualRootBeforeTouchingHostOrAuthorization() {
+    fun deactivateUsesActualOperationsWithoutIndependentRootProbe() {
         val root = FakeRoot().apply { uid = "10489" }
         val auth = FakeSuAuth().apply { granted += host }
         val result = deactivate(backend(ultraRoot = root, suAuth = auth))
-        assertFalse(result.success)
-        assertEquals(HiddenFailure.ROOT_UNAVAILABLE, result.failure)
-        assertTrue(host in auth.granted)
-        assertEquals(listOf(ParasiteScripts.probeRoot()), root.scripts)
+        assertTrue(result.success)
+        assertFalse(host in auth.granted)
+        assertFalse(root.scripts.contains(ParasiteScripts.probeRoot()))
     }
 
     // 24

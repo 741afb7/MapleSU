@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /* Protected synchronous installation I/O. Native reads retain PID1's live
- * credential; the legacy K22 marker remains scoped to its own carrier.
+ * credential; installation guard writes use its private ROOT copy. The legacy
+ * K22 marker remains scoped to its own carrier.
  * No SELinux policy, global allowance or permanent root grant is added.
  * Disk snapshots are not synchronized with the PMS in-memory commit lock. */
 #include <linux/cred.h>
@@ -13,6 +14,7 @@
 #include <linux/mm.h>
 #include <linux/pid.h>
 #include <linux/pid_namespace.h>
+#include <linux/printk.h>
 #include <linux/sched/mm.h>
 #include <linux/slab.h>
 #include <linux/stat.h>
@@ -21,6 +23,7 @@
 #include <linux/xattr.h>
 #include "install_records.h"
 #include "protected_install_kernel.h"
+#include "manager_credential_profile.h"
 
 struct msu_io_scope {
     const struct cred *old_cred;
@@ -231,7 +234,7 @@ _Static_assert(sizeof(msu_resolver_target_layout) / sizeof(unsigned int) ==
 #undef MSU_RESOLVER_TYPE
 #undef MSU_RESOLVER_FIELD
 #ifdef MSU_BOOT_SDK_NATIVE
-static const struct cred *msu_pid1_io_cred(void)
+static const struct cred *msu_pid1_io_cred(bool root_write)
 {
     struct task_struct *init;
     const struct cred *cred;
@@ -240,6 +243,19 @@ static const struct cred *msu_pid1_io_cred(void)
     if (init) msu_dynamic_get_task_struct(init);
     rcu_read_unlock();
     if (!init) return ERR_PTR(-ENOENT);
+    if (root_write) {
+        struct cred *prepared;
+        int error;
+        /* The authenticated installation guard write needs the private ROOT
+         * subject. Only this unpublished copy changes; PID1 and the caller's
+         * real credential retain their original identity. */
+        prepared = prepare_kernel_cred(init);
+        msu_dynamic_put_task_struct(init);
+        if (!prepared) return ERR_PTR(-ENOMEM);
+        error = msu_native_root_prepare(prepared);
+        if (error) { abort_creds(prepared); return ERR_PTR(error); }
+        return prepared;
+    }
     /* PID1's live credential carries the platform init domain. The static
      * init_cred remains in the kernel domain and does not grant Android /data
      * reads. Retain this immutable snapshot only for synchronous internal I/O. */
@@ -248,10 +264,11 @@ static const struct cred *msu_pid1_io_cred(void)
     return cred;
 }
 #endif
-static int msu_io_enter(struct msu_io_scope *scope)
+static int msu_io_enter_subject(struct msu_io_scope *scope, bool root_write)
 {
 #ifndef MSU_BOOT_SDK_NATIVE
     static const u64 marker = 0xf000f000f000f000ULL;
+    (void)root_write;
 #endif
     memset(scope, 0, sizeof(*scope));
     if (!msu_runtime_layout_ready()) return -EPROTO;
@@ -260,7 +277,7 @@ static int msu_io_enter(struct msu_io_scope *scope)
     if (msu_dynamic_current_cred() != rcu_access_pointer(MSU_DYN_FIELD(current, task_struct, real_cred)))
         return -EOPNOTSUPP;
 #ifdef MSU_BOOT_SDK_NATIVE
-    scope->io_cred = msu_pid1_io_cred();
+    scope->io_cred = msu_pid1_io_cred(root_write);
     if (IS_ERR(scope->io_cred)) return PTR_ERR(scope->io_cred);
     scope->old_cred = override_creds(scope->io_cred);
 #else
@@ -273,6 +290,8 @@ static int msu_io_enter(struct msu_io_scope *scope)
     scope->active = true;
     return 0;
 }
+static int msu_io_enter(struct msu_io_scope *scope)
+{ return msu_io_enter_subject(scope, false); }
 static void msu_io_leave(struct msu_io_scope *scope)
 {
     if (!scope->active) return;
@@ -424,14 +443,20 @@ int msu_kernel_installation_boot_id(char boot[40])
     ssize_t count;
     unsigned int i;
     int error;
+    const char *stage = "guard-boot-root";
     if (!boot) return -EINVAL;
     error = msu_io_enter(&scope);
-    if (error) return error;
+    if (error) {
+        pr_err("[SDK-INSTALL-FIRST] stage=guard-boot-io rc=%d\n", error);
+        return error;
+    }
     error = msu_pid1_root(&root);
     if (error) goto leave;
+    stage = "guard-boot-open";
     file = msu_open_protected(&root, "/proc/sys/kernel/random/boot_id", false, NULL);
     path_put(&root);
     if (IS_ERR(file)) { error = PTR_ERR(file); goto leave; }
+    stage = "guard-boot-read";
     count = kernel_read(file, bytes, sizeof(bytes), &position);
     fput(file);
     if (count < 0) { error = count; goto leave; }
@@ -448,6 +473,7 @@ int msu_kernel_installation_boot_id(char boot[40])
     error = 0;
 leave:
     msu_io_leave(&scope);
+    if (error) pr_err("[SDK-INSTALL-FIRST] stage=%s rc=%d\n", stage, error);
     return error;
 }
 
@@ -456,8 +482,11 @@ int msu_kernel_write_installation_guard(struct file *directory, const void *buff
     struct msu_io_scope scope;
     int error;
     if (!directory || !buffer || !bytes) return -EINVAL;
-    error = msu_io_enter(&scope);
-    if (error) return error;
+    error = msu_io_enter_subject(&scope, true);
+    if (error) {
+        pr_err("[SDK-INSTALL-FIRST] stage=guard-host-io rc=%d\n", error);
+        return error;
+    }
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
     error = vfs_setxattr(MSU_DYN_FIELD(MSU_DYN_FIELD(directory, file, f_path).mnt, vfsmount, mnt_idmap), MSU_DYN_FIELD(directory, file, f_path).dentry,
         "trusted.maplesu.install.host.v1", buffer, bytes, 0);
@@ -467,7 +496,11 @@ int msu_kernel_write_installation_guard(struct file *directory, const void *buff
 #else
     error = vfs_setxattr(MSU_DYN_FIELD(directory, file, f_path).dentry, "trusted.maplesu.install.host.v1", buffer, bytes, 0);
 #endif
-    if (!error) error = vfs_fsync(directory, 0);
+    if (error) pr_err("[SDK-INSTALL-FIRST] stage=guard-host-setxattr rc=%d\n", error);
+    if (!error) {
+        error = vfs_fsync(directory, 0);
+        if (error) pr_err("[SDK-INSTALL-FIRST] stage=guard-host-fsync rc=%d\n", error);
+    }
     msu_io_leave(&scope);
     return error;
 }

@@ -31,33 +31,19 @@ class NativeParasiteCall : ParasiteNativeCall {
     ): String? = NativeBridge.parasiteImplantSuEnv(targetPidCmdline, soPath, suDir)
 }
 
-/** Ultra 运行态 → 寄生端口可用性（纯映射，主机可测）。 */
-object ParasiteRuntimeAvailability {
-    fun current(): UltraAvailability = fromUltraState(UltraEnvironmentProbe.current())
-
-    fun fromUltraState(state: UltraEnvironmentProbe.State): UltraAvailability = when (state) {
-        UltraEnvironmentProbe.State.Running -> UltraAvailability.RUNNING
-        UltraEnvironmentProbe.State.NotInstalled -> UltraAvailability.NOT_RUNNING
-        UltraEnvironmentProbe.State.Fault -> UltraAvailability.NOT_RUNNING
-        UltraEnvironmentProbe.State.Unknown, UltraEnvironmentProbe.State.NoKey -> UltraAvailability.UNLINKED
-    }
-}
-
 /**
  * 生产端口：当前任务的 Ultra SDK 回执 → 结构化结果。
  */
 fun productionParasiteSdkPort(
     native: ParasiteNativeCall = NativeParasiteCall(),
-    availability: () -> UltraAvailability = { ParasiteRuntimeAvailability.current() },
     quiescing: () -> Boolean = { LiteImplantQuiesceGate.isBlocked() },
 ): ParasiteSdkPort = UltraLinkedParasiteSdkPort(
     api = ParasiteUltraApiAdapter(native),
-    availabilityProvider = availability,
     quiescing = quiescing,
 )
 
 /**
- * A（Ultra / LITE）走免 Key Ultra SDK；KSU/未判定保持不可用。
+ * A（Ultra / LITE）及模式未观察完成时直接走当前 Ultra SDK；明确 KSU 使用其模式端口。
  * 当前任务身份由免 Key SDK 核验。
  */
 fun productionParasiteSdkPort(

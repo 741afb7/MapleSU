@@ -66,13 +66,17 @@ class UltraRecoveryCancellationTest {
     @Test fun autoDiagnosticInterruptionEndsThePassAndRestoresTheFlag() = autoInterruptionAt("record")
     @Test fun autoRefreshInterruptionEndsThePassAndRestoresTheFlag() = autoInterruptionAt("refresh")
 
-    @Test fun autoRefreshCancellationReleasesOnlyConfirmedUnsubmittedFailure() {
+    @Test fun autoFailedOutcomeSkipsRefreshAndReleasesOnlyConfirmedFailure() {
         for (unknown in listOf(false, true)) {
             val port = AutoPort().apply {
                 failureAt = "refresh"
                 outcome = UltraEnvironmentInstaller.Outcome(false, "REPLY_LOST", submissionUnknown = unknown)
             }
-            assertSame(port.failure, assertThrows(CancellationException::class.java) { port.run() })
+            val result = port.run()
+            assertEquals(if (unknown) "INSTALL_RECONCILIATION_REQUIRED" else "SDK_ERROR_REPLY_LOST", result.reason)
+            assertTrue(result.attempted)
+            assertFalse(result.installed)
+            assertEquals(0, port.refreshes)
             assertEquals(unknown, port.submitted)
             port.failureAt = null
             port.outcome = UltraEnvironmentInstaller.Outcome(true, "OK")
@@ -89,8 +93,8 @@ class UltraRecoveryCancellationTest {
                 failure = IllegalStateException("ordinary observation failure")
             }
             val result = port.run()
-            assertEquals(if (boundary == "state") "PROBE_FAILED" else "INSTALLED", result.reason)
-            assertEquals(boundary != "state", result.installed)
+            assertEquals("INSTALLED", result.reason)
+            assertTrue(result.installed)
         }
     }
 
@@ -115,6 +119,7 @@ class UltraRecoveryCancellationTest {
             submitted = true
             return step("marked", true)
         }
+        override fun clearUnsubmitted() { submitted = false }
         override fun submit(): Boolean { submits++; return step("submit", true) }
         override fun running() = step("running", true)
         override fun functionalityVerified() = step("functionality", true)
@@ -133,8 +138,18 @@ class UltraRecoveryCancellationTest {
         }
     }
 
+    @Test fun idleCancellationAfterGuardWriteBeforeSubmitAllowsANewEvent() {
+        val port = IdlePort().apply { failureAt = "marked" }
+        assertSame(port.failure, assertThrows(CancellationException::class.java) { port.run() })
+        assertFalse(port.submitted)
+        assertEquals(0, port.submits)
+        port.failureAt = null
+        assertTrue(port.run()!!.installed)
+        assertEquals(1, port.submits)
+    }
+
     @Test fun idleCancellationAfterTheGuardKeepsTheGuardWithoutReplaying() {
-        for (boundary in listOf("marked", "submit", "running", "functionality")) {
+        for (boundary in listOf("submit", "running", "functionality")) {
             val port = IdlePort().apply { failureAt = boundary }
             assertSame(boundary, port.failure, assertThrows(CancellationException::class.java) { port.run() })
             assertTrue(port.submitted)

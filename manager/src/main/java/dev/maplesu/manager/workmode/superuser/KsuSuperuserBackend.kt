@@ -4,10 +4,9 @@ import android.content.Context
 import dev.maplesu.manager.ksu.KsuBackends
 import dev.maplesu.manager.ksu.KsuSuperuserAdapter
 import dev.maplesu.manager.runtime.ultra.UltraAuthorization
-import dev.maplesu.manager.runtime.HookRootExecutor
-import dev.maplesu.manager.runtime.ultra.UltraSdkSession
 import dev.maplesu.manager.runtime.authorization.UltraAllowlistMirror
 import dev.maplesu.manager.runtime.authorization.UltraAllowlistPort
+import dev.maplesu.manager.runtime.authorization.UltraAllowlistUidRead
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.workmode.control.schema.Tomb
 
@@ -256,11 +255,7 @@ class KsuAllowlistMirror(
 object SuperuserMirrors {
     @JvmStatic
     fun current(context: Context): dev.maplesu.manager.runtime.authorization.SuperuserMirror {
-        if (UltraAuthorization.isActive(context) &&
-            (HookRootExecutor.production(context).available() || UltraSdkSession.current(context) != null ||
-                dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.currentSnapshot(context).let {
-                    it.managerOwnerIdentity != null && it.kernelRootVerified
-                })) {
+        if (UltraAuthorization.isActive(context)) {
             return ultraMirror(context, null)
         }
         val adapter = runCatching { KsuBackends.superuser() }.getOrNull()
@@ -310,10 +305,16 @@ object SuperuserMirrors {
                 val result = receipt.authorizationResult
                 return receipt.succeeded && result?.operation == 4L && result.deliveryConfirmed && current()
             }
-            override fun uidProfiles(): Map<Int, dev.maplesu.manager.runtime.ultra.SuUidProfile>? {
-                if (!current()) return null
-                val refreshed = activeScope?.let(UltraAuthorization::refresh) == true
-                return if (refreshed && current()) UltraAuthorization.uidProfiles() else null
+            override fun uidProfiles(): Map<Int, dev.maplesu.manager.runtime.ultra.SuUidProfile>? =
+                uidProfilesRead().profiles
+            override fun uidProfilesRead(): UltraAllowlistUidRead {
+                if (!current()) return UltraAllowlistUidRead(null, current = ::current)
+                val refreshed = activeScope?.let(UltraAuthorization::refreshDetailed)
+                if (!current()) return UltraAllowlistUidRead(null, current = ::current)
+                return UltraAllowlistUidRead(
+                    refreshed?.takeIf { it.succeeded }?.snapshot?.profiles?.associateBy { it.uid },
+                    refreshed?.readReceipt, ::current,
+                )
             }
             override fun setAllowed(uid: Int, packageName: String, allowed: Boolean) =
                 // apply(snapshot) runs after the authority decision has committed.

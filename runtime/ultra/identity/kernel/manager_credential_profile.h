@@ -17,8 +17,11 @@
 struct cred;
 
 #ifdef MSU_BOOT_SDK_NATIVE
-/* Authenticated ROOT transaction only, before its single credential commit. */
+/* Unpublished authenticated ROOT transaction or internal installation guard. */
 int msu_native_root_prepare(struct cred *prepared);
+int msu_native_su_root_prepare(struct cred *prepared);
+/* Read-only identity of the existing Ultra default Root credential objects. */
+bool msu_native_root_subject_current(void);
 #endif
 
 /* Normalized immutable kernel input, not an authority or a userspace wire.
@@ -33,6 +36,8 @@ struct msu_credential_profile {
     maplesu_caps_v3 caps;
     u32 cap_write_mask;
     bool replace_ids, replace_groups, clear_securebits;
+    /* Trusted resolved default SU lease only; never a userspace field. */
+    bool default_su_root;
     char selinux_domain[MSU_CRED_PROFILE_DOMAIN_BYTES];
 };
 

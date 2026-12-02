@@ -63,14 +63,25 @@
 #include "manager_credential_domain.h"
 #include "publication_return_private.h"
 #include "legacy_hook_private.h"
+#include "legacy_module_credential.h"
+#ifdef MSU_BOOT_SDK_NATIVE
+#include "native_sdk.h"
+#endif
 #if defined(MSU_MANAGEMENT_TASK_STATE_VERIFIED) && MSU_MANAGEMENT_TASK_STATE_VERIFIED
 #include "manager_task_state.h"
 #endif
 #include "manager_owner.h"
 #include "manager_uid_gateway.h"
 #include "su_observed_install_source.h"
-#if defined(MSU_MANAGEMENT_NATIVE_TEXT_OWNER) && MSU_MANAGEMENT_NATIVE_TEXT_OWNER
+#if (defined(MSU_MANAGEMENT_NATIVE_TEXT_OWNER) && MSU_MANAGEMENT_NATIVE_TEXT_OWNER) || \
+    (defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER)
 #include "native-text/kprobe_text_owner.h"
+#endif
+#if defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER
+#include <linux/kprobes.h>
+#ifndef MSU_BOOT_SDK_NATIVE
+extern struct mutex kprobe_mutex;
+#endif
 #endif
 
 #include "manager_dynamic_layout.h"
@@ -263,6 +274,7 @@ struct msu_management_session {
     u64 id, exec_id;
     u32 principal_uid, epoch, references;
     bool attached, legacy_active, legacy_opened, root;
+    bool legacy_compat_enabled, legacy_packet;
 };
 
 struct msu_publication;
@@ -343,11 +355,11 @@ struct msu_publication {
     bool reserved, canceled, ever_exposed, enabled, entry_restored;
     bool retire_requested, payload_released, quarantined;
     bool entry_drained, gate_drained;
-    bool native_text_owned, legacy, root;
+    bool text_owned, legacy, root;
 };
 
 /* Sleepable order: session (when present) -> service construction (when present)
- * -> publication -> CPU hotplug -> text -> table.
+ * -> publication -> kprobe (resident text) -> CPU hotplug -> text -> table.
  * Shared bool operations use session -> publication (when applicable) -> one
  * shared mutex -> table, without entering CPU/text locks while holding it.
  * Atomic gate/revoke paths take only the table lock and enqueue work. */
@@ -461,7 +473,9 @@ u64 msu_management_capabilities(void)
 #endif
     if (!msu_management_code_available()) return capabilities;
     capabilities |= MAPLESU_CAP_CODE_RESERVE;
-#if defined(CONFIG_TASKS_RCU) && defined(MSU_MANAGEMENT_NATIVE_TEXT_OWNER) && MSU_MANAGEMENT_NATIVE_TEXT_OWNER
+#if defined(CONFIG_TASKS_RCU) && \
+    ((defined(MSU_MANAGEMENT_NATIVE_TEXT_OWNER) && MSU_MANAGEMENT_NATIVE_TEXT_OWNER) || \
+     (defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER))
     capabilities |= MAPLESU_CAP_PUBLICATION;
 #endif
     return capabilities;
@@ -1124,6 +1138,7 @@ static bool msu_management_root_operation(u32 command, const maplesu_management_
     case MAPLESU_REQUEST_SHARED_BOOL_RELEASE:
     case MAPLESU_REQUEST_DEPLOYMENT_READ:
     case MAPLESU_REQUEST_SU_RUNTIME_READ:
+    case MAPLESU_REQUEST_LEGACY_MODULE_CREDENTIAL:
         return true;
     case MAPLESU_REQUEST_UID_COMMIT:
     case MAPLESU_REQUEST_UID_READBACK:
@@ -1158,7 +1173,9 @@ static int msu_management_check_expected_cred(struct msu_management_session *ses
         return 0;
     }
     if (session->root) {
-        if (!READ_ONCE(management.ready) || !msu_management_root_current()) goto stale;
+        if (!READ_ONCE(management.ready) || msu_dynamic_current_user_ns() != &init_user_ns ||
+            (!(session->legacy_packet && session->legacy_compat_enabled) &&
+             !msu_management_root_current())) goto stale;
         return 0;
     }
     if (msu_manager_owner_epoch(management.owner) != session->epoch) goto stale;
@@ -1182,6 +1199,140 @@ stale:
 static int msu_management_check(struct msu_management_session *session)
 {
     return msu_management_check_expected_cred(session, session->active);
+}
+
+/* Caller holds session.operation. This is only an old SDK dialect handoff;
+ * the original principal, Root/Owner role and epoch are never replaced. */
+static int msu_management_legacy_enable_locked(struct msu_management_session *session)
+{
+    int error;
+    if (session->helper || session->legacy_gateway || !msu_management_root_current()) return -EPERM;
+    error = msu_management_check(session);
+    if (!error) session->legacy_compat_enabled = true;
+    return error;
+}
+
+static int msu_management_legacy_adopt(struct msu_management_session *session)
+{
+    const struct cred *observed, *previous;
+    int error;
+    if (!session->legacy_compat_enabled || session->helper || session->legacy_gateway ||
+        !session->legacy_packet || msu_dynamic_current_user_ns() != &init_user_ns) return -EPERM;
+    observed = msu_dynamic_get_current_cred();
+    error = msu_management_check_expected_cred(session, observed);
+    if (!error) {
+        previous = session->active;
+        session->active = observed;
+        observed = previous;
+    }
+    msu_dynamic_put_cred(observed);
+    return error;
+}
+
+int msu_management_legacy_enable(void)
+{
+    struct msu_management_session *session;
+    int error;
+    if (!msu_management_sleepable()) return -EWOULDBLOCK;
+    session = msu_management_get(0);
+    if (!session) return -ENOENT;
+    mutex_lock(&session->operation);
+    error = msu_management_legacy_enable_locked(session);
+    mutex_unlock(&session->operation);
+    msu_management_put(session);
+    return error;
+}
+
+int msu_management_legacy_packet_begin(void **packet)
+{
+    struct msu_management_session *session;
+    int error;
+    if (!packet) return -EINVAL;
+    *packet = NULL;
+    if (!msu_management_sleepable()) return -EWOULDBLOCK;
+    if (!READ_ONCE(management.ready)) return -ESTALE;
+    session = msu_management_get(0);
+    if (!session) return -ENOENT;
+    mutex_lock(&session->operation);
+    if (!msu_management_task_matches(session) || !READ_ONCE(session->attached)) {
+        msu_management_retire(session);
+        error = -ESTALE;
+    } else if (session->legacy_gateway) error = -ENOENT;
+    else if (session->legacy_packet || session->legacy_active) error = -EBUSY;
+    else if (!msu_management_root_current() &&
+        (msu_dynamic_current_cred() != session->active ||
+         msu_dynamic_current_real_cred() != session->active)) {
+        msu_management_retire(session);
+        error = -ESTALE;
+    } else {
+        /* Frozen SDK probes temporarily write uid/euid before restoring them.
+         * Only this task's already authenticated cred may continue that probe;
+         * an unrelated replacement outside the producer cannot enter it. */
+        session->legacy_packet = true;
+        error = msu_management_legacy_adopt(session);
+        if (!error) {
+            *packet = session;
+        } else session->legacy_packet = false;
+    }
+    mutex_unlock(&session->operation);
+    if (!*packet) msu_management_put(session);
+    return error;
+}
+
+int msu_management_legacy_packet_end(void *packet)
+{
+    struct msu_management_session *session = packet;
+    int error;
+    if (!session) return 0;
+    if (!msu_management_sleepable()) {
+        msu_management_retire(session);
+        msu_management_put(session);
+        return -EWOULDBLOCK;
+    }
+    mutex_lock(&session->operation);
+    if (!READ_ONCE(session->attached) || !msu_management_task_matches(session)) error = -ESTALE;
+    else if (!session->legacy_packet || session->legacy_active) error = -EPERM;
+    else error = msu_management_legacy_adopt(session);
+    session->legacy_packet = false;
+    if (error) msu_management_retire(session);
+    mutex_unlock(&session->operation);
+    msu_management_put(session);
+    return error;
+}
+
+int msu_management_legacy_resource_capture(void *packet,
+    struct msu_legacy_resource_authority *authority)
+{
+    struct msu_management_session *session = packet;
+    int error;
+    if (!authority) return -EINVAL;
+    memset(authority, 0, sizeof(*authority));
+    if (!msu_management_sleepable()) return -EWOULDBLOCK;
+    if (!READ_ONCE(management.ready)) return -ESTALE;
+    if (!session) {
+        if (!msu_management_root_current()) return -EPERM;
+        authority->epoch = 1;
+        return 0;
+    }
+    mutex_lock(&session->operation);
+    if (!READ_ONCE(session->attached) || !msu_management_task_matches(session)) error = -ESTALE;
+    else if (!session->legacy_packet || session->legacy_active ||
+        !session->legacy_compat_enabled || session->helper || session->legacy_gateway) error = -EPERM;
+    else error = msu_management_check(session);
+    if (!error) {
+        authority->principal_uid = session->principal_uid;
+        authority->epoch = session->epoch;
+    }
+    mutex_unlock(&session->operation);
+    return error;
+}
+
+bool msu_management_legacy_resource_live(
+    const struct msu_legacy_resource_authority *authority)
+{
+    if (!authority || !authority->epoch || !READ_ONCE(management.ready)) return false;
+    if (!authority->principal_uid) return authority->epoch == 1;
+    return authority->epoch == msu_manager_owner_epoch(management.owner);
 }
 
 static int msu_management_construction_check(struct msu_management_session *session,
@@ -1717,6 +1868,9 @@ void msu_management_owner_invalidated(struct msu_manager_owner *owner)
         }
     }
     raw_spin_unlock_irqrestore(&msu_management_lock, flags);
+#ifdef MSU_BOOT_SDK_NATIVE
+    msu_boot_sdk_legacy_authority_retired();
+#endif
 }
 
 void msu_management_process_exit(void *data, struct task_struct *task)
@@ -1725,6 +1879,9 @@ void msu_management_process_exit(void *data, struct task_struct *task)
     msu_private_return_owner_task_exit(task);
     msu_su_exec_session_task_exit(task);
     msu_management_task_retire(task);
+#ifdef MSU_BOOT_SDK_NATIVE
+    msu_boot_sdk_legacy_task_retired(task);
+#endif
 #if (defined(MSU_MANAGEMENT_NATIVE_TEXT_OWNER) && MSU_MANAGEMENT_NATIVE_TEXT_OWNER) || \
     (defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER)
     maplesu_legacy_hook_provider_task_exit(task);
@@ -1743,6 +1900,9 @@ void msu_management_process_exec(void *data, struct task_struct *task,
 {
     (void)data; (void)old_pid; (void)bprm;
     msu_management_task_retire(task);
+#ifdef MSU_BOOT_SDK_NATIVE
+    msu_boot_sdk_legacy_task_retired(task);
+#endif
 }
 
 int msu_management_discard_unpublished(void)
@@ -1770,6 +1930,9 @@ int msu_management_discard_unpublished(void)
     synchronize = management.exec_registered || management.exit_registered;
     WRITE_ONCE(management.ready, false);
     raw_spin_unlock_irqrestore(&msu_management_lock, flags);
+#ifdef MSU_BOOT_SDK_NATIVE
+    msu_boot_sdk_legacy_authority_retired();
+#endif
     /* Native controller construction does not open a Manager session. Service
      * abort cannot prove its registry/snapshot/callback domain has drained. */
     if (host.low | host.high) {
@@ -2567,6 +2730,40 @@ static int msu_publication_release_unexposed(struct msu_publication *publication
     return first_error;
 }
 
+#if defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER
+/* The module owns this direct branch through the publication's existing
+ * target-module lease and gate drain. A native probe may capture a published
+ * branch, so restoration waits until that probe is actually unregistered. */
+static int msu_publication_resident_claim(struct msu_management_session *session,
+    struct msu_publication *publication, u32 *effects)
+{
+    struct msu_runtime_service *service = session ? NULL : publication->service;
+    maplesu_response_owner_v3 patch = { 0 };
+    void *entry = (void *)(unsigned long)publication->entry;
+    u32 observed;
+    int error;
+    *effects = 0;
+    mutex_lock(&kprobe_mutex);
+    cpus_read_lock();
+    mutex_lock(&text_mutex);
+    error = msu_management_construction_check(session, service);
+    if (!error && get_kprobe(entry)) error = -EBUSY;
+    if (!error && copy_from_kernel_nofault(&observed, entry, sizeof(observed))) error = -EFAULT;
+    if (!error && observed != publication->original) error = -EBUSY;
+    if (!error) {
+        error = msu_management_patch_text_locked(session, &entry, &publication->branch, 1, &patch);
+        if (patch.metadata_length & MAPLESU_EFFECT_TEXT_ATTEMPTED)
+            *effects |= KPROBE_TEXT_OWNER_RETAINED | KPROBE_TEXT_OWNER_ATTEMPTED;
+        if (patch.metadata_length & MAPLESU_EFFECT_WRITTEN)
+            *effects |= KPROBE_TEXT_OWNER_WRITTEN;
+    }
+    mutex_unlock(&text_mutex);
+    cpus_read_unlock();
+    mutex_unlock(&kprobe_mutex);
+    return error;
+}
+#endif
+
 static int msu_publication_publish(struct msu_management_session *session,
     struct msu_publication *publication, maplesu_response_owner_v3 *response)
 {
@@ -2617,7 +2814,8 @@ static int msu_publication_publish(struct msu_management_session *session,
         }
         if (error) goto unexposed;
     }
-#if defined(MSU_MANAGEMENT_NATIVE_TEXT_OWNER) && MSU_MANAGEMENT_NATIVE_TEXT_OWNER
+#if (defined(MSU_MANAGEMENT_NATIVE_TEXT_OWNER) && MSU_MANAGEMENT_NATIVE_TEXT_OWNER) || \
+    (defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER)
     error = msu_management_construction_check(session, service);
     if (error) goto unexposed;
     raw_spin_lock_irqsave(&msu_management_lock, flags);
@@ -2633,26 +2831,31 @@ static int msu_publication_publish(struct msu_management_session *session,
     if (error) goto unexposed;
     {
         u32 native_effects = 0;
+#if defined(MSU_MANAGEMENT_NATIVE_TEXT_OWNER) && MSU_MANAGEMENT_NATIVE_TEXT_OWNER
         error = kprobe_text_owner_claim(entry, publication->original, publication->branch,
             publication, &native_effects);
+#else
+        (void)entry;
+        error = msu_publication_resident_claim(session, publication, &native_effects);
+#endif
         if (native_effects & KPROBE_TEXT_OWNER_ATTEMPTED)
             response->metadata_length |= MAPLESU_EFFECT_TEXT_ATTEMPTED;
         if (native_effects & KPROBE_TEXT_OWNER_WRITTEN)
             response->metadata_length |= MAPLESU_EFFECT_WRITTEN;
         if (!error && (native_effects & KPROBE_TEXT_OWNER_WRITTEN)) response->result = 4;
         raw_spin_lock_irqsave(&msu_management_lock, flags);
-        publication->native_text_owned = !!(native_effects & KPROBE_TEXT_OWNER_RETAINED);
-        if (publication->native_text_owned) {
+        publication->text_owned = !!(native_effects & KPROBE_TEXT_OWNER_RETAINED);
+        if (publication->text_owned) {
             publication->session = NULL;
             for (i = 0; i < publication->count; ++i)
                 if (publication->members[i].resource)
                     WRITE_ONCE(publication->members[i].resource->session, NULL);
         } else publication->ever_exposed = false;
         raw_spin_unlock_irqrestore(&msu_management_lock, flags);
-        if (!publication->native_text_owned) goto unexposed;
+        if (!publication->text_owned) goto unexposed;
     }
     response->metadata_length |= MAPLESU_EFFECT_PUBLICATION_RETAINED;
-    /* Native armed BRK requires no physical write: logical B is published. */
+    /* Native armed BRK publishes its logical B; resident publishes a real B. */
     if (!error) response->metadata_length |= MAPLESU_EFFECT_PUBLICATION_PUBLISHED;
     raw_spin_lock_irqsave(&msu_management_lock, flags);
     if (!error && !publication->retire_requested && msu_management_construction_live(session, service) &&
@@ -2705,7 +2908,7 @@ static int msu_publication_disable(struct msu_publication *publication,
     raw_spin_unlock_irqrestore(&msu_management_lock, flags);
     response->metadata_length |= MAPLESU_EFFECT_PUBLICATION_RETAINED | MAPLESU_EFFECT_GATE_PINNED;
 #if defined(MSU_MANAGEMENT_NATIVE_TEXT_OWNER) && MSU_MANAGEMENT_NATIVE_TEXT_OWNER
-    if (!publication->native_text_owned) error = -ESTALE;
+    if (!publication->text_owned) error = -ESTALE;
     else if (session) error = msu_management_check(session);
     if (!error) {
         u32 native_effects = 0;
@@ -2719,9 +2922,16 @@ static int msu_publication_disable(struct msu_publication *publication,
     }
     (void)observed;
 #else
+#if defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER
+    mutex_lock(&kprobe_mutex);
+#endif
     cpus_read_lock();
     mutex_lock(&text_mutex);
     if (session) error = msu_management_check(session);
+#if defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER
+    if (!error && !publication->text_owned) error = -ESTALE;
+    if (!error && get_kprobe(entry)) error = -EBUSY;
+#endif
     if (!error && copy_from_kernel_nofault(&observed, entry, sizeof(observed))) error = -EFAULT;
     if (!error && observed == publication->original) {
         restored = true;
@@ -2734,6 +2944,9 @@ static int msu_publication_disable(struct msu_publication *publication,
     }
     mutex_unlock(&text_mutex);
     cpus_read_unlock();
+#if defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER
+    mutex_unlock(&kprobe_mutex);
+#endif
 #endif
     raw_spin_lock_irqsave(&msu_management_lock, flags);
     publication->entry_restored = restored;
@@ -2815,7 +3028,7 @@ static int msu_publication_retire(struct msu_publication *publication,
         publication->gate_drained = true;
     }
 #if defined(MSU_MANAGEMENT_NATIVE_TEXT_OWNER) && MSU_MANAGEMENT_NATIVE_TEXT_OWNER
-    if (publication->native_text_owned) {
+    if (publication->text_owned) {
         u32 native_effects = 0;
         error = kprobe_text_owner_release((void *)(unsigned long)publication->entry,
             publication, &native_effects);
@@ -2823,8 +3036,11 @@ static int msu_publication_retire(struct msu_publication *publication,
             response->metadata_length |= MAPLESU_EFFECT_PENDING;
             return error ? error : -EIO;
         }
-        publication->native_text_owned = false;
+        publication->text_owned = false;
     }
+#elif defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER
+    /* Restoration, both grace intervals and every explicit owner have drained. */
+    publication->text_owned = false;
 #endif
     for (i = 0; i < publication->count; ++i) {
         struct msu_management_resource *resource = publication->members[i].resource;
@@ -3358,6 +3574,14 @@ int msu_credential_profile_validate(const struct msu_credential_profile *profile
 #else
     if (profile->replace_ids || profile->replace_groups) return -EOPNOTSUPP;
 #endif
+    if (profile->default_su_root &&
+        (!profile->replace_ids || !profile->replace_groups || !profile->clear_securebits ||
+         profile->uid || profile->gid || profile->groups_count != 1 || profile->groups[0] ||
+         profile->selinux_domain[0] ||
+         (profile->cap_write_mask & (MSU_CRED_CAP_EFFECTIVE | MSU_CRED_CAP_PERMITTED | MSU_CRED_CAP_BOUNDING)) !=
+             (MSU_CRED_CAP_EFFECTIVE | MSU_CRED_CAP_PERMITTED | MSU_CRED_CAP_BOUNDING) ||
+         profile->caps.effective != valid || profile->caps.permitted != valid ||
+         profile->caps.bounding != valid)) return -EINVAL;
     if (((profile->cap_write_mask & MSU_CRED_CAP_INHERITABLE) && (profile->caps.inheritable & ~valid)) ||
         ((profile->cap_write_mask & MSU_CRED_CAP_PERMITTED) && (profile->caps.permitted & ~valid)) ||
         ((profile->cap_write_mask & MSU_CRED_CAP_EFFECTIVE) && (profile->caps.effective & ~valid)) ||
@@ -3488,10 +3712,13 @@ static int msu_credential_replace_profile(const struct msu_credential_profile *p
         if (error) goto abort;
     }
 #ifdef MSU_BOOT_SDK_NATIVE
-    if (bootstrap_root) {
-        error = msu_native_root_prepare(prepared);
+    if (bootstrap_root || profile->default_su_root) {
+        error = bootstrap_root ? msu_native_root_prepare(prepared) :
+            msu_native_su_root_prepare(prepared);
         if (error) goto abort;
     }
+#else
+    if (profile->default_su_root) { error = -EOPNOTSUPP; goto abort; }
 #endif
     error = validate(context);
     if (error) goto abort;
@@ -3845,6 +4072,29 @@ out:
     return error;
 }
 
+static int msu_management_legacy_credential(struct msu_management_session *session,
+    const maplesu_management_v3 *operation, maplesu_response_owner_v3 *response)
+{
+#ifdef MSU_BOOT_SDK_NATIVE
+    maplesu_legacy_module_credential_v3 value = {};
+    int error;
+    if (session->helper || session->legacy_gateway || !msu_management_root_current()) return -EPERM;
+    error = msu_boot_sdk_legacy_credential(value.credential);
+    if (error) return error;
+    error = msu_management_legacy_enable_locked(session);
+    if (error) return error;
+    value.schema = MAPLESU_LEGACY_MODULE_CREDENTIAL_SCHEMA;
+    value.bytes = sizeof(value);
+    if (copy_to_user_nofault(msu_management_user_pointer(operation->data_user), &value, sizeof(value)))
+        return -EFAULT;
+    response->result = sizeof(value);
+    return 0;
+#else
+    (void)session; (void)operation; (void)response;
+    return -EOPNOTSUPP;
+#endif
+}
+
 static bool msu_management_shape(u32 command, const maplesu_management_v3 *value)
 {
     if (value->reserved && command != MAPLESU_REQUEST_EARLY_FIXED) return false;
@@ -3886,6 +4136,10 @@ static bool msu_management_shape(u32 command, const maplesu_management_v3 *value
     case MAPLESU_REQUEST_SU_RUNTIME_READ:
         return value->session && !value->handle && !value->address &&
             value->length == sizeof(maplesu_su_runtime_status_v3) &&
+            msu_management_user_range(value->data_user, value->length);
+    case MAPLESU_REQUEST_LEGACY_MODULE_CREDENTIAL:
+        return value->session && !value->handle && !value->address &&
+            value->length == sizeof(maplesu_legacy_module_credential_v3) &&
             msu_management_user_range(value->data_user, value->length);
     case MAPLESU_REQUEST_EARLY_FIXED:
         /* Private helper-only business call: address=operation, handle=mode,
@@ -4060,6 +4314,9 @@ void msu_management_dispatch(const maplesu_request_owner_v3 *request,
         break;
     case MAPLESU_REQUEST_SU_RUNTIME_READ:
         error = msu_management_su_runtime(operation, response);
+        break;
+    case MAPLESU_REQUEST_LEGACY_MODULE_CREDENTIAL:
+        error = msu_management_legacy_credential(session, operation, response);
         break;
     case MAPLESU_REQUEST_EARLY_FIXED: {
         struct msu_early_fixed_result fixed = {};

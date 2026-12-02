@@ -266,9 +266,18 @@ static unsigned load_policy_view(const KernelPolicyBundle& bundle, std::string_v
     auto lookup = [&](const char* n) {
         auto it = resolved.find(n);
         if (it != resolved.end()) return it->second;
-        auto address = io.lookup(n);
+        auto address = io.native_symbol(n);
         if (address < 0xffff000000000000ULL) fail("SYMBOL_ADDRESS");
         resolved.emplace(n, address);
+        return address;
+    };
+    std::map<std::string, uint64_t> callable_symbols;
+    auto callable = [&](const char* n) {
+        auto it = callable_symbols.find(n);
+        if (it != callable_symbols.end()) return it->second;
+        auto address = io.lookup(n);
+        if (address < 0xffff000000000000ULL) fail("SYMBOL_ADDRESS");
+        callable_symbols.emplace(n, address);
         return address;
     };
     if (cross_image && bundle.compatibility) for (const auto& [name, expected] : bundle.compatibility->native_code) {
@@ -282,19 +291,19 @@ static unsigned load_policy_view(const KernelPolicyBundle& bundle, std::string_v
     for (const auto& r : payload.relocations)
         if (!r.symbol.empty()) lookup(r.symbol.c_str());
     const char* protection[] = {"set_memory_nx", "set_memory_rw", "set_memory_ro", "set_memory_x"};
-    for (const auto* n : protection) lookup(n);
+    for (const auto* n : protection) callable(n);
     if (!bundle.cache_function || (std::string_view(bundle.cache_function) != "caches_clean_inval_pou" &&
                                   std::string_view(bundle.cache_function) != "__flush_icache_range"))
         fail("CACHE_FUNCTION");
-    lookup(bundle.cache_function);
-    if (payload.alternative_bytes) lookup("apply_alternatives_module");
+    callable(bundle.cache_function);
+    if (payload.alternative_bytes) callable("apply_alternatives_module");
     bool patch_scs = false;
     if (bundle.dynamic_scs) {
         if (bundle.scs_arguments != 2 && bundle.scs_arguments != 3) fail("SCS_ARGUMENTS");
         if (!bundle.scs_function || (std::string_view(bundle.scs_function) != "__pi_scs_patch" &&
                                     std::string_view(bundle.scs_function) != "scs_patch")) fail("SCS_FUNCTION");
-        lookup(bundle.scs_function);
-        lookup("static_key_count");
+        callable(bundle.scs_function);
+        callable("static_key_count");
         lookup("dynamic_scs_enabled");
     }
     std::array<uint64_t, std::size(hooks)> targets{};
@@ -315,7 +324,7 @@ static unsigned load_policy_view(const KernelPolicyBundle& bundle, std::string_v
     if (bundle.dynamic_scs) {
         const std::array<uint64_t, 1> key_arg{resolved.at("dynamic_scs_enabled")};
         io.progress("static_key_count");
-        auto count = static_cast<int32_t>(io.call(resolved.at("static_key_count"), key_arg));
+        auto count = static_cast<int32_t>(io.call(callable("static_key_count"), key_arg));
         if (count < 0) fail("SCS_KEY");
         patch_scs = count > 0;
     }
@@ -349,7 +358,7 @@ static unsigned load_policy_view(const KernelPolicyBundle& bundle, std::string_v
         auto call = [&](const char* n, uint64_t a, uint64_t b, bool check) {
             const std::array<uint64_t, 2> args{a, b};
             io.progress(n);
-            auto value = io.call(resolved.at(n), args);
+            auto value = io.call(callable(n), args);
             if (check && static_cast<int32_t>(value)) fail("KERNEL_CALL");
         };
         call("set_memory_nx", base, payload.image.size() / page_size + 1, true);
@@ -384,7 +393,7 @@ static unsigned load_policy_view(const KernelPolicyBundle& bundle, std::string_v
             }
             const std::array<uint64_t, 3> args{base + payload.scs_frames, payload.scs_frame_bytes, 1};
             io.progress(bundle.scs_function);
-            if (static_cast<int32_t>(io.call(resolved.at(bundle.scs_function),
+            if (static_cast<int32_t>(io.call(callable(bundle.scs_function),
                     std::span(args).first(bundle.scs_arguments)))) fail("KERNEL_CALL");
             // One readback for the image, not one SDK round-trip per site.
             io.read(base, observed);

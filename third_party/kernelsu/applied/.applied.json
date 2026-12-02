@@ -30,14 +30,14 @@
     "0027-module-removal-transaction.patch",
     "0028-native-current-info.patch"
   ],
-  "aggregateSha256": "ff4a77815370bf588c93bb2f9db55b071c3b093a69f0ba056a088e50c8ba566a",
+  "aggregateSha256": "405d97f8389e64f7bcc478ab8275b46b508656f798b06c4f159f802fd264582e",
   "seriesSha256": "91a318716efe54fce84ffaa5bcb79862b0d9204807cd2ae8323f949e1556f1cf",
-  "appliedAt": "2026-11-28T08:33:02Z",
+  "appliedAt": "2026-12-02T09:58:36Z",
   "uapiVersion": 7,
   "uapiSyncTargets": [
     "kernel/include/uapi",
     "manager/app/src/main/cpp/uapi"
   ],
-  "treeSha256": "1ee03f8243a1f3ec915992d4226a20dc767ceecba237e41dc905b9e56ab11ead",
+  "treeSha256": "338677b2fa42afe1db547fed1b35507878ea5fec41ae61054da983465fed9fb2",
   "fileCount": 841
 }

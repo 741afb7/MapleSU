@@ -3,6 +3,7 @@
 #include "module_err_def.h"
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -60,9 +61,15 @@ bool read_invalid(ui::LegacyCredential value, size_t size = sizeof(ui::LegacyCre
 }
 
 // Run the production main/ModuleHost/root-grant on a temporary Linux /data tree.
-// The fixture substitutes only the HTTP listener and owner wait, then exits.
+// The fixture substitutes credential issuance, HTTP listener and owner wait.
+struct IssueFixture {
+    unsigned calls = 0;
+    long long error = 0;
+    int system_error = 0;
+};
 bool launch(const char* image, bool extended, bool include_key, bool success,
-            const char* module_image, long long expected_error = 0, bool owner = true) {
+            const char* module_image, long long expected_error = 0, bool owner = true,
+            IssueFixture issue = {}, int expected_signal = 0) {
     const std::string module_id = "flow_module";
     const auto directory = deployment();
     const std::string base = owner ? ui::deployment_data_dir(directory)
@@ -71,12 +78,15 @@ bool launch(const char* image, bool extended, bool include_key, bool success,
     std::filesystem::create_directories(private_dir + "webroot");
     std::filesystem::copy_file(module_image, private_dir + module_id,
                               std::filesystem::copy_options::overwrite_existing);
-    int handoff[2], ready[2];
-    assert(pipe(handoff) == 0 && pipe(ready) == 0);
+    int handoff[2], ready[2], issues[2];
+    assert(pipe(handoff) == 0 && pipe(ready) == 0 && pipe(issues) == 0);
     const pid_t child = fork();
     assert(child >= 0);
     if (child == 0) {
-        close(handoff[1]); close(ready[0]);
+        close(handoff[1]); close(ready[0]); close(issues[0]);
+        assert(setenv("MAPLESU_TEST_LEGACY_ISSUE_FD", std::to_string(issues[1]).c_str(), 1) == 0);
+        assert(setenv("MAPLESU_TEST_LEGACY_ISSUE_ERROR", std::to_string(issue.error).c_str(), 1) == 0);
+        assert(setenv("MAPLESU_TEST_LEGACY_ISSUE_ERRNO", std::to_string(issue.system_error).c_str(), 1) == 0);
         auto values = arguments(extended ? ui::kLegacyDirectoryArgument : ui::kOwnerDirectoryArgument);
         values[0] = image;
         values[1] = module_id;
@@ -93,7 +103,7 @@ bool launch(const char* image, bool extended, bool include_key, bool success,
         execv(image, argv.data());
         _exit(98);
     }
-    close(handoff[0]); close(ready[1]);
+    close(handoff[0]); close(ready[1]); close(issues[1]);
     if (owner) assert(ui::write_deployment_directory(handoff[1], directory));
     if (include_key) {
         auto value = credential();
@@ -109,8 +119,11 @@ bool launch(const char* image, bool extended, bool include_key, bool success,
         if (count <= 0) break;
         offset += static_cast<size_t>(count);
     }
-    bool passed = offset == sizeof(receipt) && ui::valid_receipt(receipt) &&
-        receipt.error == expected_error && (success ? receipt.port == 34567 : receipt.port == 0);
+    bool passed = expected_signal ? offset == 0 :
+        offset == sizeof(receipt) && ui::valid_receipt(receipt) &&
+        receipt.error == expected_error &&
+        receipt.system_error == (issue.calls && issue.error ? issue.system_error : 0) &&
+        (success ? receipt.port == 34567 : receipt.port == 0);
     if (success && owner) {
         ui::DeploymentDirectory reply;
         passed = ui::read_deployment_directory(ready[0], reply) &&
@@ -121,7 +134,17 @@ bool launch(const char* image, bool extended, bool include_key, bool success,
     close(ready[0]);
     int status = -1;
     assert(waitpid(child, &status, 0) == child);
-    return passed && WIFEXITED(status) && WEXITSTATUS(status) == (success ? 0 : 1);
+    unsigned issued = 0;
+    char event;
+    while (read(issues[0], &event, 1) == 1) {
+        passed = event == 'I' && passed;
+        ++issued;
+    }
+    close(issues[0]);
+    const bool exited = expected_signal
+        ? WIFSIGNALED(status) && WTERMSIG(status) == expected_signal
+        : WIFEXITED(status) && WEXITSTATUS(status) == (success ? 0 : 1);
+    return passed && issued == issue.calls && exited;
 }
 }
 
@@ -243,15 +266,21 @@ int main() {
         check(compatible == (current || patched) && send == current,
               "actual installed ELF selects extension or exact old patched credential");
     }
-    check(launch("/work/payload", false, false, true, "/work/flow-keyless.so"),
-          "production main owner v1 to keyless module succeeds without key");
+    check(launch("/work/payload", false, false, true, "/work/flow-keyless.so", 0, true,
+                 {0, -20123, EACCES}),
+          "production main keyless ABI succeeds with zero credential issues");
     check(launch("/work/payload", true, true, true, "/work/flow-legacy.so"),
           "production main FD credential reaches actual legacy WebUI");
     check(launch("/work/payload", true, true, true, "/work/flow-keyless.so"),
           "production main keyless ABI wins even with configured credential");
-    check(launch("/work/payload", false, false, false, "/work/flow-legacy.so",
-                 static_cast<long long>(KModErr::ERR_MODULE_ROOT_KEY)),
-          "missing legacy key is first startup error rather than static fallback success");
+    check(launch("/work/payload", false, false, true, "/work/flow-legacy.so", 0, true, {1}),
+          "production main owner empty credential issues once after exec for legacy WebUI");
+    check(launch("/work/payload", false, false, false, "/work/flow-legacy.so", -20123, true,
+                 {1, -20123, EACCES}),
+          "credential issuance failure preserves original native error and errno");
+    check(launch("/work/baseline-payload", false, false, false, "/work/flow-legacy.so",
+                 0, true, {}, SIGABRT),
+          "fixed old payload passes unissued marker and fails strict old ABI without receipt");
     check(launch("/work/payload", true, false, false, "/work/flow-legacy.so",
                  static_cast<long long>(KModErr::ERR_READ_CHILD_DATA)),
           "production main reports missing credential EOF and closes startup pipe");

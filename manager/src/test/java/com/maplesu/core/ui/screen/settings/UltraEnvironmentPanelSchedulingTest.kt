@@ -92,14 +92,17 @@ class UltraEnvironmentPanelSchedulingTest {
         assertTrue(body.contains("reading?.cancel()"))
         assertTrue(body.contains("readGeneration++"))
         assertTrue(body.contains("observationRead.invalidate()"))
-        assertTrue(body.indexOf("observationRead.invalidate()") < body.indexOf("refresh()"))
+        assertTrue(body.indexOf("observationRead.invalidate()") < body.indexOf("refresh(deadline)"))
         val completion = source().substringAfter("fun startUpgrade()").substringBefore("private fun apply(")
-        assertTrue(completion.contains("operationChanged(UltraEnvironmentUpgrade.operationFlow.value)"))
+        assertTrue(completion.contains("operationChanged(UltraEnvironmentUpgrade.operationFlow.value,"))
+        assertTrue(completion.contains("PageReadDeadline.context(ULTRA_ENVIRONMENT_ACTION_TIMEOUT_MILLIS))"))
     }
 
     @Test fun factsAreReadOnceWithinOneBudgetAndSubsequentReadsNeedRealEvents() {
         val refresh = source().substringAfter("fun refresh()").substringBefore("private fun readInstalledVersion")
         assertTrue(refresh.contains("readCurrentObservation()"))
+        assertTrue(refresh.contains("if (deadline == EmptyCoroutineContext) readCurrentObservation()"))
+        assertTrue(refresh.contains("else runUltraEnvironmentAction(deadline) { readCurrentObservation() }"))
         assertTrue(refresh.contains("observationRead.read("))
         assertFalse(refresh.contains("generateSequence"))
         assertFalse(refresh.contains("delay("))

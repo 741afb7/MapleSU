@@ -132,19 +132,17 @@ object UnlinkedParasiteUltraApi : ParasiteUltraApi {
 }
 
 /**
- * 已链接端口：参数校验 → 静默期 → 可用性检查 → 当前任务原生调用 → 错误码映射。
+ * 已链接端口：参数校验 → 静默期 → 当前任务原生调用 → 真实回执映射。
  * 原生绑定缺失时行为与 [UnavailableParasiteSdkPort] 一致（结构化失败，不崩）。
  */
 class UltraLinkedParasiteSdkPort(
     private val api: ParasiteUltraApi = UnlinkedParasiteUltraApi,
-    private val availabilityProvider: () -> UltraAvailability = { UltraAvailability.UNLINKED },
     private val quiescing: () -> Boolean = { false },
 ) : ParasiteSdkPort {
 
     override fun precheck(targetPidCmdline: String): ParasiteSdkResult {
         validate(targetPidCmdline)?.let { return it }
         blocked()?.let { return it }
-        unavailable()?.let { return it }
         return runCatching {
             val dynlibs = api.precheckApp(targetPidCmdline)
             if (dynlibs.isEmpty()) {
@@ -159,7 +157,6 @@ class UltraLinkedParasiteSdkPort(
         validate(targetPidCmdline)?.let { return it }
         validate(soPath, "soPath")?.let { return it }
         blocked()?.let { return it }
-        unavailable()?.let { return it }
         return runCatching {
             if (api.implantApp(targetPidCmdline, soPath) == 0) ParasiteSdkResult.Ok()
             else ParasiteSdkResult.Failed(ParasiteCodes.IMPLANT_FAILED, "implantApp rejected")
@@ -171,37 +168,18 @@ class UltraLinkedParasiteSdkPort(
         validate(soPath, "soPath")?.let { return it }
         validate(suDir, "suDir")?.let { return it }
         blocked()?.let { return it }
-        unavailable()?.let { return it }
         return runCatching {
             if (api.implantSuEnv(targetPidCmdline, soPath, suDir) == 0) ParasiteSdkResult.Ok()
             else ParasiteSdkResult.Failed(ParasiteCodes.SU_ENV_FAILED, "implantSuEnv rejected")
         }.getOrElse { failure(it) }
     }
 
-    private fun unavailable(): ParasiteSdkResult.Failed? {
-        val availability = availabilityProvider()
-        return if (availability == UltraAvailability.RUNNING) null
-        else ParasiteSdkResult.Failed(availability.unavailableCode(), "ultra unavailable")
-    }
-
     private fun failure(error: Throwable): ParasiteSdkResult.Failed {
-        val availability = runCatching { availabilityProvider() }.getOrNull() ?: UltraAvailability.UNLINKED
-        val code = when (error) {
-            is ParasiteUltraApiException -> when (error.code) {
-                // 原生权限与业务失败保持真实错误，旧库缺符号独立映射。
-                ParasiteBridgeCodes.SDK_SYMBOL_MISSING -> ParasiteCodes.ULTRA_API_UNLINKED
-                else -> if (availability == UltraAvailability.RUNNING) {
-                    ParasiteCodes.ULTRA_UNAVAILABLE
-                } else {
-                    availability.unavailableCode()
-                }
-            }
-            is UnsupportedOperationException -> ParasiteCodes.ULTRA_API_UNLINKED
-            else -> if (availability == UltraAvailability.RUNNING) {
-                ParasiteCodes.ULTRA_UNAVAILABLE
-            } else {
-                availability.unavailableCode()
-            }
+        val code = when {
+            error is ParasiteUltraApiException && error.code == ParasiteBridgeCodes.SDK_SYMBOL_MISSING ->
+                ParasiteCodes.ULTRA_API_UNLINKED
+            error is UnsupportedOperationException || error is UnsatisfiedLinkError -> ParasiteCodes.ULTRA_API_UNLINKED
+            else -> ParasiteCodes.ULTRA_UNAVAILABLE
         }
         val detail = (error as? ParasiteUltraApiException)?.code ?: error.javaClass.simpleName
         return ParasiteSdkResult.Failed(code, detail)

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.maplesu.manager.runtime.ultra
 
+import dev.maplesu.manager.runtime.withPageDeadline
+import java.util.concurrent.locks.ReentrantLock
+
 /** Serializes read/write/readback, including Manager self-whitelist refreshes. */
-internal val suAuthTransactionLock = Any()
+internal val suAuthTransactionLock: Any = ReentrantLock()
+/** Retains the original Object accessor while all in-module admissions share its one lock. */
+internal val suAuthAdmissionLock: ReentrantLock get() = suAuthTransactionLock as ReentrantLock
 
 /** A full Android UID has one decision, including all packages sharing that UID. */
 data class SuUidProfile(val uid: Int, val allow: Boolean, val packageName: String)
@@ -34,7 +39,8 @@ internal class UltraAuthorizationState(
                 cacheCurrent: () -> Boolean = current): String? = refreshDetailed(port, current, cacheCurrent).error
 
     fun refreshDetailed(port: SuAuthPort, current: () -> Boolean = { true },
-                        cacheCurrent: () -> Boolean = current): RefreshResult = synchronized(suAuthTransactionLock) {
+                        cacheCurrent: () -> Boolean = current): RefreshResult =
+        suAuthAdmissionLock.withPageDeadline({ RefreshResult(it) }) {
         if (!current()) return RefreshResult("SU_AUTH_SCOPE_CHANGED")
         if (port.supportsUidProfiles) {
             val profiles = port.uidProfiles()
@@ -54,7 +60,8 @@ internal class UltraAuthorizationState(
 
     fun setGranted(port: SuAuthPort, packageName: String, allow: Boolean,
                    current: () -> Boolean = { true },
-                   cacheCurrent: () -> Boolean = current): UltraAuthorizationAttempt = synchronized(suAuthTransactionLock) {
+                   cacheCurrent: () -> Boolean = current): UltraAuthorizationAttempt =
+        suAuthAdmissionLock.withPageDeadline({ UltraAuthorizationAttempt.local(it) }) {
         if (packageName.isBlank()) return UltraAuthorizationAttempt.local("EMPTY_PACKAGE")
         if (!current()) return UltraAuthorizationAttempt.local("SU_AUTH_SCOPE_CHANGED")
         val deliveryIncomplete = snapshot.deliveryIncomplete
@@ -116,7 +123,7 @@ internal class UltraAuthorizationState(
     fun setUidGranted(port: SuAuthPort, uid: Int, packageName: String, allow: Boolean,
                       current: () -> Boolean = { true }, cacheCurrent: () -> Boolean = current,
                       durableDecisionCommitted: Boolean = false): UltraAuthorizationAttempt =
-        synchronized(suAuthTransactionLock) {
+        suAuthAdmissionLock.withPageDeadline({ UltraAuthorizationAttempt.local(it) }) {
             if (uid < 0 || (uid < 2000 && uid != 1000) || packageName.isBlank())
                 return UltraAuthorizationAttempt.local("PROFILE_IDENTITY_INVALID")
             if (!current()) return UltraAuthorizationAttempt.local("SU_AUTH_SCOPE_CHANGED")

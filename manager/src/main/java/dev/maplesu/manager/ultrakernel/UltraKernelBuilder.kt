@@ -112,7 +112,9 @@ internal class UltraKernelBuilder @JvmOverloads constructor(
                 "ULTRA_KERNEL_INIT_BOOT_TARGET_CHANGED"
             }
         } else if (sourceKernel != null) {
-            check(dev.maplesu.image.KernelIdentity.kmiOf(sourceKernel) == artifact.componentKmi) {
+            val observedKmi = dev.maplesu.image.KernelIdentity.kmiOf(sourceKernel)
+            check(observedKmi == artifact.componentKmi || observedKmi.isEmpty() &&
+                KernelSeries.same(UltraKernelSpec.releaseOf(sourceKernel), artifact.kernelRelease)) {
                 "ULTRA_KERNEL_MODULE_CARRIER_COMPONENT_KMI"
             }
         }

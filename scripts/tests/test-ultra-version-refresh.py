@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -26,6 +27,8 @@ def main():
     source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     policy_source = ROOT / 'manager/src/main/java/dev/maplesu/manager/runtime/ultra/UltraEnvironmentUpgradePolicy.kt'
     policy_hash = hashlib.sha256(policy_source.read_bytes()).hexdigest()
+    reader_source = ROOT / "manager/src/main/java/dev/maplesu/manager/runtime/BoundedPageRead.kt"
+    reader_hash = hashlib.sha256(reader_source.read_bytes()).hexdigest()
     fixtures = {
         'Android.kt': '''package android.content
 open class Context {
@@ -33,13 +36,11 @@ open class Context {
  fun getString(id:Int, vararg args:Any) = id.toString()
 }
 ''',
-        'Toast.kt': '''package android.widget
-import android.content.Context
-object Toast {
- const val LENGTH_LONG = 1
- const val LENGTH_SHORT = 0
- fun makeText(context:Context, text:Any, length:Int) = this
- fun show() {}
+        'OperationErrors.kt': '''package com.maplesu.core.ui.component
+object OperationErrors {
+ data class Event(val operation:String,val detail:String)
+ val events=java.util.concurrent.CopyOnWriteArrayList<Event>()
+ fun report(operation:String,detail:String) { events += Event(operation,detail) }
 }
 ''',
         'Log.kt': '''package android.util
@@ -93,6 +94,9 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+const val ULTRA_ENVIRONMENT_ACTION_TIMEOUT_MILLIS=10_000L
+suspend fun <T> runUltraEnvironmentAction(context:CoroutineContext=kotlin.coroutines.EmptyCoroutineContext,block:suspend ()->T)=block()
 enum class Source { Readback, Persisted, Unknown }
 data class InstalledIdentity(val helperSha256:String?=null,val buildId:String?=null,val source:Source=Source.Unknown)
 object UltraInstalledIdentityProbe {
@@ -125,7 +129,10 @@ object VersionFixture {
 }
 object UltraEnvironmentUpgrade {
  enum class Result { SUBMITTED, FAILED, REFUSED }
- var inProgress = false
+ data class OperationState(val inProgress:Boolean=false,val completedRevision:Long=0)
+ val operationFlow=MutableStateFlow(OperationState())
+ val inProgress get()=operationFlow.value.inProgress
+ val lastFailureReason:String?=null
  val calls = AtomicInteger()
  val answers = ConcurrentLinkedQueue<Any>()
  var scope:String?="fixture-scope"
@@ -134,12 +141,13 @@ object UltraEnvironmentUpgrade {
  fun readFacts(context:Context, onInstalledVersion:(String?)->Unit = {}):UltraEnvFacts {
   calls.incrementAndGet()
   blockFacts?.await(2,java.util.concurrent.TimeUnit.SECONDS)
-  val next = answers.poll() ?: UltraEnvFacts(running=true)
+  val next = answers.poll() ?: UltraEnvFacts(readUnknown=true)
   if (next is Throwable) throw next
   val facts=(next as UltraEnvFacts).let { it.copy(observationScope=scope) }
   onInstalledVersion(facts.installedVersion)
   return facts
  }
+ fun installBundled(context:Context) = Result.SUBMITTED
  fun upgrade(context:Context) = Result.SUBMITTED
  fun upgradeAllowed(upgrade:UltraEnvUpgrade) = false
  fun persistedFailure(context:Context):String? = null
@@ -148,6 +156,7 @@ object UltraEnvironmentUpgrade {
         'PanelTest.kt': '''package com.maplesu.core.ui.screen.settings
 import androidx.compose.runtime.ComposeFixture
 import androidx.lifecycle.compose.LifecycleFixture
+import com.maplesu.core.ui.component.OperationErrors
 import dev.maplesu.manager.runtime.ultra.*
 import dev.maplesu.manager.workmode.*
 import kotlinx.coroutines.*
@@ -160,111 +169,124 @@ import java.io.File
 @OptIn(ExperimentalCoroutinesApi::class)
 class UltraVersionRefreshTest {
  @Before fun reset() {
-  UltraEnvironmentUpgrade.calls.set(0); UltraEnvironmentUpgrade.answers.clear(); UltraEnvironmentUpgrade.scope="fixture-scope";UltraEnvironmentUpgrade.blockFacts=null
-  VersionFixture.calls.set(0);VersionFixture.legacyCalls.set(0);VersionFixture.answers.clear()
-  UltraEnvironmentProbe.observations.value=UltraEnvironmentProbe.Snapshot()
-  UltraEnvironmentProbe.rootAvailability.value = false
+  UltraEnvironmentUpgrade.calls.set(0);UltraEnvironmentUpgrade.answers.clear();UltraEnvironmentUpgrade.scope="fixture-scope";UltraEnvironmentUpgrade.blockFacts=null
+  UltraEnvironmentUpgrade.operationFlow.value=UltraEnvironmentUpgrade.OperationState()
+  VersionFixture.calls.set(0);VersionFixture.legacyCalls.set(0);VersionFixture.answers.clear();OperationErrors.events.clear()
+  UltraEnvironmentProbe.observations.value=UltraEnvironmentProbe.Snapshot();UltraEnvironmentProbe.rootAvailability.value=false
   ModeRuntime.active=WorkMode.LITE;ModeRuntime.activation=Any()
-  for(name in listOf("last","lastVersion")) runCatching {
+  for(name in listOf("last","lastVersion")) {
    UltraEnvironmentUpdatePanel::class.java.getDeclaredField(name).apply { isAccessible=true }.set(null,null)
   }
+  val reader=UltraEnvironmentUpdatePanel::class.java.getDeclaredField("observationRead").apply { isAccessible=true }.get(null)
+  reader.javaClass.getDeclaredMethod("invalidate").apply { isAccessible=true }.invoke(reader)
  }
+ private fun facts(version:String?=null,bundled:String?="5.2.1",unknown:Boolean=false,missing:Boolean=false)=
+  UltraEnvFacts(running=true,installedVersion=version,bundledVersion=bundled,readUnknown=unknown,installationMissing=missing)
  private fun TestScope.panel(visible:Boolean=true,foreground:Boolean=true):UltraEnvironmentUpdatePanel {
-  ComposeFixture.scope = backgroundScope
+  ComposeFixture.scope=backgroundScope
   return rememberUltraEnvironmentPanel(visible,true,foreground)
  }
+ private suspend fun TestScope.awaitState(message:String,predicate:()->Boolean) {
+  repeat(500) { runCurrent();if(predicate()) return;Thread.sleep(2) }
+  fail(message)
+ }
  private suspend fun TestScope.settle(expected:Int) {
-  repeat(300) {
-   runCurrent()
-   if (UltraEnvironmentUpgrade.calls.get() >= expected) {
-    repeat(5) { Thread.sleep(2); runCurrent() };return
-   }
-   Thread.sleep(2)
-  }
-  fail("Expected $expected reads, got ${UltraEnvironmentUpgrade.calls.get()}")
+  awaitState("Expected $expected reads, got ${UltraEnvironmentUpgrade.calls.get()}") { UltraEnvironmentUpgrade.calls.get()>=expected }
+  repeat(8) { Thread.sleep(2);runCurrent() }
  }
- @Test fun aVerifiedLegacyVersionDoesNotNeedUpgradeScopeOwnerOrHelperIdentity() = runTest {
-  UltraEnvironmentUpgrade.scope=null
-  UltraEnvironmentUpgrade.answers.add(UltraEnvFacts(installedVersion="5.2.1",quiescing=true,readUnknown=true))
-  VersionFixture.answers.add("5.2.1")
-  val panel=panel();settle(1)
-  assertEquals("5.2.1",panel.version);assertEquals(1,VersionFixture.legacyCalls.get())
-  assertTrue(panel.upgrade is UltraEnvUpgrade.None)
+ @Test fun aReturnedSdkVersionDoesNotRequireUpgradeScopeOwnerOrHelperIdentity()=runTest {
+  UltraEnvironmentUpgrade.scope=null;UltraEnvironmentUpgrade.answers.add(facts("5.2.1",unknown=true))
+  val panel=panel();awaitState("actual version") { panel.version=="5.2.1" }
+  assertEquals("5.2.1",panel.version);assertTrue(panel.upgrade is UltraEnvUpgrade.None)
+  assertEquals("extra version probes are not part of this fact read",0,VersionFixture.calls.get())
  }
- @Test fun aFailedUpgradeFactReadDoesNotDiscardTheIndependentSdkVersion() = runTest {
-  UltraEnvironmentUpgrade.answers.add(IllegalStateException("helper unavailable"));VersionFixture.answers.add("4.6.5")
-  val panel=panel();settle(1);assertEquals("4.6.5",panel.version)
+ @Test fun aFailedFactReadPreservesTheLastVersionAndReportsTheOriginalReceipt()=runTest {
+  UltraEnvironmentUpgrade.answers.add(facts("5.2.1"));val panel=panel();awaitState("initial version") { panel.version=="5.2.1" }
+  UltraEnvironmentUpgrade.answers.add(IllegalStateException("VERSION_NATIVE:-19999:errno=11"));panel.refresh()
+  awaitState("error dialog event") { OperationErrors.events.isNotEmpty() }
+  assertEquals("5.2.1",panel.version);assertTrue(panel.readUnknown)
+  val event=OperationErrors.events.single();assertEquals("首页 · SDK版本",event.operation);assertTrue(event.detail.contains("VERSION_NATIVE:-19999:errno=11"))
  }
- @Test fun aSlowUpgradeFactReadDoesNotBlockPublishingTheIndependentVersion() = runTest {
-  val release=java.util.concurrent.CountDownLatch(1);UltraEnvironmentUpgrade.blockFacts=release
-  VersionFixture.answers.add("5.2.1")
+ @Test fun aSlowFactReadKeepsThePreviousVersionUntilItsResultArrives()=runTest {
+  UltraEnvironmentUpgrade.answers.add(facts("5.2.1"));val panel=panel();awaitState("initial version") { panel.version=="5.2.1" }
+  val release=java.util.concurrent.CountDownLatch(1);UltraEnvironmentUpgrade.blockFacts=release;UltraEnvironmentUpgrade.answers.add(facts("5.2.2"))
   try {
-   val panel=panel();settle(1)
-   assertEquals(1L,release.count);assertEquals("5.2.1",panel.version)
+   panel.refresh();settle(2);assertEquals(1L,release.count);assertEquals("5.2.1",panel.version)
   } finally { release.countDown() }
+  awaitState("fresh version after read") { panel.version=="5.2.2" }
  }
- @Test fun theInstalledVersionIsNotTheBundledBridgeVersion() = runTest {
-  UltraEnvironmentUpgrade.answers.add(UltraEnvFacts(installedVersion="1",bundledVersion="5.2.1"))
-  VersionFixture.answers.add("4.6.2")
-  val panel=panel();settle(1);assertEquals("4.6.2",panel.version)
+ @Test fun theInstalledVersionIsNotTheBundledBridgeVersion()=runTest {
+  UltraEnvironmentUpgrade.answers.add(facts("4.6.2",bundled="5.2.1"));val panel=panel()
+  awaitState("installed version") { panel.version=="4.6.2" }
+  assertEquals("4.6.2",panel.version);assertEquals("5.2.1",panel.bundledVersion)
  }
- @Test fun firstUnavailableVersionRecoversOnTheSameHomeVisit() = runTest {
-  val panel=panel();settle(1);assertNull(panel.version)
-  VersionFixture.answers.add("5.2.1");advanceTimeBy(1000);settle(2)
-  assertEquals("5.2.1",panel.version)
-  advanceTimeBy(60000);runCurrent();assertEquals(2,UltraEnvironmentUpgrade.calls.get())
+ @Test fun firstUnknownVersionRecoversOnAnExplicitRefreshDuringTheSameHomeVisit()=runTest {
+  UltraEnvironmentUpgrade.answers.add(facts(unknown=true));val panel=panel();settle(1);assertNull(panel.version)
+  UltraEnvironmentUpgrade.answers.add(facts("5.2.1"));panel.refresh();awaitState("recovered version") { panel.version=="5.2.1" }
+  advanceTimeBy(60000);runCurrent();assertEquals(2,UltraEnvironmentUpgrade.calls.get());assertTrue(OperationErrors.events.isEmpty())
  }
- @Test fun repeatedUnknownVersionsStopAfterFourRetries() = runTest {
-  val panel=panel();settle(1)
-  for((index,wait) in longArrayOf(1000,2000,4000,8000).withIndex()) {advanceTimeBy(wait);settle(index+2)}
-  assertNull(panel.version)
-  advanceTimeBy(600000);runCurrent();assertEquals(5,UltraEnvironmentUpgrade.calls.get())
+ @Test fun repeatedUnknownVersionsDoNotCreatePollingAndRemainExplicitlyRefreshable()=runTest {
+  val panel=panel();settle(1);advanceTimeBy(600000);runCurrent();assertEquals(1,UltraEnvironmentUpgrade.calls.get())
+  repeat(4) { panel.refresh();settle(it+2) }
+  assertNull(panel.version);assertFalse(panel.installationMissing);assertEquals(5,UltraEnvironmentUpgrade.calls.get())
  }
- @Test fun leavingTheHomePageStopsPendingRetries() = runTest {
-  panel();settle(1);LifecycleFixture.pause()
-  advanceTimeBy(60000);runCurrent();assertEquals(1,UltraEnvironmentUpgrade.calls.get())
+ @Test fun leavingTheHomePageRetiresAReadAndResumeStartsAFreshOne()=runTest {
+  UltraEnvironmentUpgrade.answers.add(facts("5.2.1"));val panel=panel();awaitState("initial version") { panel.version=="5.2.1" }
+  val release=java.util.concurrent.CountDownLatch(1);UltraEnvironmentUpgrade.blockFacts=release;UltraEnvironmentUpgrade.answers.add(facts("stale"))
+  try { panel.refresh();settle(2);LifecycleFixture.pause() } finally { release.countDown() }
+  settle(2);assertEquals("5.2.1",panel.version)
+  UltraEnvironmentUpgrade.blockFacts=null;UltraEnvironmentUpgrade.answers.add(facts("5.2.2"));panel.resume()
+  awaitState("resume read") { panel.version=="5.2.2" };assertEquals(3,UltraEnvironmentUpgrade.calls.get())
  }
- @Test fun changingToNormalModeStopsPendingRetries() = runTest {
-  panel();settle(1);ModeRuntime.active=WorkMode.KSU
-  advanceTimeBy(60000);runCurrent();assertEquals(1,UltraEnvironmentUpgrade.calls.get())
+ @Test fun changingToNormalModeStopsFurtherUltraReads()=runTest {
+  val panel=panel();settle(1);ModeRuntime.active=WorkMode.KSU;panel.refresh();advanceTimeBy(60000);runCurrent()
+  assertEquals(1,UltraEnvironmentUpgrade.calls.get());assertNull(panel.version)
  }
- @Test fun refreshingPreservesTheLastRealVersionWhenTheNextSdkReadFails() = runTest {
-  VersionFixture.answers.add("5.2.1")
-  val panel=panel();settle(1);assertEquals("5.2.1",panel.version)
-  VersionFixture.answers.add(IllegalStateException("SDK_BUSY"));panel.refresh();settle(2)
-  assertEquals("5.2.1",panel.version)
+ @Test fun anUnknownRefreshPreservesTheLastActualVersion()=runTest {
+  UltraEnvironmentUpgrade.answers.add(facts("5.2.1"));val panel=panel();awaitState("initial version") { panel.version=="5.2.1" }
+  UltraEnvironmentUpgrade.answers.add(facts(unknown=true));panel.refresh();settle(2)
+  assertEquals("5.2.1",panel.version);assertTrue(panel.readUnknown);assertTrue(OperationErrors.events.isEmpty())
  }
- @Test fun confirmedNotInstalledClearsTheVersionAndDoesNotResurrectItOnUnknown() = runTest {
-  VersionFixture.answers.add("5.2.1")
-  val panel=panel();settle(1);assertEquals("5.2.1",panel.version)
-  UltraEnvironmentProbe.observations.value=UltraEnvironmentProbe.Snapshot(UltraEnvironmentProbe.State.NotInstalled)
-  panel.refresh();settle(2);assertNull(panel.version)
-  UltraEnvironmentProbe.observations.value=UltraEnvironmentProbe.Snapshot()
-  panel.refresh();settle(3);assertNull(panel.version)
+ @Test fun confirmedMissingClearsTheVersionAndUnknownDoesNotResurrectIt()=runTest {
+  UltraEnvironmentUpgrade.answers.add(facts("5.2.1"));val panel=panel();awaitState("initial version") { panel.version=="5.2.1" }
+  UltraEnvironmentUpgrade.answers.add(facts(missing=true));panel.refresh();awaitState("confirmed missing") { panel.installationMissing }
+  assertNull("confirmed absence retires the old displayed version",panel.version)
+  UltraEnvironmentUpgrade.answers.add(facts(unknown=true));panel.refresh();settle(3)
+  assertNull(panel.version);assertTrue(panel.installationMissing)
  }
- @Test fun activationChangeDropsTheOldVersionImmediately() = runTest {
-  VersionFixture.answers.add("5.2.1");val panel=panel();settle(1);assertEquals("5.2.1",panel.version)
-  ModeRuntime.activation=Any();assertNull(panel.version)
+ @Test fun activationChangeDropsAllOldDisplayFactsImmediately()=runTest {
+  UltraEnvironmentUpgrade.answers.add(facts("5.2.1"));val panel=panel();awaitState("initial version") { panel.version=="5.2.1" }
+  ModeRuntime.activation=Any();assertNull(panel.version);assertNull(panel.bundledVersion);assertFalse(panel.installationMissing)
  }
- @Test fun normalModeDropsTheOldUltraVersionImmediately() = runTest {
-  VersionFixture.answers.add("5.2.1");val panel=panel();settle(1);assertEquals("5.2.1",panel.version)
-  ModeRuntime.active=WorkMode.KSU;assertNull(panel.version)
+ @Test fun normalModeDropsAllOldUltraDisplayFactsImmediately()=runTest {
+  UltraEnvironmentUpgrade.answers.add(facts("5.2.1"));val panel=panel();awaitState("initial version") { panel.version=="5.2.1" }
+  ModeRuntime.active=WorkMode.KSU;assertNull(panel.version);assertNull(panel.bundledVersion);assertFalse(panel.installationMissing)
  }
- @Test fun anInvisibleOrBackgroundPanelReadsNoSdkFacts() = runTest {
-  panel(visible=false);panel(foreground=false)
-  runCurrent();advanceTimeBy(60000);runCurrent();assertEquals(0,UltraEnvironmentUpgrade.calls.get());assertEquals(0,VersionFixture.calls.get())
+ @Test fun anInvisibleOrBackgroundPanelReadsNoSdkFacts()=runTest {
+  panel(visible=false);panel(foreground=false);runCurrent();advanceTimeBy(60000);runCurrent()
+  assertEquals(0,UltraEnvironmentUpgrade.calls.get());assertEquals(0,VersionFixture.calls.get())
  }
- @Test fun concurrentRefreshSignalsShareTheSameReadAndRetrySeries() = runTest {
-  val panel=panel();panel.refresh();panel.refresh();settle(1)
-  VersionFixture.answers.add("5.2.1");advanceTimeBy(1000);settle(2);assertEquals("5.2.1",panel.version)
-  assertEquals(2,UltraEnvironmentUpgrade.calls.get())
+ @Test fun concurrentRefreshSignalsShareTheSameInFlightRead()=runTest {
+  val release=java.util.concurrent.CountDownLatch(1);UltraEnvironmentUpgrade.blockFacts=release;UltraEnvironmentUpgrade.answers.add(facts("5.2.1"))
+  val panel=panel()
+  try { panel.refresh();panel.refresh();settle(1);assertEquals(1,UltraEnvironmentUpgrade.calls.get()) } finally { release.countDown() }
+  awaitState("shared result") { panel.version=="5.2.1" };assertEquals(1,UltraEnvironmentUpgrade.calls.get())
  }
- @Test fun bothSkinsShowTheUltraNameBeforeTheVersionArrives() {
+ @Test fun aScopeChangeHidesThePreviousMissingAndBundledFacts()=runTest {
+  UltraEnvironmentUpgrade.answers.add(facts(missing=true));val panel=panel();awaitState("missing receipt") { panel.installationMissing }
+  assertEquals("5.2.1",panel.bundledVersion);UltraEnvironmentUpgrade.scope="new-scope"
+  assertFalse(panel.installationMissing);assertNull(panel.bundledVersion);assertTrue(panel.upgrade is UltraEnvUpgrade.None)
+ }
+ @Test fun aCurrentSuccessfulReadUsesTheReturnedVersionAndStaysSilent()=runTest {
+  UltraEnvironmentUpgrade.answers.add(facts("5.2.1"));val panel=panel();awaitState("version") { panel.version=="5.2.1" }
+  assertEquals("5.2.1",panel.version);assertFalse(panel.readUnknown);assertTrue(OperationErrors.events.isEmpty())
+ }
+ @Test fun bothSkinsUseTheSharedActualVersionSummary() {
   for(name in listOf("HomeMaterial.kt","HomeMiuix.kt")) {
    val source=File("manager/src/main/java/com/maplesu/core/ui/screen/home/$name").readText()
-   assertFalse(name,source.contains("ultraEnvironment?.version?.let"))
-   assertTrue(name,source.contains("if (state.ultraBrandVisible) ultraEnvironmentLabel(ultraEnvironment?.version) else null"))
-   assertTrue(name,source.contains("if (state.ultraBrandVisible) ultraVersionLabel ?: ultraEnvironmentLabel(null)"))
+   assertTrue(name,source.contains("ultraVersionLabel = if (state.ultraBrandVisible) ultraEnvironment?.version else null"))
+   assertTrue(name,source.contains("homeInstalledStatusSummary(state, ultraVersionLabel)"))
+   assertFalse(name,source.contains("ultraVersionLabel ?: ultraEnvironmentLabel(null)"))
   }
  }
 }
@@ -291,7 +313,7 @@ class UltraVersionRefreshTest {
     java = jdk_tool()
     commands = [[java, '-Xmx256m', '-cp', os.pathsep.join(map(str, [compiler, *deps])),
                  'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-nowarn',
-                 '-jvm-target', '21', '-classpath', cp, '-d', classes, source, policy_source, *generated],
+                 '-jvm-target', '17', '-classpath', cp, '-d', classes, source, policy_source, reader_source, *generated],
                 [java, '-Dfile.encoding=UTF-8', '-cp', cp, 'org.junit.runner.JUnitCore',
                  'com.maplesu.core.ui.screen.settings.UltraVersionRefreshTest']]
     logs = []
@@ -303,12 +325,15 @@ class UltraVersionRefreshTest {
     log = '\n'.join(logs)
     (out / 'regression.log').write_text(log, encoding='utf-8')
     unchanged = (hashlib.sha256(source.read_bytes()).hexdigest() == source_hash and
-                 hashlib.sha256(policy_source.read_bytes()).hexdigest() == policy_hash)
+                 hashlib.sha256(policy_source.read_bytes()).hexdigest() == policy_hash and
+                 hashlib.sha256(reader_source.read_bytes()).hexdigest() == reader_hash)
     report = dict(passed=result.returncode == 0 and unchanged, exitCode=result.returncode,
         source=str(source), sourceSha256=source_hash, policySource=str(policy_source),
-        policySha256=policy_hash, inputsUnchanged=unchanged, deviceAccess=False,
+        policySha256=policy_hash, readerSource=str(reader_source), readerSha256=reader_hash,
+        tests=int(re.search(r"OK \((\d+) tests?\)", log)[1]) if re.search(r"OK \((\d+) tests?\)", log) else None,
+        inputsUnchanged=unchanged, deviceAccess=False,
         recordedAt=datetime.now(timezone.utc).isoformat(),
-        scope='Actual complete home update panel and real version/upgrade policy; virtual-time lifecycle and independent SDK version recovery. Android, Compose rendering, SDK receipts and upgrade facts are fixtures. Two skin call sites are wiring assertions, not rendering acceptance.')
+        scope='Actual complete home update panel, real version/upgrade policy and BoundedPageRead. Virtual-time lifecycle with real IO reads covers current fact publication, unknown preservation, confirmed absence, activation/scope retirement, shared reads and original receipt errors via an OperationErrors fixture. Android, Compose rendering, SDK receipts and upgrade facts are fixtures. Two skin call sites are wiring assertions, not rendering acceptance.')
     (out / 'verification.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(log)
     return result.returncode if unchanged else 1

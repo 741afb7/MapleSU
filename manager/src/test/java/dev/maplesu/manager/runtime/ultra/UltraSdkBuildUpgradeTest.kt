@@ -259,9 +259,11 @@ class UltraSdkBuildUpgradeTest {
             "upgrade() 必须走升级意图（Running 不得短路）",
             upgrade.contains("Intent.UpgradeToBundledBuild"),
         )
-        val guard = upgrade.indexOf("if (!fullInstall && !upgradeAllowed(UltraEnvUpgradePolicy.decide(readObservation(app, {}, binding).first)))")
         val submit = upgrade.indexOf("UltraEnvironmentInstaller.install(")
-        assertTrue("拒绝判定必须在写设备之前（guard=$guard submit=$submit）", guard >= 0 && guard < submit)
+        val entry = upgrade.substring(upgrade.indexOf("private fun submitExclusive("), submit)
+        assertFalse("健康观察不再阻止显式 SDK 调用", entry.contains("readObservation("))
+        assertFalse("旧身份回读不再阻止显式 SDK 调用", entry.contains("queryManagerOwnerIdentity("))
+        assertFalse("升级卡片策略不再充当 SDK 准入", entry.contains("upgradeAllowed("))
         assertTrue(
             "只有 verified 才算 SUBMITTED",
             upgrade.contains("fun resultOf(outcome: UltraEnvironmentInstaller.Outcome?): Result"),

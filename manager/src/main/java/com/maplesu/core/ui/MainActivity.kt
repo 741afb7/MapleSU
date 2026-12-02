@@ -298,6 +298,7 @@ class MainActivity : ComponentActivity() {
             val announcementLaunch = rememberSaveable { savedInstanceState == null }
             val disabledSeconds by t3.secondsRemaining.collectAsStateWithLifecycle()
             val remoteNotice by t3.notice.collectAsStateWithLifecycle()
+            val operationErrors by com.maplesu.core.ui.component.OperationErrors.pending.collectAsStateWithLifecycle()
             LaunchedEffect(Unit) {
                 repeat(2) { withFrameNanos { } }
                 dev.maplesu.manager.workmode.boot.ModeBootstrap.onManagerFirstFrame(this@MainActivity)
@@ -419,8 +420,9 @@ class MainActivity : ComponentActivity() {
                     })
                     com.maplesu.core.ui.component.T3AnnouncementPopup(
                         content = remoteNotice,
-                        eligible = announcementLaunch && !skin.isRunning && !brandSession.onboardingEntered,
+                        eligible = announcementLaunch && !skin.isRunning && !brandSession.onboardingEntered && operationErrors.isEmpty(),
                     )
+                    com.maplesu.core.ui.component.OperationErrorHost(operationErrors.firstOrNull())
                     val swipeDismiss = if (uiState.enableSwipeDismiss) {
                         if (LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) {
                             NavSwipeDirection.RightToLeft

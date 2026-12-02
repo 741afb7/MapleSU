@@ -607,6 +607,11 @@ internal object UltraKernelResidentAbi {
                 "id", "revision", "closed", "shutdown_pending", "shutdown_complete", "fence_broken")),
             "candidate" to ("msu_uid_candidate_slot" to listOf("snapshot", "controller", "kernel_owner", "id", "session", "expected_revision")),
         )
+        val legacyPacketMembers = if (currentSourceSelection && compiledLayouts["session"]?.members?.keys
+            ?.containsAll(setOf("legacy_compat_enabled", "legacy_packet")) == true)
+            listOf("legacy_compat_enabled", "legacy_packet") else emptyList()
+        val textOwnedMember = if (currentSourceSelection &&
+            compiledLayouts["publication"]?.members?.containsKey("text_owned") == true) "text_owned" else "native_text_owned"
         val layoutTypes = revisionTypes + (if (runtimeSuccessor) mapOf(
             "service" to ("msu_runtime_service" to listOf("operation", "host", "lifecycle_owner", "id", "entries", "entry_count",
                 "operations", "helper_sessions", "kind", "reserved", "active", "aborting", "discarded", "factory_owned", "sealed")),
@@ -615,13 +620,13 @@ internal object UltraKernelResidentAbi {
         ) else emptyMap()) + if (currentSourceSelection) mapOf(
             "session" to ("msu_management_session" to listOf("operation", "cleanup", "task", "mm", "original", "active", "helper",
                 "service", "legacy_gateway", "id", "exec_id", "principal_uid", "epoch", "references", "attached", "legacy_active",
-                "legacy_opened", "root")),
+                "legacy_opened", "root") + legacyPacketMembers),
             "publication" to ("msu_publication" to listOf("operation", "cleanup", "session", "service", "control", "members", "id",
                 "entry", "gate", "payload", "epoch", "count", "references", "original", "branch", "private_return_owners",
                 "private_return_pool", "private_return_count", "private_return_error", "private_return_failures", "target_module",
                 "private_actor_module", "private_actor_target", "private_actor_allocation", "private_actor_kcfi", "private_actor_attached",
                 "reserved", "canceled", "ever_exposed", "enabled", "entry_restored", "retire_requested", "payload_released", "quarantined",
-                "entry_drained", "gate_drained", "native_text_owned", "legacy", "root")),
+                "entry_drained", "gate_drained", textOwnedMember, "legacy", "root")),
             "sharedBool" to ("msu_shared_bool" to listOf("operation", "creator", "service", "address", "id", "published_address", "epoch",
                 "references", "reserved", "creator_reference", "quarantined", "legacy", "root")),
         ) else emptyMap()
@@ -685,7 +690,17 @@ internal object UltraKernelResidentAbi {
                     end = it.offset.toLong() + it.bytes
                     "${it.offset.toLong() * 8}=${it.signature};"
                 } + "}"
-                require(canonical == layout.signature) { "ULTRA_KERNEL_CORE_LAYOUT_SIGNATURE:$prefix" }
+                val profileDefaultRoot = if (currentSourceSelection && prefix == "profile") {
+                    val clear = layout.members.getValue("clear_securebits")
+                    val domain = layout.members.getValue("selinux_domain")
+                    if (clear.bytes == 1 && domain.offset == clear.offset + 2) {
+                        val domainEntry = "${domain.offset.toLong() * 8}=${domain.signature};"
+                        canonical.replace(domainEntry, "${(clear.offset.toLong() + 1) * 8}=${clear.signature};$domainEntry")
+                    } else null
+                } else null
+                require(canonical == layout.signature || profileDefaultRoot == layout.signature) {
+                    "ULTRA_KERNEL_CORE_LAYOUT_SIGNATURE:$prefix"
+                }
                 for ((member, field) in layout.members) {
                     val key = prefix + member.split('_').joinToString("") { it.replaceFirstChar(Char::uppercaseChar) }
                     require(field.offset == facts[key + "Offset"] && field.bytes == facts[key + "Bytes"]) {

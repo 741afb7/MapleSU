@@ -118,7 +118,7 @@ class SettingsModeUiContractTest {
         val text = ultra!!
         assertTrue(
             "rememberUltraEnvironmentPanel 必须是可空 + enabled 参数",
-            text.contains("fun rememberUltraEnvironmentPanel(enabled: Boolean): UltraEnvironmentPanel?"),
+            text.contains("fun rememberUltraEnvironmentPanel(enabled: Boolean, foreground: Boolean = true): UltraEnvironmentPanel?"),
         )
         assertTrue(text.contains("if (!enabled) return null"))
         assertTrue(

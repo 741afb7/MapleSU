@@ -4,7 +4,11 @@
 #include "msu_resolver_build_config.h"
 #include "native_cfi.h"
 #include "native_direct.h"
+#include "boot_sdk_abi.h"
 #include <linux/fs.h>
+#include <linux/fs_struct.h>
+#include <linux/proc_ns.h>
+#include <asm/ptrace.h>
 #include <linux/rwsem.h>
 #include <linux/fsnotify_backend.h>
 #include <linux/init_task.h>
@@ -15,8 +19,10 @@
 #include <linux/cred.h>
 #include <linux/user_namespace.h>
 #include <linux/kernel.h>
+#include <linux/kprobes.h>
 #include <linux/pid_namespace.h>
 #include <linux/sched/user.h>
+#include <linux/sched/signal.h>
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 #include <linux/tracepoint.h>
@@ -61,11 +67,16 @@ extern ssize_t (*msu_native_procattr_marker)(struct file *, const char __user *,
  * CFI-qualified pointers; no synthetic export or CRC is introduced. */
 #if defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER
 extern typeof(&__module_address) msu_native___module_address;
+extern typeof(&get_kprobe) msu_native_get_kprobe;
+extern struct mutex *msu_native_kprobe_mutex;
 #endif
 extern typeof(&__module_text_address) msu_native___module_text_address;
 extern typeof(&__vfs_getxattr) msu_native___vfs_getxattr;
 extern typeof(&abort_creds) msu_native_abort_creds;
 extern typeof(&commit_creds) msu_native_commit_creds;
+#ifdef MSU_BOOT_SDK_NATIVE
+extern typeof(&force_sig) msu_native_force_sig;
+#endif
 extern typeof(&getname_kernel) msu_native_getname_kernel;
 extern typeof(&groups_alloc) msu_native_groups_alloc;
 extern typeof(&groups_sort) msu_native_groups_sort;
@@ -97,18 +108,22 @@ extern typeof(&get_task_exe_file) msu_native_get_task_exe_file;
 #ifdef MSU_SU_EXEC_SESSION_NATIVE
 extern typeof(&get_mm_exe_file) msu_native_get_mm_exe_file;
 #endif
-#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE)
+#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE) || (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
 extern typeof(&free_nsproxy) msu_native_free_nsproxy;
+#endif
+#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE)
 extern typeof(&task_work_add) msu_native_task_work_add;
 #endif
-#ifdef MSU_SU_NONROOT_NATIVE
+#if defined(MSU_SU_NONROOT_NATIVE) || (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
 #ifndef MSU_PATH_MOUNT_PATH_QUALIFIER
 #error path_mount target type selection required
 #endif
 extern int path_mount(const char *dev_name, MSU_PATH_MOUNT_PATH_QUALIFIER struct path *path,
     const char *type_page, unsigned long flags, void *data_page);
-extern int path_umount(struct path *path, int flags);
 extern typeof(&path_mount) msu_native_path_mount;
+#endif
+#ifdef MSU_SU_NONROOT_NATIVE
+extern int path_umount(struct path *path, int flags);
 extern typeof(&path_umount) msu_native_path_umount;
 extern typeof(&our_mnt) msu_native_our_mnt;
 extern typeof(&init_nsproxy) msu_native_init_nsproxy;
@@ -119,6 +134,18 @@ extern struct rw_semaphore *msu_native_namespace_sem;
 extern typeof(&fsnotify_get_group) msu_native_fsnotify_get_group;
 extern typeof(&fsnotify_destroy_group) msu_native_fsnotify_destroy_group;
 extern typeof(&fsnotify_wait_marks_destroyed) msu_native_fsnotify_wait_marks_destroyed;
+#if (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
+asmlinkage long __arm64_sys_setns(const struct pt_regs *regs);
+asmlinkage long __arm64_sys_unshare(const struct pt_regs *regs);
+asmlinkage long __arm64_sys_close(const struct pt_regs *regs);
+extern typeof(&__arm64_sys_setns) msu_native___arm64_sys_setns;
+extern typeof(&__arm64_sys_unshare) msu_native___arm64_sys_unshare;
+extern typeof(&__arm64_sys_close) msu_native___arm64_sys_close;
+extern typeof(&ns_get_path) msu_native_ns_get_path;
+extern typeof(&set_fs_pwd) msu_native_set_fs_pwd;
+extern typeof(&init_pid_ns) msu_native_init_pid_ns;
+extern typeof(&mntns_operations) msu_native_mntns_operations;
+#endif
 extern typeof(&init_cred) msu_native_init_cred;
 extern typeof(&init_user_ns) msu_native_init_user_ns;
 extern typeof(&vfs_write) msu_native_vfs_write;
@@ -146,7 +173,7 @@ int msu_init_bridge_imports_init(void);
 /* Applied only to the selected host TUs. Marker/data retain the actual native
  * pointer, including the host's f_op comparison and native text mutex identity. */
 #ifdef MSU_INIT_BRIDGE_HOST_IMPORTS
-#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE)
+#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE) || (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
 /* Preserve the native put_nsproxy inline's atomic last-reference semantics;
  * its non-exported destructor is resolved through the same typed binder.
  * The actual target member type selects the native count operation. */
@@ -167,11 +194,16 @@ static inline void msu_init_bridge_put_nsproxy(struct nsproxy *ns)
 #define proc_pid_attr_write (*msu_native_procattr_marker)
 #if defined(MSU_MANAGEMENT_RESIDENT_TEXT_OWNER) && MSU_MANAGEMENT_RESIDENT_TEXT_OWNER
 #define __module_address (*msu_native___module_address)
+#define get_kprobe (*msu_native_get_kprobe)
+#define kprobe_mutex (*msu_native_kprobe_mutex)
 #endif
 #define __module_text_address (*msu_native___module_text_address)
 #define __vfs_getxattr (*msu_native___vfs_getxattr)
 #define abort_creds (*msu_native_abort_creds)
 #define commit_creds (*msu_native_commit_creds)
+#ifdef MSU_BOOT_SDK_NATIVE
+#define force_sig (*msu_native_force_sig)
+#endif
 #define getname_kernel (*msu_native_getname_kernel)
 #define groups_alloc (*msu_native_groups_alloc)
 #define groups_sort (*msu_native_groups_sort)
@@ -202,12 +234,16 @@ static inline void msu_init_bridge_put_nsproxy(struct nsproxy *ns)
 #ifdef MSU_SU_EXEC_SESSION_NATIVE
 #define get_mm_exe_file (*msu_native_get_mm_exe_file)
 #endif
-#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE)
+#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE) || (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
 #define free_nsproxy (*msu_native_free_nsproxy)
+#endif
+#if defined(MSU_SU_EXEC_SESSION_NATIVE) || defined(MSU_SU_NONROOT_NATIVE)
 #define task_work_add (*msu_native_task_work_add)
 #endif
-#ifdef MSU_SU_NONROOT_NATIVE
+#if defined(MSU_SU_NONROOT_NATIVE) || (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
 #define path_mount (*msu_native_path_mount)
+#endif
+#ifdef MSU_SU_NONROOT_NATIVE
 #define path_umount (*msu_native_path_umount)
 #define __d_path (*msu_native___d_path)
 #define namespace_sem (*msu_native_namespace_sem)
@@ -218,6 +254,15 @@ static inline void msu_init_bridge_put_nsproxy(struct nsproxy *ns)
 #define fsnotify_get_group (*msu_native_fsnotify_get_group)
 #define fsnotify_destroy_group (*msu_native_fsnotify_destroy_group)
 #define fsnotify_wait_marks_destroyed (*msu_native_fsnotify_wait_marks_destroyed)
+#if (defined(MSU_SU_NAMESPACE_NATIVE) && MSU_SU_NAMESPACE_NATIVE)
+#define __arm64_sys_setns (*msu_native___arm64_sys_setns)
+#define __arm64_sys_unshare (*msu_native___arm64_sys_unshare)
+#define __arm64_sys_close (*msu_native___arm64_sys_close)
+#define ns_get_path (*msu_native_ns_get_path)
+#define set_fs_pwd (*msu_native_set_fs_pwd)
+#define init_pid_ns (*msu_native_init_pid_ns)
+#define mntns_operations (*msu_native_mntns_operations)
+#endif
 #define init_cred (*msu_native_init_cred)
 #define init_user_ns (*msu_native_init_user_ns)
 #define vfs_write (*msu_native_vfs_write)

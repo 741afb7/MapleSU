@@ -25,10 +25,20 @@
 #include "su_profile_execution.h"
 #include "manager_dynamic_layout.h"
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,1,0)
+#define MSU_OBSERVED_ACTOR bool
+#define MSU_OBSERVED_MORE true
+#define MSU_OBSERVED_STOP false
+#else
+#define MSU_OBSERVED_ACTOR int
+#define MSU_OBSERVED_MORE 0
+#define MSU_OBSERVED_STOP -ENOSPC
+#endif
+
 struct msu_observed_document { struct file *file; void *bytes; size_t length; struct kstat stat; const char *path; };
 struct msu_observed_member {
     struct msu_su_install_member name;
-    char apk_path[MSU_RECORD_PATH];
+    char apk_path[MSU_RECORD_PATH], code_path[MSU_RECORD_PATH];
     struct file *apk;
     struct kstat stat;
     struct msu_observed_record_identity identity;
@@ -154,6 +164,67 @@ static int msu_observed_sha256(const void *bytes,size_t length,u8 digest[32])
     if (length > 0xffffffffU) return -EOVERFLOW;
     sha256(bytes,(unsigned int)length,digest); return 0;
 }
+struct msu_observed_apk_directory {
+    struct dir_context context;
+    char name[256];
+    unsigned int count;
+    int error;
+};
+static MSU_OBSERVED_ACTOR msu_observed_apk_entry(struct dir_context *context,
+    const char *name,int length,loff_t offset,u64 inode,unsigned int type)
+{
+    struct msu_observed_apk_directory *list = container_of(context,struct msu_observed_apk_directory,context);
+    (void)offset; (void)inode; (void)type;
+    if (length < 4 || memcmp(name + length - 4,".apk",4)) return MSU_OBSERVED_MORE;
+    if (length >= sizeof(list->name) || memchr(name,'/',length) ||
+        memchr(name,'\\',length) || memchr(name,0,length)) {
+        list->error = -EBADMSG; return MSU_OBSERVED_STOP;
+    }
+    if (list->count++) { list->error = -ENOTUNIQ; return MSU_OBSERVED_STOP; }
+    memcpy(list->name,name,length); list->name[length] = 0;
+    return MSU_OBSERVED_MORE;
+}
+/* PM codePath may name a system package directory containing Shell.apk (or
+ * another vendor name), while data-app split installations use base.apk. */
+static int msu_observed_open_apk(const char *code_path,char apk_path[MSU_RECORD_PATH],
+    struct file **held,struct kstat *stat)
+{
+    struct msu_observed_apk_directory list = {0};
+    struct file *directory = NULL,*check = NULL;
+    struct kstat before,after;
+    size_t length = strlen(code_path);
+    int error;
+    *held = NULL;
+    if (length >= MSU_RECORD_PATH) return -ENAMETOOLONG;
+    if (length >= 4 && !strcmp(code_path + length - 4,".apk")) {
+        memcpy(apk_path,code_path,length + 1);
+        return msu_kernel_stat_protected_path(apk_path,false,held,stat);
+    }
+    if (length + sizeof("/base.apk") > MSU_RECORD_PATH) return -ENAMETOOLONG;
+    memcpy(apk_path,code_path,length);
+    memcpy(apk_path + length,"/base.apk",sizeof("/base.apk"));
+    error = msu_kernel_stat_protected_path(apk_path,false,held,stat);
+    if (error != -ENOENT) return error;
+    error = msu_kernel_stat_protected_path(code_path,true,&directory,&before);
+    if (error) return error;
+    list.context.actor = msu_observed_apk_entry;
+    error = msu_kernel_iterate_protected_directory(code_path,&list.context);
+    if (!error) error = list.error;
+    if (!error && !list.count) error = -ENOENT;
+    if (error) goto out;
+    if (length + 1 + strlen(list.name) + 1 > MSU_RECORD_PATH) { error = -ENAMETOOLONG; goto out; }
+    snprintf(apk_path,MSU_RECORD_PATH,"%s/%s",code_path,list.name);
+    error = msu_kernel_stat_protected_path(apk_path,false,held,stat);
+    if (error) goto out;
+    error = msu_kernel_stat_protected_path(code_path,true,&check,&after);
+    if (!error && (msu_dynamic_file_inode(directory) != msu_dynamic_file_inode(check) ||
+        !msu_observed_stat_equal(&before,&after))) error = -EAGAIN;
+out:
+    if (error && *held) { fput(*held); *held = NULL; }
+    if (check) fput(check);
+    fput(directory);
+    return error;
+}
 static int msu_observed_capture(u32 uid, struct msu_observed_pin **output)
 {
     static const char *const list_paths[] = {"/data/system/packages.list"};
@@ -201,8 +272,8 @@ static int msu_observed_capture(u32 uid, struct msu_observed_pin **output)
         if (error == -3) continue; /* Explicitly uninstalled for this user. */
         if (error) { error = -EBADMSG; goto out; }
         if (kept != i) pin->members[kept].name = pin->members[i].name;
-        memcpy(pin->members[kept].apk_path,record->apk_path,sizeof(record->apk_path));
-        error = msu_kernel_stat_protected_path(record->apk_path,false,
+        memcpy(pin->members[kept].code_path,record->apk_path,sizeof(record->apk_path));
+        error = msu_observed_open_apk(record->apk_path,pin->members[kept].apk_path,
             &pin->members[kept].apk,&pin->members[kept].stat);
         if (error) goto out;
         pin->members[kept].identity_error = msu_read_observed_record_identity(data[1],data[2],
@@ -213,8 +284,9 @@ static int msu_observed_capture(u32 uid, struct msu_observed_pin **output)
     }
     pin->count = kept;
     for (i = 0; i < kept; ++i) {
-        error = msu_kernel_stat_protected_path(pin->members[i].apk_path,false,&check,&after);
-        if (error || msu_dynamic_file_inode(check) != msu_dynamic_file_inode(pin->members[i].apk) ||
+        error = msu_observed_open_apk(pin->members[i].code_path,record->apk_path,&check,&after);
+        if (error || strcmp(record->apk_path,pin->members[i].apk_path) ||
+            msu_dynamic_file_inode(check) != msu_dynamic_file_inode(pin->members[i].apk) ||
             !msu_observed_stat_equal(&pin->members[i].stat,&after)) {
             if (!error) error = -EAGAIN;
             goto out;
@@ -451,15 +523,6 @@ struct msu_observed_directory_list {
     u32 count,ids[MSU_SU_REGISTRY_MAX_UIDS];
     int error;
 };
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6,1,0)
-#define MSU_OBSERVED_ACTOR bool
-#define MSU_OBSERVED_MORE true
-#define MSU_OBSERVED_STOP false
-#else
-#define MSU_OBSERVED_ACTOR int
-#define MSU_OBSERVED_MORE 0
-#define MSU_OBSERVED_STOP -ENOSPC
-#endif
 MSU_OBSERVED_ACTOR msu_observed_authority_directory(struct dir_context *context,
     const char *name,int length,loff_t offset,u64 inode,unsigned int type);
 MSU_OBSERVED_ACTOR msu_observed_authority_directory(struct dir_context *context,
@@ -510,9 +573,9 @@ static int msu_observed_validate(int (*validate)(void *),void *context)
     return error > 0 ? -EIO : error;
 }
 /* scan serializes the candidate and its exact responses across requests. A
- * pending commit keeps its known staged ref; only a new explicit sync cancels
- * that ref before reading the current authority. Never infer consumption from
- * a return code or replay a commit whose completion is unknown. */
+ * pending commit keeps its known staged ref; a serialized explicit or worker
+ * pass cancels that ref before publishing the current authority. Never infer
+ * consumption from a return code or replay an unknown commit. */
 static int msu_observed_cancel(struct msu_su_observed_provider *provider,
     struct msu_su_observed_publication_receipt *receipt)
 {
@@ -575,6 +638,9 @@ out:
     receipt.uncertain = provider->uncertain;
     provider->publication = receipt;
     if (detail) *detail = receipt;
+    if (!READ_ONCE(provider->closed) && provider->candidate && !provider->uncertain &&
+        (error == -EINPROGRESS || error == -EAGAIN))
+        schedule_delayed_work(&provider->work,msecs_to_jiffies(100));
     return error;
 }
 /* operation serializes observation/cache only; never hold it while entering
@@ -642,7 +708,11 @@ static int msu_observed_scan(struct msu_su_observed_provider *provider,u32 uid,b
     }
     if (error) {
         mutex_lock(&provider->operation); provider->uids[i].dirty = true;
-        mutex_unlock(&provider->operation); msu_observed_put(fresh); return error;
+        mutex_unlock(&provider->operation);
+        if (error == -EINPROGRESS && receipt.inflight &&
+            !READ_ONCE(provider->closed) && !provider->uncertain)
+            schedule_delayed_work(&provider->work,msecs_to_jiffies(100));
+        msu_observed_put(fresh); return error;
     }
     mutex_lock(&provider->operation);
     if (provider->closed) { error = -ESHUTDOWN; goto unlock; }
@@ -705,7 +775,7 @@ static void msu_observed_scan_work(struct work_struct *work)
 {
     struct msu_su_observed_provider *provider = container_of(work,struct msu_su_observed_provider,work.work);
     u32 i,count;
-    bool force;
+    bool force,retry = false;
     int error = 0;
     if (READ_ONCE(provider->closed)) return;
     if (!mutex_trylock(&provider->scan)) { schedule_delayed_work(&provider->work,msecs_to_jiffies(100)); return; }
@@ -724,12 +794,26 @@ static void msu_observed_scan_work(struct work_struct *work)
         mutex_lock(&provider->operation);
         next = msu_observed_watch(provider,provider->uids[i].uid / 100000U,0);
         mutex_unlock(&provider->operation);
-        { int scan = msu_observed_scan(provider,provider->uids[i].uid,force,NULL,NULL,NULL); if (scan) next = scan; }
         if (next && !error) error = next;
+        { int scan = msu_observed_scan(provider,provider->uids[i].uid,force,NULL,NULL,NULL);
+          if (scan && (!error || error == -EINPROGRESS || error == -EAGAIN)) error = scan;
+          if (scan == -EINPROGRESS || scan == -EAGAIN) retry = true; }
+        if (next == -EINPROGRESS || next == -EAGAIN) retry = true;
+    }
+    /* Finish all revocations before retiring the known staged snapshot. The
+     * next pass reads current authority and prepares a new snapshot; it never
+     * replays the old commit after a credential lease has drained. */
+    if (!READ_ONCE(provider->closed) && provider->candidate && !provider->uncertain) {
+        int cleanup = msu_observed_cancel(provider,&provider->publication);
+        if (cleanup) {
+            if (!error || error == -EINPROGRESS || error == -EAGAIN) error = cleanup;
+            retry = cleanup == -EINPROGRESS || cleanup == -EAGAIN;
+        } else retry = true;
     }
     WRITE_ONCE(provider->last_error,error);
     mutex_unlock(&provider->scan);
-    if (!READ_ONCE(provider->closed) && (error == -EINPROGRESS || error == -EAGAIN))
+    if (!READ_ONCE(provider->closed) && !provider->uncertain &&
+        (retry || error == -EINPROGRESS || error == -EAGAIN))
         schedule_delayed_work(&provider->work,msecs_to_jiffies(100));
 }
 int msu_su_observed_refresh(struct msu_su_observed_provider *provider,u32 uid)

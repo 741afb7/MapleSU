@@ -68,12 +68,14 @@ class UltraSdkOptimizationTest {
         assertFalse(text, text.contains("fun sdkBuildIdentity(): NativeReceipt = call("))
     }
 
-    @Test fun settingsReadsOnlyProbeAndSkipsRootIdentityWhenVersionIsKnown() {
+    @Test fun settingsVersionReadsTheActualSdkReceiptWithoutRootProbes() {
         val text = File(manager, "src/main/java/com/maplesu/core/ui/screen/settings/UltraEnvironmentSettings.kt").readText()
-        val body = text.substringAfter("private suspend fun readFacts(").substringBefore("private fun readVersion(")
+        val body = text.substringAfter("private suspend fun readFacts(").substringBefore("private fun applyFacts(")
         assertFalse(body.contains("UltraAutoPair.ensure("))
-        assertTrue(text.substringAfter("private fun readVersion(").substringBefore("private fun applyFacts(")
-            .contains("if (raw != null) return@runCatching"))
+        assertFalse(body.contains("UltraEnvironmentProbe.observeFresh("))
+        assertFalse(body.contains("HookRootExecutor"))
+        assertTrue(body.contains(".installedEnvironmentVersion()"))
+        assertTrue(body.contains("receipt.takeIf { it.succeeded }?.string(\"version\")"))
     }
 
     @Test fun runtimeIdentityHasNoHistoricalSdkVersion() {

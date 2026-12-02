@@ -10,9 +10,11 @@
 
 struct cred;
 
-/* A build admission result, never proof of target qualification. The producer
- * must bind actual native headers/accessor, LSM blob layout/lifetime, resolver
- * type/import/KCFI and reference image before enabling the native branch. */
+/* Called once before exposing the credential core, after typed native imports
+ * and the live credential layout are bound. Runtime LSM fields and the actual
+ * selinux_blob_sizes object must all be present before support is published.
+ * A build admission result alone never proves target qualification. */
+int msu_credential_domain_init(void);
 int msu_credential_domain_supported(void);
 
 /* Mutates only the supplied uncommitted native prepare_creds result. length is
@@ -24,8 +26,8 @@ int msu_credential_domain_prepare(struct cred *prepared, const char *domain, u32
 
 /* Native declaration facts for the producer's independent target qualification.
  * Missing native fields use offset ~0U and size 0, never a guessed layout.
- * The accessor reads the actual selinux_blob_sizes.lbs_cred at runtime; these
- * words record its declaration, not an invented fixed blob offset value. */
+ * Initialization binds actual runtime LSM fields and lbs_cred separately;
+ * these words record native declarations, never fixed target field offsets. */
 enum msu_credential_domain_layout_word {
     MSU_CREDENTIAL_DOMAIN_SCHEMA, MSU_CREDENTIAL_DOMAIN_KERNEL_VERSION,
     MSU_CREDENTIAL_DOMAIN_BUILD_VERIFIED, MSU_CREDENTIAL_DOMAIN_SELINUX,

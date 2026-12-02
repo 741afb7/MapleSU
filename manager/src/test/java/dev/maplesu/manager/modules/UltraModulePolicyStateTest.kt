@@ -11,7 +11,12 @@ class UltraModulePolicyStateTest {
         val state = UltraModulePolicyState()
         assertFalse(state.loadRequested)
         assertFalse(state.hideRequested)
-        assertFalse(state.operable)
+        assertTrue(state.operable)
+        assertTrue(state.hideOperable)
+        assertFalse(state.hideNeedsRiskConfirmation)
+        assertFalse(state.loaded)
+        assertNull(state.effective)
+        assertEquals(0,state.capabilities)
         assertFalse(state.pendingReboot)
     }
     @Test fun savedAndEffectiveStayIndependent() {
@@ -37,10 +42,15 @@ class UltraModulePolicyStateTest {
         val state = UltraModulePolicyState.fromBackend(3, 3, 3)
         assertEquals(state, state.withLoad(true))
     }
-    @Test fun loadOnlyBackendDoesNotClaimHide() {
+    @Test fun sdkLoadOnlyCapabilityDoesNotBlockSavingHide() {
         val state = UltraModulePolicyState.fromBackend(1, 1, 1)
         assertTrue(state.operable)
-        assertFalse(state.hideOperable)
+        assertTrue(state.hideOperable)
+        assertFalse(state.hideNeedsRiskConfirmation)
+        val requested = state.withHide(true)
+        assertEquals(3,requested.requested)
+        assertEquals(1,requested.effective)
+        assertEquals(1,requested.capabilities)
     }
     @Test fun verifiedCompatibilityEnablesHideWithoutRiskConfirmation() {
         for (canTryUnverified in listOf(false, true)) {
@@ -55,14 +65,13 @@ class UltraModulePolicyStateTest {
             assertFalse(enabled.hideNeedsRiskConfirmation)
         }
     }
-    @Test fun unverifiedKernelRequiresConsentBeforeSavingHide() {
+    @Test fun sdkSavingHideDoesNotRequireCapabilityOrConsent() {
         val state = UltraModulePolicyState.fromBackend(1, 1, 1, canTryUnverified = true)
         assertTrue(state.hideOperable)
-        assertTrue(state.hideNeedsRiskConfirmation)
-        assertEquals(state, state.withHide(true))
-        val accepted = state.withHide(true, acceptUnverified = true)
+        assertFalse(state.hideNeedsRiskConfirmation)
+        val accepted = state.withHide(true)
         assertEquals(3, accepted.requested)
-        assertTrue(accepted.unverifiedHide)
+        assertFalse(accepted.unverifiedHide)
         assertEquals(1, accepted.effective)
         assertEquals(1, accepted.capabilities)
         assertTrue(accepted.pendingReboot)
@@ -93,7 +102,7 @@ class UltraModulePolicyStateTest {
         val state = UltraModulePolicyState.fromBackend(0, null, 0)
         assertTrue(state.operable)
         assertTrue(state.needsEnvironmentUpgrade)
-        assertFalse(state.hideOperable)
+        assertTrue(state.hideOperable)
         val enabled = state.withLoad(true)
         assertEquals(1, enabled.requested)
         assertNull(enabled.effective)
@@ -131,10 +140,28 @@ class UltraModulePolicyStateTest {
         assertEquals(R.string.ultra_module_policy_read_failed, state.hideUnavailableRes())
     }
 
-    @Test fun failedOrIncompleteReadsCannotSavePreferences() {
-        assertFalse(UltraModulePolicyState().operable)
-        assertFalse(UltraModulePolicyState(loaded = true, error = "read failed").operable)
+    @Test fun sdkReadFailuresDoNotDiscardPreferenceIntentOrRewriteObservedState() {
+        for (state in listOf(UltraModulePolicyState(),
+            UltraModulePolicyState(loaded = true,error = "read failed"),
+            UltraModulePolicyState.fromBackend(1,1,1).copy(error = "read failed"))) {
+            assertTrue(state.operable)
+            assertTrue(state.hideOperable)
+            assertFalse(state.hideNeedsRiskConfirmation)
+            val requested = state.withLoad(true).withHide(true)
+            assertEquals(3,requested.requested)
+            assertEquals(state.effective,requested.effective)
+            assertEquals(state.capabilities,requested.capabilities)
+            assertEquals(state.loaded,requested.loaded)
+            assertEquals(state.error,requested.error)
+        }
         assertFalse(UltraModulePolicyState.fromBackend(1, 1, 1).needsEnvironmentUpgrade)
+    }
+    @Test fun hookReadFailuresStillBlockPreferenceOperations() {
+        for (state in listOf(UltraModulePolicyState(backend = UltraModulePolicyBackend.HOOK),
+            UltraModulePolicyState(loaded = true,error = "read failed",backend = UltraModulePolicyBackend.HOOK))) {
+            assertFalse(state.operable)
+            assertFalse(state.hideOperable)
+        }
     }
 
     @Test fun uiSeparatesSavedLegacyPreferencesFromReadFailuresAndEffectiveLoading() {

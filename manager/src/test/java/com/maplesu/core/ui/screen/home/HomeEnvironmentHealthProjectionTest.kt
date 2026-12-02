@@ -55,24 +55,64 @@ class HomeEnvironmentHealthProjectionTest {
         assertEquals(detail, current.ultraObservationDetail)
     }
 
+    @Test fun knownRootFailureUsesAConcreteComponentFailureCategory() {
+        val raw = "operation=run_root_command;sdkError=ERR_READ_CHILD_ERRCODE;sdkErrorCode=-11"
+        val current = state().afterUltraEnvironmentHealth(
+            health(UltraEnvironmentProbe.State.Unknown, root = false, rootDetail = raw), owner, true,
+        )
+        assertInstalledFailure(current, raw)
+        assertEquals("ROOT_FAILED", current.ultraObservationFailure?.name)
+    }
+
+    @Test fun knownSdkFactoryFailureUsesAConcreteComponentFailureCategory() {
+        val raw = "operation=query_manager_owner_identity;sdkError=MAPLESU_RUNTIME_FACTORY_UNAVAILABLE;sdkErrorCode=-19999"
+        val current = state().afterUltraEnvironmentHealth(
+            health(UltraEnvironmentProbe.State.Unknown, root = false, observedOwner = null, detail = raw), owner, true,
+        )
+        assertInstalledFailure(current, raw)
+        assertEquals("SDK_FAILED", current.ultraObservationFailure?.name)
+    }
+
+    @Test fun rootFailureRemainsPrimaryWhenTheSameObservationAlsoHasASuFailure() {
+        val root = "operation=run_root_cmd;sdkError=ERR_READ_CHILD_ERRCODE;sdkErrorCode=-11"
+        val su = "MANAGER_SU_COMMAND_FAILED;stage=management;code=-19999"
+        val current = state().afterUltraEnvironmentHealth(
+            health(root = false, rootDetail = root).copy(managerSuFailureDetail = su), owner, true,
+        )
+        assertInstalledFailure(current, "$root\n$su")
+        assertEquals("ROOT_FAILED", current.ultraObservationFailure?.name)
+    }
+
+    @Test fun anOwnerQueryWithoutAnIdentityOrFailureRemainsUnconfirmed() {
+        val current = state().afterUltraEnvironmentHealth(
+            health(UltraEnvironmentProbe.State.Unknown, root = false, observedOwner = null,
+                detail = "operation=query_manager_owner_identity;sdkError=OK;sdkErrorCode=0;identity=invalid_reply"),
+            owner, true,
+        )
+        assertEquals(HomeEnvironmentFailure.UNCONFIRMED, current.ultraObservationFailure)
+        assertFalse(current.sdkRootAvailable)
+        assertFalse(current.showEnvironmentReady)
+        assertTrue(current.showInstalledStatus)
+    }
+
     @Test fun currentOwnerWithReceiptChildFailureKeepsUltraAndTheRootReceipt() {
         val raw = "operation=probe_manager_owner_root;sdkError=ERR_READ_CHILD_ERRCODE;sdkErrorCode=11;phase=11;child=256"
         val current = state().afterUltraEnvironmentHealth(
             health(UltraEnvironmentProbe.State.Unknown, root = false, rootDetail = raw), owner, true,
         )
         assertInstalledFailure(current, raw)
-        assertEquals(HomeEnvironmentFailure.FAILED, current.ultraObservationFailure)
+        assertEquals(HomeEnvironmentFailure.ROOT_FAILED, current.ultraObservationFailure)
         assertFalse(current.isRootAvailable)
         assertNull(current.rootReadiness)
     }
 
-    @Test fun identityConfirmedBeforeScopeFailureDoesNotBecomeUnknown() {
+    @Test fun identityConfirmedBeforeScopeChangeKeepsInstallationButLeavesHealthUnconfirmed() {
         val raw = "SDK_IDENTITY_SCOPE_CHANGED"
         val current = state().afterUltraEnvironmentHealth(
             health(UltraEnvironmentProbe.State.Unknown, root = false, observedOwner = null, detail = raw), owner, true,
         )
         assertInstalledFailure(current, raw)
-        assertEquals(HomeEnvironmentFailure.FAILED, current.ultraObservationFailure)
+        assertEquals(HomeEnvironmentFailure.UNCONFIRMED, current.ultraObservationFailure)
     }
 
     @Test fun identityConfirmedBeforeSdkBusyKeepsItsInstallation() {
@@ -111,7 +151,7 @@ class HomeEnvironmentHealthProjectionTest {
             owner, true,
         )
         assertInstalledFailure(current, "$first\n$receipt\n$environment")
-        assertEquals(HomeEnvironmentFailure.FAILED, current.ultraObservationFailure)
+        assertEquals(HomeEnvironmentFailure.ROOT_FAILED, current.ultraObservationFailure)
         assertEquals("MODE_DETECT_FAILED", current.ultraObservationCode)
     }
 
@@ -188,7 +228,7 @@ class HomeEnvironmentHealthProjectionTest {
         val raw = "MANAGER_SU_COMMAND_FAILED;stage=management;code=-19999;receipt=command10,status0,effects8"
         val current = state().afterUltraEnvironmentHealth(health().copy(managerSuFailureDetail = raw), owner, true)
         assertInstalledFailure(current, raw)
-        assertEquals(HomeEnvironmentFailure.FAILED, current.ultraObservationFailure)
+        assertEquals("SU_FAILED", current.ultraObservationFailure?.name)
         assertFalse(current.isRootAvailable)
     }
 
@@ -217,7 +257,7 @@ class HomeEnvironmentHealthProjectionTest {
         val raw = "operation=probe_manager_owner_root;sdkError=ULTRA_ROOT_FAILED;sdkErrorCode=11"
         val current = state().afterUltraEnvironmentHealth(health(root = false, rootDetail = raw), owner, true)
         assertInstalledFailure(current, raw)
-        assertEquals(HomeEnvironmentFailure.FAILED, current.ultraObservationFailure)
+        assertEquals(HomeEnvironmentFailure.ROOT_FAILED, current.ultraObservationFailure)
     }
 
     @Test fun freshSdkRootProofIsIndependentOfTheOrdinarySuVerdict() {

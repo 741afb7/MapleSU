@@ -21,7 +21,6 @@ int msu_su_profile_resolve_root(const struct msu_su_profile *saved,
 #else
         selected.effective = ~0ULL;
 #endif
-        memcpy(selected.selinux_domain, "u:r:ksu:s0", sizeof("u:r:ksu:s0"));
     } else {
         selected = *saved;
         /* The pinned KSU Manager already copied a chosen template's concrete

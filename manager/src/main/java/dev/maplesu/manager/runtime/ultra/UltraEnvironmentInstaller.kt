@@ -3,6 +3,10 @@ package dev.maplesu.manager.runtime.ultra
 
 import android.content.Context
 import android.util.Log
+import dev.maplesu.manager.runtime.PageReadDeadline
+import dev.maplesu.manager.runtime.SU_AUTH_LOCK_DEADLINE_EXCEEDED
+import dev.maplesu.manager.runtime.withPageDeadline
+import java.util.concurrent.locks.ReentrantLock
 import dev.maplesu.manager.workmode.ModeRuntime
 import dev.maplesu.manager.workmode.superuser.LiteImplantQuiesceGate
 import dev.maplesu.manager.workmode.ui.WorkModeSwitchSession
@@ -17,6 +21,7 @@ internal class UltraInstallPreparationCancelled(val cancellation: CancellationEx
 object UltraEnvironmentInstaller {
 
     private const val TAG = "MapleSUUltraInstaller"
+    private val installLock = ReentrantLock()
 
     /** 安装意图。默认值保持既有调用点的语义（复用运行中的环境）。 */
     enum class Intent {
@@ -147,63 +152,64 @@ object UltraEnvironmentInstaller {
         context: Context,
         client: UltraRuntimeClient = UltraSdkCredentials.client(context),
         intent: Intent = Intent.ReuseRunning,
-    ): Outcome {
+    ): Outcome = environmentActionOnWorker {
+        installLock.withPageDeadline(onUnavailable = { code ->
+            Outcome(false, if (code == SU_AUTH_LOCK_DEADLINE_EXCEEDED)
+                "INSTALL_QUEUE_DEADLINE_EXCEEDED" else "INSTALL_QUEUE_INTERRUPTED", verified = false)
+        }) { installExclusive(context, client, intent) }
+    }
+
+    private fun installExclusive(context: Context, client: UltraRuntimeClient, intent: Intent): Outcome {
         val bootId = UltraEnvironmentAutoSetup.currentBootId()
         val activation = ModeRuntime.activation
         val current = UltraSdkCredentials.captureOwnerMarker(context)
-        val legacy = if (client.legacyCredentialFingerprint != null) UltraLegacyCredential.read(context)?.takeIf {
-            it.fingerprint == client.legacyCredentialFingerprint
-        } else null
-        val owner = if (client.legacyCredentialFingerprint == null) client.queryManagerOwnerIdentity().identity else null
         fun checkScope(): String? = when {
             Thread.currentThread().isInterrupted -> "MAPLESU_SDK_INTERRUPTED"
+            PageReadDeadline.currentNanos()?.let { it - System.nanoTime() <= 0 } == true ->
+                "MAPLESU_SDK_DEADLINE_EXCEEDED"
             bootId == null || UltraEnvironmentAutoSetup.currentBootId() != bootId -> "INSTALL_BOOT_CHANGED"
             ModeRuntime.activation !== activation -> "INSTALL_MODE_CHANGED"
             LiteImplantQuiesceGate.isBlocked() || WorkModeSwitchSession.executing -> "INSTALL_SWITCH_PENDING"
-            owner == null && legacy == null -> "INSTALL_IDENTITY_UNCONFIRMED"
-            !current() || (legacy != null && !legacy.isCurrent(context)) ||
-                (owner != null && client.queryManagerOwnerIdentity().identity != owner) -> "INSTALL_IDENTITY_CHANGED"
+            !current() -> "INSTALL_IDENTITY_CHANGED"
             else -> null
         }
         val scopedClient = client.scoped { checkScope() == null }
-        return synchronized(this) {
-            install(
-                port = portOf(scopedClient, intent),
-                intent = intent,
-                attachments = Attachments(
-                    whitelist = { UltraSelfWhitelist.onEnvironmentInstalled(context, scopedClient) { checkScope() == null } },
-                    verify = {
-                        UltraInstalledIdentityProbe.readAndVerify(
-                            context,
-                            scopedClient,
-                        )
-                    },
-                    persist = { identity ->
-                        check(checkScope() == null) { "INSTALL_CONTEXT_CHANGED" }
-                        check(UltraInstalledIdentityProbe.persist(context, identity)) { "IDENTITY_PERSIST_FAILED" }
-                    },
-                    refreshProbe = {
-                        runCatching { UltraEnvironmentProbe.refresh(context) }
-                            .onFailure { Log.w(TAG, "probe refresh after install failed (ignored)") }
-                    },
-                    prepareInstall = { UltraPolicyBackendDeployment.prepare(context, scopedClient) },
-                    scopeFailure = ::checkScope,
-                    initializeAuthority = {
-                        val current = { checkScope() == null }
-                        val scope = UltraAuthorization.Scope(scopedClient, current, current)
-                        val initialized = dev.maplesu.manager.runtime.authorization.SuperuserControl
-                            .initializeForInstallationIfAbsent(context, scope)
-                        val migrated = if (initialized.succeeded && current())
-                            dev.maplesu.manager.runtime.authorization.SuperuserControl.migrate(context, scope)
-                        else initialized
-                        if (migrated.succeeded && current()) null else listOfNotNull(
-                            migrated.code ?: "SU_AUTH_APPLY_PENDING",
-                            migrated.detail.takeIf(String::isNotBlank),
-                        ).joinToString(":")
-                    },
-                ),
-            )
-        }
+        return install(
+            port = portOf(scopedClient, intent),
+            intent = intent,
+            attachments = Attachments(
+                whitelist = { UltraSelfWhitelist.onEnvironmentInstalled(context, scopedClient) { checkScope() == null } },
+                verify = {
+                    UltraInstalledIdentityProbe.readAndVerify(
+                        context,
+                        scopedClient,
+                    )
+                },
+                persist = { identity ->
+                    check(checkScope() == null) { "INSTALL_CONTEXT_CHANGED" }
+                    check(UltraInstalledIdentityProbe.persist(context, identity)) { "IDENTITY_PERSIST_FAILED" }
+                },
+                refreshProbe = {
+                    runCatching { UltraEnvironmentProbe.refresh(context) }
+                        .onFailure { Log.w(TAG, "probe refresh after install failed (ignored)") }
+                },
+                prepareInstall = { UltraPolicyBackendDeployment.prepare(context, scopedClient) },
+                scopeFailure = ::checkScope,
+                initializeAuthority = {
+                    val current = { checkScope() == null }
+                    val scope = UltraAuthorization.Scope(scopedClient, current, current)
+                    val initialized = dev.maplesu.manager.runtime.authorization.SuperuserControl
+                        .initializeForInstallationIfAbsent(context, scope)
+                    val migrated = if (initialized.succeeded && current())
+                        dev.maplesu.manager.runtime.authorization.SuperuserControl.migrate(context, scope)
+                    else initialized
+                    if (migrated.succeeded && current()) null else listOfNotNull(
+                        migrated.code ?: "SU_AUTH_APPLY_PENDING",
+                        migrated.detail.takeIf(String::isNotBlank),
+                    ).joinToString(":")
+                },
+            ),
+        )
     }
 
     private fun scopeFailure(attachments: Attachments): String? =

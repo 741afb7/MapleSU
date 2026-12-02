@@ -62,17 +62,46 @@ internal class UltraKernelFlow internal constructor(
     companion object {
         internal fun artifactForKernelBoot(filesDir: File, open: (String) -> InputStream, source: File,
             claimAssets: UltraKernelAssetSource? = null): UltraInitBootProducer.Artifact? {
-            val kmi = dev.maplesu.image.KernelIdentity.kmiOf(UltraKernelPlan.readKernel(source))
-            return if (kmi.matches(Regex("android[0-9]+-[0-9]+\\.[0-9]+")))
-                UltraInitBootCatalog.resolveKmi(filesDir, open, kmi)
-            else UltraInitBootCatalog.resolve(filesDir, open, source, claimAssets)
+            val kernel = UltraKernelPlan.readKernel(source)
+            val observedKmi = dev.maplesu.image.KernelIdentity.kmiOf(kernel)
+            val kmi = if (observedKmi.isNotEmpty()) observedKmi else {
+                val release = dev.maplesu.image.KernelIdentity.releaseOf(kernel)
+                val matches = UltraInitBootCatalog.availableKmis(filesDir, open).filter {
+                    KernelSeries.same(release, it.substringAfter('-'))
+                }
+                check(matches.size <= 1) { "ULTRA_INIT_KMI_COMPONENT_AMBIGUOUS:$release" }
+                matches.singleOrNull() ?: return UltraInitBootCatalog.resolve(filesDir, open, source, claimAssets)
+            }
+            val architecture = dev.maplesu.image.KernelIdentity.archOf(kernel)
+                .takeUnless { it == dev.maplesu.image.KernelIdentity.ARCH_UNKNOWN }
+            val page = if (architecture == "arm64") when (
+                (java.nio.ByteBuffer.wrap(kernel).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(24) ushr 1) and 3L) {
+                1L -> 4096; 2L -> 16384; 3L -> 65536; else -> null
+            } else null
+            val cfi = try {
+                val config = UltraKernelResidentAbi.targetConfig(kernel)
+                if (config["CONFIG_CFI"] != "y" && config["CONFIG_CFI_CLANG"] != "y") "none"
+                else if (UltraKernelLegacyModuleRoute.required(kernel)) "legacy-lto-cfi" else "kcfi"
+            } catch (_: IllegalArgumentException) { null }
+              catch (_: IllegalStateException) { null }
+              catch (error: java.io.IOException) {
+                  if (error is java.io.InterruptedIOException) throw error
+                  null
+              }
+            return UltraInitBootCatalog.resolveKmi(filesDir, open, kmi, architecture, page, cfi)
         }
 
         /** Current-device default; an offline image for another device supplies its selected KMI. */
         fun initBootArtifact(context: Context): UltraInitBootProducer.Artifact? {
-            val kmi = dev.maplesu.image.KernelIdentity.kmiOfRelease(android.system.Os.uname().release)
+            val target = android.system.Os.uname()
+            val kmi = dev.maplesu.image.KernelIdentity.kmiOfRelease(target.release)
             if (!kmi.matches(Regex("android[0-9]+-[0-9]+\\.[0-9]+"))) return null
-            return initBootArtifact(context, kmi)
+            val architecture = if (target.machine == "aarch64") "arm64" else target.machine
+            val page = try { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE).toInt()
+                .takeIf { it in setOf(4096, 16384, 65536) }
+            } catch (_: android.system.ErrnoException) { null }
+            return UltraInitBootCatalog.resolveKmi(context.filesDir, { path -> context.assets.open(path) },
+                kmi, architecture, page)
         }
 
         fun initBootArtifact(context: Context, pairedBoot: File): UltraInitBootProducer.Artifact? =
@@ -130,7 +159,7 @@ internal class UltraKernelFlow internal constructor(
         val carrier = BootImageInspector.inspect(base)
         val legacyModule = initBootArtifact?.isKmiComponent != true && carrier.kernelSize > 0L &&
             UltraKernelLegacyModuleRoute.required(UltraKernelPlan.readKernel(base))
-        val selectedArtifact = initBootArtifact ?: if (carrier.kernelSize == 0L || legacyModule) moduleArtifact(base) else null
+        val selectedArtifact = initBootArtifact ?: if (carrier.kernelSize == 0L || carrier.ramdiskSize > 0L) moduleArtifact(base) else null
         if (carrier.kernelSize == 0L || legacyModule || selectedArtifact?.isKmiComponent == true) {
             check(variantId == null || variantId == "generated" || carrier.kernelSize > 0L && variantId == freshSpecGenerator.recipeId) {
                 "ULTRA_KERNEL_INIT_BOOT_VARIANT_UNSUPPORTED"

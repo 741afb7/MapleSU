@@ -49,6 +49,7 @@
 
 #include "cJSON.h"
 #include "sdk_call_scope.h"
+#include "image_credentials.h"
 #include "module_environment_capture.h"
 #include "sdk_error_receipt.h"
 #include "su_authorization_receipt.h"
@@ -689,6 +690,7 @@ jstring guarded(JNIEnv* env, const char* operation, Body&& body, const KModErr* 
                  !cJSON_AddNumberToObject(root, "sdkScopeProcessError", completion.process_error) ||
                  !cJSON_AddNumberToObject(root, "sdkScopeCleanupError", completion.cleanup_error) ||
                  !cJSON_AddNumberToObject(root, "sdkScopeCleanupPendingFds", completion.pending_fds) ||
+                 !cJSON_AddNumberToObject(root, "sdkScopeCleanupPendingProcesses", completion.pending_processes) ||
                  !cJSON_AddBoolToObject(root, "sdkScopeCleanupPending", completion.cleanup_pending) ||
                  !cJSON_AddBoolToObject(root, "sdkScopeCleanupScheduled", completion.cleanup_scheduled) ||
                  !cJSON_AddBoolToObject(root, "sdkScopeCleanupAdmissionReleasePending", completion.admission_release_pending))) {
@@ -704,6 +706,7 @@ jstring guarded(JNIEnv* env, const char* operation, Body&& body, const KModErr* 
                     completion.cleanup_error ? "MAPLESU_SDK_CLEANUP_ERROR" : "MAPLESU_SDK_CLEANUP_PENDING",
                     "SDK scope cleanup (errno=" + std::to_string(completion.cleanup_error) +
                     ", pending_fds=" + std::to_string(completion.pending_fds) +
+                    ", pending_processes=" + std::to_string(completion.pending_processes) +
                     ", admission_pending=" + (completion.admission_release_pending ? "true" : "false") + ").");
         }
         else if (scope.deadline_exceeded()) mark_bridge_error(root, -1007, "MAPLESU_SDK_DEADLINE_EXCEEDED",
@@ -920,6 +923,180 @@ cJSON* write_su_runtime_read_result(cJSON* root, const SuRuntimeReadResult& resu
         !cJSON_AddStringToObject(identity, "hostInstance", binding_host)) return nullptr;
     return data;
 }
+
+#if defined(MAPLESU_OWNER_INSTALLATION_READ_TEST)
+struct OwnerInstallationReadResult {
+    maplesu_installation_state_v3 observed{};
+    kernel_module::RequestManagementReply read{}, close{};
+    KModErr preflight_error = KModErr::OK, read_error = KModErr::OK, close_error = KModErr::OK;
+    int preflight_errno = 0, read_errno = 0, close_errno = 0;
+    bool borrowed_session = false, preflight_attempted = false;
+    bool read_attempted = false, read_returned = false;
+    bool close_attempted = false, close_returned = false, diagnostic_available = false;
+};
+
+cJSON* write_owner_installation_read_result(cJSON* root, const OwnerInstallationReadResult& result) {
+    cJSON* data = cJSON_AddObjectToObject(root, "data");
+    cJSON* detail = data ? cJSON_AddObjectToObject(data, "ownerInstallationResult") : nullptr;
+    cJSON* preflight = detail ? cJSON_AddObjectToObject(detail, "preflight") : nullptr;
+    if (!detail || !preflight || !cJSON_AddNumberToObject(detail, "schemaVersion", 1) ||
+        !cJSON_AddBoolToObject(detail, "diagnosticAvailable", result.diagnostic_available) ||
+        !cJSON_AddBoolToObject(detail, "borrowedSession", result.borrowed_session) ||
+        !cJSON_AddBoolToObject(preflight, "attempted", result.preflight_attempted) ||
+        (result.preflight_attempted &&
+            (!cJSON_AddStringToObject(preflight, "code", std::to_string(to_num(result.preflight_error)).c_str()) ||
+             !cJSON_AddNumberToObject(preflight, "systemErrno", result.preflight_errno)))) return nullptr;
+    const auto step = [&](const char* name, KModErr error, int error_number,
+                          bool attempted, bool returned,
+                          const kernel_module::RequestManagementReply& reply) {
+        cJSON* item = cJSON_AddObjectToObject(detail, name);
+        if (!item || !cJSON_AddBoolToObject(item, "attempted", attempted)) return false;
+        if (!attempted) return true;
+        cJSON* management = cJSON_AddObjectToObject(item, "management");
+        return management && cJSON_AddBoolToObject(item, "returned", returned) &&
+            (!returned || cJSON_AddStringToObject(item, "code", std::to_string(to_num(error)).c_str())) &&
+            cJSON_AddNumberToObject(item, "systemErrno", error_number) &&
+            cJSON_AddNumberToObject(management, "command", reply.command) &&
+            cJSON_AddNumberToObject(management, "status", reply.status) &&
+            cJSON_AddNumberToObject(management, "effects", reply.effects) &&
+            cJSON_AddStringToObject(management, "result", std::to_string(reply.result).c_str()) &&
+            cJSON_AddBoolToObject(management, "completed", reply.completed) &&
+            cJSON_AddBoolToObject(management, "hasHandle", reply.handle != 0);
+    };
+    if (!step("read", result.read_error, result.read_errno,
+              result.read_attempted, result.read_returned, result.read) ||
+        !step("close", result.close_error, result.close_errno,
+              result.close_attempted, result.close_returned, result.close)) return nullptr;
+    if (!result.diagnostic_available) return data;
+    const auto& value = result.observed;
+    const auto& record = value.record;
+    const auto hex = [](const uint8_t* bytes, char (&text)[33]) {
+        constexpr char digits[] = "0123456789abcdef";
+        for (size_t i = 0; i < 16; ++i) {
+            text[i * 2] = digits[bytes[i] >> 4];
+            text[i * 2 + 1] = digits[bytes[i] & 15];
+        }
+        text[32] = 0;
+    };
+    char generation[33], attempt[33];
+    hex(record.generation, generation);
+    hex(record.attempt, attempt);
+    cJSON* state = cJSON_AddObjectToObject(detail, "installation");
+    cJSON* host = state ? cJSON_AddObjectToObject(state, "host") : nullptr;
+    cJSON* disk = state ? cJSON_AddObjectToObject(state, "record") : nullptr;
+    if (!state || !host || !disk ||
+        !cJSON_AddNumberToObject(state, "magic", value.magic) ||
+        !cJSON_AddNumberToObject(state, "schema", value.schema) ||
+        !cJSON_AddNumberToObject(state, "bytes", value.bytes) ||
+        !cJSON_AddNumberToObject(state, "flags", value.flags) ||
+        !cJSON_AddStringToObject(state, "name", std::string(
+            reinterpret_cast<const char*>(value.name), sizeof(value.name)).c_str()) ||
+        !cJSON_AddStringToObject(host, "low", std::to_string(value.host.low).c_str()) ||
+        !cJSON_AddStringToObject(host, "high", std::to_string(value.host.high).c_str()) ||
+        !cJSON_AddStringToObject(state, "revision", std::to_string(value.revision).c_str()) ||
+        !cJSON_AddStringToObject(state, "device", std::to_string(value.device).c_str()) ||
+        !cJSON_AddStringToObject(state, "inode", std::to_string(value.inode).c_str()) ||
+        !cJSON_AddNumberToObject(disk, "magic", record.magic) ||
+        !cJSON_AddNumberToObject(disk, "schema", record.schema) ||
+        !cJSON_AddNumberToObject(disk, "bytes", record.bytes) ||
+        !cJSON_AddNumberToObject(disk, "active", record.active) ||
+        !cJSON_AddStringToObject(disk, "generation", generation) ||
+        !cJSON_AddStringToObject(disk, "attempt", attempt) ||
+        !cJSON_AddStringToObject(disk, "boot", std::string(record.boot,
+            strnlen(record.boot, sizeof(record.boot))).c_str()) ||
+        !cJSON_AddNumberToObject(disk, "publicationSource", record.publication_source) ||
+        !cJSON_AddNumberToObject(disk, "publicationPhase", record.publication_phase) ||
+        !cJSON_AddStringToObject(disk, "publicationCode", std::to_string(record.publication_code).c_str()) ||
+        !cJSON_AddNumberToObject(disk, "versionPublished", record.version_published)) return nullptr;
+    cJSON* stages = cJSON_AddArrayToObject(disk, "stages");
+    if (!stages) return nullptr;
+    for (const auto& stage : record.stages) {
+        OwnedJson item(cJSON_CreateObject());
+        if (!item || !cJSON_AddNumberToObject(item.get(), "flags", stage.flags) ||
+            !cJSON_AddStringToObject(item.get(), "code", std::to_string(stage.code).c_str()) ||
+            !cJSON_AddItemToArray(stages, item.get())) return nullptr;
+        (void)item.release();
+    }
+    return data;
+}
+
+void read_owner_installation_state(cJSON* root, KModErr& error) {
+    using namespace kernel_module;
+    // The entry is an ordinary Manager observation, never a Root/helper or Legacy request.
+    if (!maplesu_request_manager_mode() || getuid() == 0 || geteuid() != getuid() ||
+        maplesu::sdk_call_deadline_nanos() <= 0) {
+        error = KModErr::ERR_MODULE_PARAM;
+        mark_sdk_error(root, error, "A bounded ordinary Owner observation is required.");
+        return;
+    }
+    OwnerInstallationReadResult result;
+    RequestOwnerLifetimeToken existing;
+    result.borrowed_session = maplesu_request_owner_lifetime_capture(existing);
+    const int original_errno = errno;
+    if (!result.borrowed_session) {
+        // A failed capture also includes another caller's uncertain/invalid session.
+        // The local setter rejects any existing session, even when the mode is unchanged.
+        result.preflight_attempted = true;
+        errno = 0;
+        result.preflight_error = maplesu_request_set_auth_mode(RequestAuthMode::ManagerOwner);
+        result.preflight_errno = is_failed(result.preflight_error) ? errno : 0;
+    }
+    std::exception_ptr read_exception, close_exception;
+    if (!is_failed(result.preflight_error)) {
+        result.read_attempted = true;
+        errno = 0;
+        try {
+            result.read_error = maplesu_request_owner_installation(MAPLESU_INSTALLATION_READ, result.observed);
+            result.read_returned = true;
+        } catch (...) { read_exception = std::current_exception(); }
+        result.read_errno = !result.read_returned || is_failed(result.read_error) ? errno : 0;
+        result.read = maplesu_request_management_reply();
+        result.diagnostic_available = result.read_returned && is_ok(result.read_error) &&
+            result.read.completed && result.read.command == MAPLESU_REQUEST_INSTALLATION_STATE &&
+            !result.read.status && !result.read.effects && result.read.result == sizeof(result.observed) &&
+            result.observed.magic == MAPLESU_INSTALLATION_STATE_MAGIC &&
+            result.observed.schema == MAPLESU_INSTALLATION_STATE_SCHEMA &&
+            result.observed.bytes == sizeof(result.observed);
+        if (!result.borrowed_session) {
+            // Only this call's proven-empty local session can be cleaned up here,
+            // including CLOSE(0) after a lost OPEN or an exception in READ.
+            CleanupReceiptScope preserve_read;
+            result.close_attempted = true;
+            errno = 0;
+            try {
+                result.close_error = maplesu_request_owner_close();
+                result.close_returned = true;
+            } catch (...) { close_exception = std::current_exception(); }
+            result.close_errno = !result.close_returned || is_failed(result.close_error) ? errno : 0;
+            result.close = maplesu_request_management_reply();
+        }
+    }
+    error = is_failed(result.preflight_error) ? result.preflight_error : result.read_error;
+    if (result.read_returned && is_ok(error) && result.close_returned && is_failed(result.close_error))
+        error = result.close_error;
+    cJSON* data = nullptr;
+    try { data = write_owner_installation_read_result(root, result); }
+    catch (...) {
+        if (read_exception) std::rethrow_exception(read_exception);
+        if (close_exception) std::rethrow_exception(close_exception);
+        throw;
+    }
+    if (!data) authenticated_receipt_alloc(root, error);
+    if (read_exception) std::rethrow_exception(read_exception);
+    if (close_exception) std::rethrow_exception(close_exception);
+    errno = is_failed(result.preflight_error) ? result.preflight_errno :
+        is_failed(result.read_error) ? result.read_errno :
+        is_failed(result.close_error) ? result.close_errno : original_errno;
+    if (!data) return;
+    if (is_failed(error)) { mark_sdk_error(root, error, {}); return; }
+    if (!result.diagnostic_available) {
+        mark_bridge_error(root, kBridgeException, "MAPLESU_BRIDGE_INVALID_INSTALLATION_READ",
+            "The Owner read did not return a validated installation snapshot.");
+        return;
+    }
+    mark_authenticated_ok(root);
+}
+#endif
 
 cJSON* control_to_json(const maplesu::ModuleControlState& state) {
     OwnedJson data(cJSON_CreateObject());
@@ -1182,7 +1359,19 @@ Java_dev_maplesu_manager_runtime_ultra_bridge_NativeBridge_getInstalledEnvironme
         [&](cJSON* root, KModErr& err) {
         maplesu::sdk::MapleSUSdkVersion version{};
         err = maplesu::sdk::get_installed_maplesu_environment_version(version);
-        if (is_failed(err)) { mark_sdk_error(root, err, {}); return; }
+        if (is_failed(err)) {
+            mark_sdk_error(root, err, {});
+            // These version observations are final SDK results; child transport
+            // failures and unknown/PENDING results retain their uncertain state.
+            if (err == KModErr::ERR_MAPLESU_ENV_NOT_INSTALL ||
+                err == KModErr::ERR_MODULE_FILE_NOT_EXIST ||
+                err == KModErr::ERR_MODULE_READ_FILE ||
+                err == KModErr::ERR_MODULE_PARSE_VERSION) {
+                if (!cJSON_AddBoolToObject(root, "operationCompleted", true))
+                    authenticated_receipt_alloc(root, err);
+            }
+            return;
+        }
         OwnedJson data(cJSON_CreateObject());
         char text[32] = {0};
         std::snprintf(text, sizeof(text), "%u.%u.%u", version.major, version.minor, version.patch);
@@ -1379,6 +1568,58 @@ Java_dev_maplesu_manager_runtime_ultra_bridge_NativeBridge_probeManagerOwnerRoot
             !owner_root_command_succeeded(observed.close, MAPLESU_REQUEST_SESSION_CLOSE, MAPLESU_EFFECT_SESSION_CLOSED)) {
             mark_sdk_error(root, KModErr::ERR_MODULE_TEST_CHANNEL, "Owner Root credential proof is incomplete.");
         } else mark_ok(root);
+    });
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_maplesu_manager_runtime_ultra_bridge_NativeBridge_recoverImageCredentials(
+    JNIEnv* env, jclass, jbyteArray kernel) {
+    return guarded(env, "recover_image_credentials", [&](cJSON* root) {
+        if (!root) return;
+        if (!cJSON_IsNumber(cJSON_GetObjectItemCaseSensitive(root, "schemaVersion")) ||
+            !cJSON_IsString(cJSON_GetObjectItemCaseSensitive(root, "backend")) ||
+            !cJSON_IsNumber(cJSON_GetObjectItemCaseSensitive(root, "bridgeVersion")) ||
+            !cJSON_IsString(cJSON_GetObjectItemCaseSensitive(root, "operation")) ||
+            !cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(root, "ok"))) {
+            mark_bridge_error(root, kBridgeAlloc, "MAPLESU_BRIDGE_ALLOC", {});
+            return;
+        }
+        const jsize size = kernel == nullptr ? 0 : env->GetArrayLength(kernel);
+        if (size < 64 || size > 256 * 1024 * 1024) {
+            mark_bridge_error(root, kBridgeNullArgument, "MAPLESU_IMAGE_KERNEL_INVALID", {});
+            return;
+        }
+        std::vector<uint8_t> bytes(static_cast<size_t>(size));
+        env->GetByteArrayRegion(kernel, 0, size, reinterpret_cast<jbyte*>(bytes.data()));
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            mark_bridge_error(root, kBridgeException, "MAPLESU_IMAGE_KERNEL_READ_FAILED", {});
+            return;
+        }
+        const auto keys = maplesu::image_credentials(bytes.data(), bytes.size());
+        OwnedJson data(cJSON_CreateObject());
+        OwnedJson candidates(cJSON_CreateArray());
+        if (!data || !candidates) {
+            mark_bridge_error(root, kBridgeAlloc, "MAPLESU_BRIDGE_ALLOC", {});
+            return;
+        }
+        for (const auto& key : keys) {
+            OwnedJson candidate(cJSON_CreateString(key.c_str()));
+            if (!candidate || !cJSON_AddItemToArray(candidates.get(), candidate.get())) {
+                mark_bridge_error(root, kBridgeAlloc, "MAPLESU_BRIDGE_ALLOC", {});
+                return;
+            }
+            (void)candidate.release();
+        }
+        if (!attach_owned_json(data.get(), "credentials", candidates.release()) ||
+            !cJSON_AddBoolToObject(data.get(), "liveRootVerified", false) ||
+            !attach_owned_json(root, "data", data.release())) {
+            mark_bridge_error(root, kBridgeAlloc, "MAPLESU_BRIDGE_ALLOC", {});
+            return;
+        }
+        mark_authenticated_ok(root);
+        if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root, "ok")))
+            cJSON_DeleteItemFromObject(root, "data");
     });
 }
 
@@ -1805,6 +2046,20 @@ Java_dev_maplesu_manager_runtime_ultra_bridge_NativeBridge_getSuRuntimeStatus(JN
         mark_authenticated_ok(root);
     });
 }
+
+#if defined(MAPLESU_OWNER_INSTALLATION_READ_TEST)
+extern "C" JNIEXPORT jstring JNICALL
+Java_dev_maplesu_manager_runtime_OwnerInstallationReadAndroidTest_readOwnerInstallationState(JNIEnv* env, jclass) {
+    constexpr const char* operation = "read_owner_installation_state";
+    if (maplesu::bridge_request_auth_mode() != kernel_module::RequestAuthMode::ManagerOwner ||
+        !kernel_module::maplesu_request_manager_mode()) {
+        return guarded(env, operation, [&](cJSON* root) {
+            mark_sdk_error(root, KModErr::ERR_MODULE_PARAM, "An ordinary Owner session is required.");
+        });
+    }
+    return guarded_authenticated(env, operation, read_owner_installation_state);
+}
+#endif
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_dev_maplesu_manager_runtime_ultra_bridge_NativeBridge_clearSuAuthList(JNIEnv* env, jclass) {

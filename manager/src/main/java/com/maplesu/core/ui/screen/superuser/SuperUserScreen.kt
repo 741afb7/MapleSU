@@ -10,6 +10,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalContext
+import com.maplesu.core.R
+import com.maplesu.core.ui.component.OperationErrors
+import dev.maplesu.manager.runtime.ultra.UltraSdkLogging
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.maplesu.core.ui.LocalUiMode
@@ -26,6 +30,7 @@ fun SuperUserPager(
     bottomInnerPadding: Dp,
     isCurrentPage: Boolean = true,
 ) {
+    val context = LocalContext.current
     val viewModel = viewModel<SuperUserViewModel>()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val activeMode by produceState(ModeRuntime.active) {
@@ -62,6 +67,13 @@ fun SuperUserPager(
         }
         initialResumeHandled.value = true
         onPauseOrDispose {}
+    }
+
+    LaunchedEffect(isCurrentPage, uiState.error, uiState.blockedReason) {
+        if (isCurrentPage && (uiState.error != null || uiState.blockedReason != null)) {
+            val detail = listOfNotNull(uiState.blockedReason, uiState.error?.toString()).joinToString("\n")
+            OperationErrors.report(context.getString(R.string.superuser_operation_read), UltraSdkLogging.redact(detail))
+        }
     }
 
     val onSearchTextChange: (String) -> Unit = viewModel::updateSearchText

@@ -54,18 +54,18 @@ class UltraEnvironmentDiagnosticRedactionTest {
             environmentRecoveryAction(UltraEnvironmentProbe.State.Fault, false, false, false, false))
     }
 
-    @Test fun repairRecommendationsNeedCurrentExplicitFaultOrAbsenceAndRootEvidence() {
+    @Test fun repairLabelsUseCurrentEvidenceAndEveryOtherStateRetainsManualRecovery() {
         assertEquals(UltraEnvironmentRecoveryAction.REPAIR,
             environmentRecoveryAction(UltraEnvironmentProbe.State.Fault, false, true, false, false))
         assertEquals(UltraEnvironmentRecoveryAction.REPAIR,
             environmentRecoveryAction(UltraEnvironmentProbe.State.NotInstalled, true, true, false, false))
         for (state in listOf(UltraEnvironmentProbe.State.Running, UltraEnvironmentProbe.State.NoKey,
             UltraEnvironmentProbe.State.NotInstalled)) {
-            assertEquals(UltraEnvironmentRecoveryAction.NONE,
+            assertEquals(UltraEnvironmentRecoveryAction.RESTORE,
                 environmentRecoveryAction(state, false, true, false, false))
         }
         for ((diagnostic, hook) in listOf(true to false, false to true)) {
-            assertEquals(UltraEnvironmentRecoveryAction.NONE,
+            assertEquals(UltraEnvironmentRecoveryAction.REPAIR,
                 environmentRecoveryAction(UltraEnvironmentProbe.State.Fault, true, true, diagnostic, hook))
         }
     }

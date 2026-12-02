@@ -352,7 +352,7 @@ class UltraKernelManagerClaimCarrierTest {
         assertEquals(0x4143534d, word(anchor.replacement, 0))
         assertEquals(anchor.offset.toInt(), word(anchor.replacement, 8))
         assertEquals(12, word(anchor.replacement, 12))
-        assertEquals(128, word(anchor.replacement, 20))
+        assertEquals(0, word(anchor.replacement, 20)) // Keyless anchor has no panic/root-key locator.
         assertEquals(300, word(anchor.replacement, 24))
         assertEquals(304, word(anchor.replacement, 28))
         assertEquals(324, word(anchor.replacement, 48))

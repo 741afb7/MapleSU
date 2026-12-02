@@ -24,9 +24,12 @@ internal object UltraInitBootCatalog {
     fun availableKmis(filesDir: File, open: (String) -> InputStream): List<String> =
         componentEntries(open).map { it.kmi }.distinct().sorted()
 
-    fun resolveKmi(filesDir: File, open: (String) -> InputStream, kmi: String): UltraInitBootProducer.Artifact? {
+    fun resolveKmi(filesDir: File, open: (String) -> InputStream, kmi: String,
+        architecture: String? = null, pageSize: Int? = null, cfiMode: String? = null): UltraInitBootProducer.Artifact? {
         check(kmi.matches(Regex("android[0-9]+-[0-9]+\\.[0-9]+"))) { "ULTRA_INIT_KMI_INVALID:$kmi" }
-        val matches = componentEntries(open).filter { it.kmi == kmi }
+        val matches = componentEntries(open).filter { it.kmi == kmi &&
+            (architecture == null || it.architecture == architecture) &&
+            (pageSize == null || it.page == pageSize) && (cfiMode == null || it.cfi == cfiMode) }
         check(matches.size <= 1) { "ULTRA_INIT_KMI_COMPONENT_AMBIGUOUS:$kmi" }
         return matches.singleOrNull()?.let { loadComponent(filesDir, open, it) }
     }

@@ -39,10 +39,10 @@ class HomeEnvironmentInheritanceDisplayTest {
         assertFalse(safe.withHiddenFacts(HomeHiddenFacts(false, true)).showSafeModeBanner)
     }
 
-    @Test fun ultraSafeModeKeepsTheModuleListButHidesInstallation() {
+    @Test fun ultraSafeModeKeepsTheModuleListBannerAndInstallationAvailable() {
         val modules = com.maplesu.core.ui.screen.module.ModuleUiState(isUltra = true, isSafeMode = true)
         assertTrue(modules.recoveryOnly)
-        assertFalse(modules.installButtonVisible)
+        assertTrue(modules.installButtonVisible)
         assertFalse(modules.copy(isSafeMode = false).recoveryOnly)
         assertFalse(modules.copy(isUltra = false).recoveryOnly)
     }

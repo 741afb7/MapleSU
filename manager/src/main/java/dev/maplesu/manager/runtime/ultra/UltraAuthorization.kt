@@ -2,7 +2,11 @@ package dev.maplesu.manager.runtime.ultra
 
 import android.content.Context
 import android.util.Log
+import dev.maplesu.manager.modules.UltraRootKeyStore
 import dev.maplesu.manager.workmode.ModeRuntime
+import dev.maplesu.manager.workmode.WorkMode
+import dev.maplesu.manager.workmode.superuser.LiteImplantQuiesceGate
+import dev.maplesu.manager.workmode.ui.WorkModeSwitchSession
 
 object UltraAuthorization {
     private const val TAG = "MapleSUUltraAuth"
@@ -25,15 +29,11 @@ object UltraAuthorization {
 
     internal fun captureOwnerScope(context: Context, session: UltraRuntimeClient.ManagerOwnerIdentity,
                                    expectedCurrent: () -> Boolean): Scope? {
-        val observed = UltraEnvironmentProbe.currentSnapshot(context)
-        if (observed.managerOwnerIdentity != session) return null
+        if (session.fullUid != android.os.Process.myUid()) return null
         val scope = capture(context, null) {
-            expectedCurrent() && session.fullUid == android.os.Process.myUid() &&
-            UltraEnvironmentProbe.currentSnapshot(context).let {
-                it.managerOwnerIdentity == session
-            }
+            expectedCurrent() && session.fullUid == android.os.Process.myUid()
         } ?: return null
-        return Scope(scope.client, scope.current) { scope.cacheCurrent() && scope.current() }
+        return scope
     }
 
     private fun capture(context: Context, session: UltraBootSdkSession?,
@@ -43,32 +43,21 @@ object UltraAuthorization {
         val bootId = UltraEnvironmentAutoSetup.currentBootId()
         if (session != null && session.bootId != bootId) return@runCatching null
         val activation = ModeRuntime.activation
-        val observation = UltraEnvironmentProbe.currentSnapshot(app)
-        val observedOwner = observation.managerOwnerIdentity
-        val observedLegacy = observation.legacyCredentialFingerprint
         val sessionCurrent = UltraSdkSession.captureOwnerMarker(app)
-        val installationCurrent = UltraSdkCredentials.captureOwnerMarker(app)
-        val cacheCurrent = {
-            ModeRuntime.activation === activation && sessionCurrent() && installationCurrent() &&
-                UltraEnvironmentProbe.currentSnapshot(app).let {
-                    it.managerOwnerIdentity == observedOwner && it.legacyCredentialFingerprint == observedLegacy
-                }
-        }
+        val installationCurrent = UltraRootKeyStore.captureOwnerMarker(app)
         val current = {
-            expectedCurrent() && !Thread.currentThread().isInterrupted && cacheCurrent() && bootId != null &&
+            expectedCurrent() && !Thread.currentThread().isInterrupted &&
+                ModeRuntime.activation === activation && sessionCurrent() && installationCurrent() && bootId != null &&
                 UltraEnvironmentAutoSetup.currentBootId() == bootId
         }
-        val owner = when {
-            session != null -> UltraSdkSession.client(app, session)
-            observedOwner != null -> UltraRuntimeClient()
-            else -> UltraSdkCredentials.client(app, current)
-        }
+        val owner = if (session != null) UltraSdkSession.client(app, session) else UltraSdkCredentials.client(app)
         val client = owner.scoped(current)
-        if (current()) Scope(client, current, cacheCurrent) else null
+        if (current()) Scope(client, current, current) else null
     }.getOrNull()
 
-    /** Select the SDK owner, never the legacy root transport, even during a transient probe failure. */
-    fun isActive(context: Context): Boolean = UltraEnvironmentProbe.usesUltraBackend(context)
+    /** Select the authorization transport from explicit mode/removal state, not cached SDK health. */
+    fun isActive(context: Context): Boolean = ModeRuntime.active != WorkMode.KSU &&
+        !UltraSdkCredentials.suspended(context) && !UltraSdkCredentials.hookWithoutSdk(context)
 
     fun isLoaded(): Boolean = state.snapshot.loaded
 
@@ -204,57 +193,31 @@ object UltraAuthorization {
         context.packageManager.getPackagesForUid(uid)?.filter { isGranted(uid) }.orEmpty()
     }.getOrDefault(emptyList())
 
-    /** Missing userspace still gets its existing bounded setup; helper state never grants SU. */
+    /** Explicit authorization uses the SDK transaction without preparing an environment. */
     internal fun prepareExplicitMutation(context: Context): UltraAuthorizationAttempt.Preparation {
-        // The existing Hook authority may establish its first SDK session here.
-        if (dev.maplesu.manager.runtime.HookRootExecutor.production(context).available() &&
-            UltraSdkSession.current(context) == null) return prepareExplicitMutation(context, null)
         val scope = captureScope(context) ?: return UltraAuthorizationAttempt.Preparation(
             false, false, "BLOCKED", "SU_AUTH_SCOPE_CHANGED")
         return prepareExplicitMutation(context, scope)
     }
 
-    private fun prepareExplicitMutation(context: Context, scope: Scope?): UltraAuthorizationAttempt.Preparation {
-        val app = context.applicationContext
-        val current = scope?.current ?: { true }
-        if (!current()) return UltraAuthorizationAttempt.Preparation(
+    internal fun prepareExplicitMutation(context: Context, scope: Scope?): UltraAuthorizationAttempt.Preparation {
+        if (scope?.current?.invoke() == false) return UltraAuthorizationAttempt.Preparation(
             false, false, "BLOCKED", "SU_AUTH_SCOPE_CHANGED")
-        controlBlockedReason(app)?.let {
+        controlBlockedReason(context)?.let {
             return UltraAuthorizationAttempt.Preparation(false, false, "BLOCKED", it)
         }
-        var setupInvoked = false
-        return try {
-            val observed = UltraEnvironmentProbe.refresh(app, force = false)
-            (mutationBlockedReason(app) ?: "SU_AUTH_SCOPE_CHANGED".takeUnless { current() })?.let {
-                return UltraAuthorizationAttempt.Preparation(false, false, "BLOCKED", it)
-            }
-            val preparation = if (observed == UltraEnvironmentProbe.State.Unknown ||
-                observed == UltraEnvironmentProbe.State.NotInstalled) {
-                // The SDK validates existing copies/control; setup owns creating them.
-                // Its reconciliation calls only setGranted(), so this never recurses.
-                setupInvoked = true
-                val result = UltraEnvironmentAutoSetup.ensure(app, current)
-                UltraAuthorizationAttempt.Preparation(result.attempted, result.installed, result.reason)
-            } else UltraAuthorizationAttempt.Preparation(false, false, "STATE_$observed")
-            preparation.copy(blockedCode = mutationBlockedReason(app) ?:
-                "SU_AUTH_SCOPE_CHANGED".takeUnless { current() })
-        } catch (error: Exception) {
-            if (error is InterruptedException) Thread.currentThread().interrupt()
-            UltraAuthorizationAttempt.Preparation(if (setupInvoked) null else false,
-                if (setupInvoked) null else false,
-                "PREPARATION_FAILED:${error.javaClass.simpleName}",
-                blockedCode = if (Thread.currentThread().isInterrupted) "SU_AUTH_CANCELLED" else null)
-        }
+        return UltraAuthorizationAttempt.Preparation(false, false, "DIRECT_SDK")
     }
 
-    private fun mutationBlockedReason(context: Context): String? =
-        controlBlockedReason(context) ?: "SU_AUTH_ENVIRONMENT_FAULT".takeIf {
-            UltraEnvironmentProbe.isSafeMode(context)
-        }
+    private fun mutationBlockedReason(context: Context): String? = controlBlockedReason(context)
 
     private fun controlBlockedReason(context: Context): String? = when {
         Thread.currentThread().isInterrupted -> "SU_AUTH_CANCELLED"
-        else -> UltraEnvironmentAutoSetup.blockedReason(context)?.let { "SU_AUTH_BLOCKED:$it" }
+        LiteImplantQuiesceGate.isBlocked() -> "SU_AUTH_BLOCKED:QUIESCING"
+        UltraRootKeyStore.isSuspended(context) -> "SU_AUTH_BLOCKED:SUSPENDED"
+        WorkModeSwitchSession.executing -> "SU_AUTH_BLOCKED:SWITCH_PENDING"
+        ModeRuntime.active == WorkMode.KSU -> "SU_AUTH_BLOCKED:MODE_KSU"
+        else -> null
     }
 
 }

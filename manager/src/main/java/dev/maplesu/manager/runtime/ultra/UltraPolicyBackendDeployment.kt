@@ -35,6 +35,9 @@ internal object UltraPolicyBackendDeployment {
             val source = File(context.applicationInfo.nativeLibraryDir, "libmaplesu_policy_boot.so")
             val bytes = UltraPolicyBackendArtifact.read(source, expected, size)
             val receipt = client.publishPolicyBackend(expected, bytes)
+            if (!receipt.succeeded || receipt.string("sha256") != expected) runCatching {
+                UltraEnvironmentUpgrade.recordPreparationReceipt(context, preparationDiagnostic(receipt, client::decodeText))
+            }
             if (receipt.succeeded && receipt.string("sha256") == expected) null
             else "POLICY_BACKEND_PUBLICATION_FAILED"
         } catch (error: Exception) {

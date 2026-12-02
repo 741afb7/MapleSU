@@ -9,6 +9,24 @@ import org.junit.Test
 /** 探针 unknown 语义：native 不可用/版本不可读时不得造数据（02 §3.9、01 §2.7）。 */
 class KsuProbeMappingTest {
     @Test
+    fun aCompleteNativeAbsenceReplySettlesWithoutInventingKernelFacts() {
+        val absent = KsuNativeSnapshot.fromCurrentInfo(intArrayOf(-0x4B530001, 0, 0, 0))
+        assertEquals(false, KsuProbeMapping.normalStatus(absent))
+        assertEquals(KsuFacts(), KsuProbeMapping.from(absent))
+    }
+
+    @Test
+    fun onlyAnEmptyExplicitAbsenceReplyProvesTheNormalChannelAbsent() {
+        for (receipt in listOf(intArrayOf(-0x4B530001, 32650, 0, 0), intArrayOf(-0x4B530001, 0, 1, 0),
+            intArrayOf(-0x4B530001, 0, 0, 7), intArrayOf(-19, 0, 0, 0), intArrayOf(-13, 0, 0, 0), intArrayOf(-4, 0, 0, 0),
+            intArrayOf(-9, 0, 0, 0), intArrayOf(-25, 0, 0, 0))) {
+            val current = KsuNativeSnapshot.fromCurrentInfo(receipt)
+            assertEquals(null, KsuProbeMapping.normalStatus(current))
+            assertEquals(KsuFacts(), KsuProbeMapping.from(current))
+        }
+    }
+
+    @Test
     fun fastNormalProbeRequiresManagerOwnershipLikeFullDetection() {
         val owned = KsuNativeSnapshot(true, 32650, 7, true, true)
         assertEquals(true, KsuProbeMapping.normalStatus(owned))

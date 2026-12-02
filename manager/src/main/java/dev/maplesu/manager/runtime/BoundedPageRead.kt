@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.TimeUnit
@@ -43,39 +44,85 @@ internal object PageReadDeadline {
 internal class BoundedPageRead<T>(private val timeoutMillis: Long = 5_000L) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
-    private var inFlight: Deferred<T>? = null
-    private var activeKey: Any? = null
+    private class Flight<T>(val key: Any?, val generation: Long) {
+        lateinit var task: Deferred<T>
+        var readers = 0
+    }
+    private var inFlight: Flight<T>? = null
     private var generation = 0L
-    private var inFlightGeneration = 0L
 
     fun invalidate() { synchronized(lock) { generation++ } }
 
-    suspend fun read(key: Any?, query: suspend () -> T): T {
-        return try {
-            withContext(PageReadDeadline.context(timeoutMillis)) {
-                withTimeout(timeoutMillis) { readFresh(key, query) }
+    suspend fun read(key: Any?, retryIf: (T) -> Boolean = { false }, query: suspend () -> T): T =
+        withContext(PageReadDeadline.context(timeoutMillis)) {
+            val remaining = requireNotNull(PageReadDeadline.currentNanos()) - System.nanoTime()
+            if (remaining <= 0) throw TimeoutException("PAGE_QUERY_TIMEOUT:${timeoutMillis}ms")
+            try {
+                withTimeout(TimeUnit.NANOSECONDS.toMillis(remaining).coerceAtLeast(1L)) {
+                    readFresh(key, retryIf, query)
+                }
+            } catch (timeout: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                throw TimeoutException("PAGE_QUERY_TIMEOUT:${timeoutMillis}ms").apply { initCause(timeout) }
             }
-        } catch (error: TimeoutCancellationException) {
-            // An external cancellation remains cancellation, not a visible backend error.
-            currentCoroutineContext().ensureActive()
-            throw TimeoutException("PAGE_QUERY_TIMEOUT:${timeoutMillis}ms")
         }
+
+    private suspend fun queryWithRetry(flight: Flight<T>, retryIf: (T) -> Boolean, query: suspend () -> T): T {
+        val retryDelayMillis = minOf(100L, (timeoutMillis / 10).coerceAtLeast(1L))
+        val attemptMillis = (timeoutMillis / 3).coerceAtLeast(1L)
+        fun canRetry() = synchronized(lock) { flight.readers > 0 && flight.generation == generation } &&
+            requireNotNull(PageReadDeadline.currentNanos()) - System.nanoTime() >
+                TimeUnit.MILLISECONDS.toNanos(retryDelayMillis + 1L)
+        suspend fun awaitRetry(): Boolean {
+            if (!canRetry()) return false
+            delay(retryDelayMillis)
+            return canRetry()
+        }
+        repeat(3) { attempt ->
+            currentCoroutineContext().ensureActive()
+            try {
+                // The worker keeps ownership until JNI really exits. Native/HTTP reads
+                // consume this attempt's deadline; a late worker never overlaps a retry.
+                val result = withContext(PageReadDeadline.context(attemptMillis)) { query() }
+                if (!retryIf(result) || attempt == 2 || !awaitRetry()) return result
+            } catch (timeout: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                val error = TimeoutException("PAGE_QUERY_TIMEOUT:${attemptMillis}ms").apply { initCause(timeout) }
+                if (attempt == 2 || !awaitRetry()) throw error
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (error is InterruptedException) Thread.currentThread().interrupt()
+                if (!isTransientPageReadFailure(error) || attempt == 2 || !awaitRetry()) throw error
+            }
+        }
+        error("Page read attempts exhausted")
     }
 
-    private suspend fun readFresh(key: Any?, query: suspend () -> T): T {
+    private suspend fun readFresh(key: Any?, retryIf: (T) -> Boolean, query: suspend () -> T): T {
         while (true) {
-            val (pending, version) = synchronized(lock) {
-                val task = inFlight?.takeUnless { it.isCompleted }?.also {
-                    check(activeKey == key) { "PAGE_QUERY_CONTEXT_CHANGED" }
-                } ?: scope.async(PageReadDeadline.context(timeoutMillis), start = CoroutineStart.LAZY) { query() }.also {
-                    activeKey = key
-                    inFlight = it
-                    inFlightGeneration = generation
+            val pending = synchronized(lock) {
+                val flight = inFlight?.takeUnless { it.task.isCompleted } ?: Flight<T>(key, generation).also { next ->
+                    next.task = scope.async(PageReadDeadline.context(timeoutMillis), start = CoroutineStart.LAZY) {
+                        queryWithRetry(next, retryIf, query)
+                    }
+                    inFlight = next
                 }
-                task to inFlightGeneration
+                if (flight.key == key) flight.readers++
+                flight
             }
-            val result = pending.await()
-            if (synchronized(lock) { version == generation }) return result
+            if (pending.key != key) {
+                // A retired page can leave JNI in flight. Wait within this page's budget,
+                // then query its own scope without inheriting the old result or failure.
+                pending.task.join()
+                continue
+            }
+            try {
+                val result = pending.task.await()
+                if (synchronized(lock) { pending.generation == generation }) return result
+            } finally {
+                synchronized(lock) { pending.readers-- }
+            }
             // A completed write invalidated this observation. Reread within the same
             // page budget, after the old worker has finished, without replaying a write.
         }
@@ -87,9 +134,34 @@ internal suspend fun <T> BoundedPageRead<Result<T>>.readResult(
     key: Any?,
     query: suspend () -> Result<T>,
 ): Result<T> = try {
-    read(key, query)
+    read(key, retryIf = { result -> result.exceptionOrNull()?.let(::isTransientPageReadFailure) == true }, query = query)
 } catch (cancelled: CancellationException) {
     throw cancelled
 } catch (error: Exception) {
     Result.failure(error)
 }
+
+/** Structured read failures decide retry eligibility from their complete native receipt. */
+internal interface PageReadFailure {
+    val retryablePageRead: Boolean
+}
+
+/** Only transient read failures qualify; identity, cancellation and permanent errors retain their result. */
+internal fun isTransientPageReadFailure(error: Throwable): Boolean {
+    if (error is CancellationException || error is InterruptedException ||
+        terminalPageReadCode.containsMatchIn(error.message.orEmpty())) return false
+    if (error is PageReadFailure) return error.retryablePageRead
+    return error is TimeoutException || error is java.net.SocketTimeoutException ||
+        (error is java.io.InterruptedIOException && error.message in setOf("timeout", "deadline reached")) ||
+        isTransientPageReadCode(error.message) ||
+        error.cause?.takeUnless { it === error }?.let(::isTransientPageReadFailure) == true
+}
+
+internal fun isTransientPageReadCode(value: String?): Boolean =
+    !terminalPageReadCode.containsMatchIn(value.orEmpty()) && transientPageReadCode.containsMatchIn(value.orEmpty())
+
+private val terminalPageReadCode = Regex(
+    "(?:^|[^A-Z0-9_])(?:[A-Z0-9_]*_)?(?:CONTEXT_CHANGED|SCOPE_CHANGED|IDENTITY_CHANGED|ESTALE|SESSION_CLOSED|QUARANTINED|EINPROGRESS|PENDING|INTERRUPTED|CANCELLED)(?=$|[^A-Z0-9_])")
+
+private val transientPageReadCode = Regex(
+    "(?:^|[^A-Z0-9_])(?:[A-Z0-9_]*_)?(?:BUSY|EAGAIN|ETIMEDOUT|TIMEOUT|TIMED_OUT|DEADLINE_EXCEEDED)(?=$|[^A-Z0-9_])")

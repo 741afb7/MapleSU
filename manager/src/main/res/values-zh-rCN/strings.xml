@@ -455,4 +455,5 @@
     <string name="ultra_sdk_install_summary">完整安装随包 SDK，自动更新授权，期间可能重启设备。</string>
     <string name="ultra_sdk_install_action">安装 / 升级</string>
     <string name="ultra_sdk_install_submitted">已提交 SDK 安装，重启后将自动继续完成。</string>
+    <string name="su_retry_saved_authorization">重新应用已保存授权</string>
 </resources>

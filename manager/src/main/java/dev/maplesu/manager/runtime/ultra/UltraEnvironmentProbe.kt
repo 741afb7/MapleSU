@@ -114,15 +114,16 @@ object UltraEnvironmentProbe {
     fun isRunning(): Boolean = current() == State.Running
     fun isSafeMode(): Boolean = ModeRuntime.active != WorkMode.KSU && current() == State.Fault
     fun isSafeMode(context: Context): Boolean = usesUltraBackend(context) && currentSnapshot(context).state == State.Fault
-    fun usesUltraBackend(context: Context): Boolean = ModeRuntime.active != WorkMode.KSU &&
-        !UltraSdkCredentials.suspended(context) && !UltraSdkCredentials.hookWithoutSdk(context) &&
-        currentSnapshot(context).let { it.managerOwnerIdentity?.fullUid == Process.myUid() ||
-            it.legacyCredentialFingerprint != null }
+    fun usesUltraBackend(context: Context): Boolean = ModeRuntime.active == WorkMode.LITE &&
+        !UltraSdkCredentials.hookWithoutSdk(context)
 
     fun invalidateAvailability() = synchronized(lock) {
         revision++
-        publishSnapshot(if (snapshot.modeActivation === ModeRuntime.activation && snapshot.state == State.Fault)
-            snapshot.copy(observedAtElapsedMs = -1) else Snapshot())
+        // A failed command invalidates health, not the authenticated caller identity.
+        publishSnapshot(if (snapshot.modeActivation === ModeRuntime.activation) {
+            if (snapshot.state == State.Fault) snapshot.copy(observedAtElapsedMs = -1)
+            else Snapshot(managerOwnerIdentity = snapshot.managerOwnerIdentity, observedBootId = snapshot.observedBootId)
+        } else Snapshot())
     }
 
     fun requestRefresh(context: Context) {
@@ -149,9 +150,10 @@ object UltraEnvironmentProbe {
             ?: return Snapshot(detail = "ULTRA_PROBE_BOOT_UNAVAILABLE", modeActivation = activation)
         val removalCurrent = dev.maplesu.manager.modules.UltraRootKeyStore.captureOwnerMarker(app)
         fun current() = ModeRuntime.activation === activation &&
-            UltraEnvironmentAutoSetup.currentBootId() == boot && removalCurrent() &&
-            !UltraSdkCredentials.suspended(app)
-        return observeFreshIdentity(::current, { UltraRuntimeClient().queryManagerOwnerIdentity() }, activation)
+            UltraEnvironmentAutoSetup.currentBootId() == boot && removalCurrent()
+        return observeFreshIdentity(::current, { UltraRuntimeClient().queryManagerOwnerIdentity() }, activation,
+            installationKnown = { UltraEnvironmentUpgrade.installedKernelKnown(app) ||
+                UltraEnvironmentUpgrade.inProgress || UltraLegacyCredential.read(app) != null })
             .copy(observedBootId = boot)
     }
 
@@ -159,6 +161,7 @@ object UltraEnvironmentProbe {
         current: () -> Boolean,
         queryOwner: () -> UltraRuntimeClient.ManagerOwnerIdentityResult,
         activation: ModeActivation = ModeRuntime.activation,
+        installationKnown: () -> Boolean = { false },
     ): Snapshot {
         fun unknown(detail: String) = Snapshot(detail = detail, modeActivation = activation)
         fun allowed() = !Thread.currentThread().isInterrupted && current()
@@ -167,7 +170,13 @@ object UltraEnvironmentProbe {
             val observed = queryOwner()
             if (!allowed()) return unknown("ULTRA_PROBE_SCOPE_CHANGED")
             val owner = observed.identity?.takeIf { observed.receipt.succeeded && it.fullUid == Process.myUid() }
+            val channelAbsent = !observed.receipt.succeeded && observed.receipt.sdkError == "ERR_MODULE_NO_BOOT" &&
+                observed.receipt.sdkErrorCode == -19998 && observed.identity == null
+            val notInstalled = channelAbsent && !installationKnown()
+            if (!allowed()) return unknown("ULTRA_PROBE_SCOPE_CHANGED")
             Snapshot(
+                state = if (notInstalled) State.NotInstalled else State.Unknown,
+                kernelChannelAbsent = channelAbsent,
                 observedAtElapsedMs = SystemClock.elapsedRealtime(),
                 observedAtWallClockMs = System.currentTimeMillis(),
                 detail = observationDetail(observed.receipt, invalidIdentity = owner == null && observed.receipt.succeeded),
@@ -193,8 +202,7 @@ object UltraEnvironmentProbe {
         val removalCurrent = dev.maplesu.manager.modules.UltraRootKeyStore.captureOwnerMarker(app)
         fun current() = !Thread.currentThread().isInterrupted && ModeRuntime.activation === activation &&
             (fresh || ModeRuntime.active != WorkMode.KSU) && UltraEnvironmentAutoSetup.currentBootId() == boot &&
-            removalCurrent() && !UltraSdkCredentials.suspended(app) && !UltraSdkCredentials.hookWithoutSdk(app) &&
-            (!fresh || !UltraIdentityRecovery.blocked(app, freshIdentity = true))
+            removalCurrent()
         if (!current()) return unknown("ULTRA_PROBE_SCOPE_CHANGED")
         val expectedRevision = synchronized(lock) {
             if (!probeLock.tryLock()) return if (fresh) unknown("MAPLESU_SDK_BUSY") else currentSnapshot(app)
@@ -209,32 +217,23 @@ object UltraEnvironmentProbe {
             if (legacy != null) {
                 val legacyClient = UltraRuntimeClient().withLegacyCredential(legacy).scoped(::current)
                 val receipt = legacyClient.environmentState()
-                val rootVerified = current() && UltraIdentityRecovery.uid(legacyClient) == 0 && current()
-                val next = if (!receipt.succeeded) State.Unknown else when (receipt.string("state")) {
-                    "Running" -> State.Running
-                    "NotInstalled" -> State.NotInstalled
-                    "Fault" -> State.Fault
-                    else -> State.Unknown
+                val root = if (current()) legacyClient.runRootCommand("/system/bin/id -u") else null
+                val rootUid = root?.takeIf { it.succeeded }?.let {
+                    legacyClient.decodeText(it.string("result"))?.trim()?.toIntOrNull()
                 }
+                val measured = legacyHealthSnapshot(receipt, root, rootUid, legacy.fingerprint, activation)
+                    .copy(observedBootId = boot)
                 return synchronized(lock) {
                     if (expectedRevision != revision || !current() || !legacy.isCurrent(app))
                         return@synchronized unknown("ULTRA_PROBE_SCOPE_CHANGED")
                     snapshotBootId = boot
-                    publish(next, observationDetail(receipt), rootVerified,
-                        receipt.sdkError == "ERR_MODULE_NO_BOOT", activation = activation,
-                        sdkChannelAvailable = receipt.succeeded || rootVerified,
-                        legacyCredentialFingerprint = legacy.fingerprint)
+                    publishSnapshot(measured, activation)
+                    measured
                 }
             }
             if (!current()) return unknown("ULTRA_PROBE_SCOPE_CHANGED")
-            if (owner == null) return synchronized(lock) {
-                if (expectedRevision != revision || !current()) return@synchronized unknown("ULTRA_PROBE_SCOPE_CHANGED")
-                snapshotBootId = boot
-                publish(State.Unknown, observationDetail(ownerResult.receipt, invalidIdentity = ownerResult.receipt.succeeded), false,
-                    ownerResult.receipt.sdkError == "ERR_MODULE_NO_BOOT", activation = activation)
-            }
             val cached = if (fresh) null else currentSnapshot(app)
-            val sameOwner = cached?.managerOwnerIdentity == owner && snapshotBootId == boot
+            val sameOwner = owner != null && cached?.managerOwnerIdentity == owner && snapshotBootId == boot
             val age = cached?.let { SystemClock.elapsedRealtime() - it.observedAtElapsedMs } ?: Long.MAX_VALUE
             if (!force && cached != null && sameOwner &&
                 canReuse(cached.state, age, cached.kernelRootVerified || cached.kernelChannelAbsent) &&
@@ -271,15 +270,43 @@ object UltraEnvironmentProbe {
         "operation=${receipt.operation};sdkError=${receipt.sdkError};sdkErrorCode=${receipt.sdkErrorCode}" +
             if (invalidIdentity) ";identity=invalid_reply" else ""
 
+    internal fun legacyHealthSnapshot(
+        receipt: NativeReceipt,
+        root: NativeReceipt?,
+        rootUid: Int?,
+        credentialFingerprint: String,
+        activation: ModeActivation = ModeRuntime.activation,
+    ): Snapshot {
+        val rootVerified = root?.succeeded == true && rootUid == 0
+        val state = if (!receipt.succeeded) State.Unknown else when (receipt.string("state")) {
+            "Running" -> State.Running
+            "NotInstalled" -> State.NotInstalled
+            "Fault" -> State.Fault
+            else -> State.Unknown
+        }
+        return Snapshot(
+            state = state,
+            observedAtElapsedMs = SystemClock.elapsedRealtime(),
+            observedAtWallClockMs = System.currentTimeMillis(),
+            detail = observationDetail(receipt),
+            kernelRootVerified = rootVerified,
+            kernelChannelAbsent = receipt.sdkError == "ERR_MODULE_NO_BOOT",
+            modeActivation = activation,
+            sdkChannelAvailable = receipt.succeeded || rootVerified,
+            legacyCredentialFingerprint = credentialFingerprint,
+            rootProbeDetail = root?.raw?.takeUnless { rootVerified },
+        )
+    }
+
     internal fun healthSnapshot(
         receipt: NativeReceipt,
         root: ManagerOwnerRootResult?,
-        owner: UltraRuntimeClient.ManagerOwnerIdentity,
+        owner: UltraRuntimeClient.ManagerOwnerIdentity?,
         confirmed: UltraRuntimeClient.ManagerOwnerIdentity?,
         activation: ModeActivation = ModeRuntime.activation,
     ): Snapshot {
         val retained = confirmed ?: owner
-        val sameOwner = owner == confirmed
+        val sameOwner = owner != null && owner == confirmed
         val rootVerified = sameOwner && root?.proof?.owner == retained
         val state = if (!sameOwner || !receipt.succeeded) State.Unknown else when (receipt.string("state")) {
             "Running" -> State.Running
@@ -338,26 +365,4 @@ object UltraEnvironmentProbe {
                 previous.managerSuFailureDetail.takeIf { sameDiagnosticScope })
     }
 
-    private fun publish(state: State, detail: String?, kernelRootVerified: Boolean,
-                        kernelChannelAbsent: Boolean,
-                        ownerIdentity: UltraRuntimeClient.ManagerOwnerIdentity? = null,
-                        activation: ModeActivation = ModeRuntime.activation,
-                        sdkChannelAvailable: Boolean = false,
-                        legacyCredentialFingerprint: String? = null): Snapshot {
-        val observed = Snapshot(
-            state = state,
-            observedAtElapsedMs = SystemClock.elapsedRealtime(),
-            observedAtWallClockMs = System.currentTimeMillis(),
-            detail = detail,
-            kernelRootVerified = kernelRootVerified,
-            kernelChannelAbsent = kernelChannelAbsent,
-            managerOwnerIdentity = ownerIdentity,
-            sdkChannelAvailable = sdkChannelAvailable,
-            legacyCredentialFingerprint = legacyCredentialFingerprint,
-            modeActivation = activation,
-            observedBootId = snapshotBootId,
-        )
-        publishSnapshot(observed, activation)
-        return observed
-    }
 }

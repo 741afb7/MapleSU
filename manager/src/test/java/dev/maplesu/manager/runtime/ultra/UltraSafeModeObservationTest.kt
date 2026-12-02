@@ -100,7 +100,7 @@ class UltraSafeModeObservationTest {
             }
             assertTrue(home.value.showSafeModeBanner)
             assertTrue(modules.value.recoveryOnly)
-            assertFalse(modules.value.installButtonVisible)
+            assertTrue(modules.value.installButtonVisible)
         } finally {
             release.countDown()
             if (started.count == 0L) assertTrue(finished.await(2, TimeUnit.SECONDS))

@@ -30,8 +30,10 @@ public final class ProbeActivity extends Activity {
         new Thread(() -> {
             JSONObject result = new JSONObject();
             java.lang.Process child = null;
+            String expectation = null;
+            boolean suRequested = false;
             try {
-                String expectation = getIntent().getStringExtra("expect");
+                expectation = getIntent().getStringExtra("expect");
                 String operation = getIntent().getStringExtra("operation");
                 if (operation == null) operation = "observe";
                 result.put("operation", operation);
@@ -49,17 +51,30 @@ public final class ProbeActivity extends Activity {
                 if ("observe".equals(operation)) {
                     observeOwnProcess(result);
                 } else if ("su".equals(operation)) {
-                child = new ProcessBuilder("/system/bin/su", "-c",
-                    "id; cat /proc/$$/status; readlink /proc/$$/exe").redirectErrorStream(true).start();
+                suRequested = true;
+                result.put("expect", expectation).put("suExecStarted", false);
+                try {
+                    child = new ProcessBuilder("/system/bin/su", "-c",
+                        "id; cat /proc/$$/status; readlink /proc/$$/exe").redirectErrorStream(true).start();
+                } catch (java.io.IOException error) {
+                    recordSuStartFailure(result, error);
+                    throw error;
+                }
+                result.put("suExecStarted", true);
                 child.getOutputStream().close();
                 StringBuffer output = new StringBuffer();
+                java.util.concurrent.atomic.AtomicReference<java.io.IOException> readError =
+                    new java.util.concurrent.atomic.AtomicReference<>();
                 final java.lang.Process running = child;
                 Thread reader = new Thread(() -> {
                     try (java.io.InputStream stream = running.getInputStream()) {
                         byte[] buffer = new byte[1024];
                         for (int count; (count = stream.read(buffer)) >= 0; )
                             if (output.length() < 16384) output.append(new String(buffer, 0, count, StandardCharsets.UTF_8));
-                    } catch (java.io.IOException error) { output.append("\nREAD_ERROR:").append(error.getClass().getSimpleName()); }
+                    } catch (java.io.IOException error) {
+                        readError.set(error);
+                        output.append("\nREAD_ERROR:").append(error.getClass().getSimpleName());
+                    }
                 });
                 reader.start();
                 boolean finished = child.waitFor(15, TimeUnit.SECONDS);
@@ -69,23 +84,21 @@ public final class ProbeActivity extends Activity {
                 boolean root = code == 0 && output.toString().matches("(?s)^uid=0\\(.*");
                 result.put("exitCode", code).put("timedOut", !finished).put("outputComplete", !reader.isAlive());
                 result.put("suObservedRoot", root).put("output", output.toString());
-                JSONObject before = result.getJSONObject("before");
-                JSONObject after = new JSONObject(nativeIdentity());
-                boolean identity = Process.myUid() > 0 && before.toString().equals(after.toString()) &&
-                    before.getInt("uidError") == 0 && before.getInt("gidError") == 0 &&
-                    before.getInt("pointerBits") == (Process.is64Bit() ? 64 : 32);
-                for (int index = 0; index < 3; index++)
-                    identity &= before.getJSONArray("uids").getInt(index) == Process.myUid();
-                result.put("after", after).put("callerIdentityVerified", identity);
-                if ("allow".equals(expectation) || "deny".equals(expectation))
-                    result.put("expectationMet", identity && finished && !reader.isAlive() &&
-                        ("allow".equals(expectation) ? root : code != 0 && !root));
+                if (readError.get() != null)
+                    result.put("outputReadError", readError.get().toString());
                 } else throw new IllegalArgumentException("unknown operation");
             } catch (Exception error) {
                 try { result.put("probeError", error.getClass().getName() + ":" + error.getMessage()); }
                 catch (org.json.JSONException ignored) { }
             } finally {
                 if (child != null && child.isAlive()) child.destroyForcibly();
+                if (suRequested) {
+                    try { finishSuResult(result, expectation); }
+                    catch (Exception error) {
+                        try { result.put("identityError", error.toString()).put("expectationMet", false); }
+                        catch (org.json.JSONException ignored) { }
+                    }
+                }
             }
             String json = result.toString();
             try {
@@ -98,6 +111,37 @@ public final class ProbeActivity extends Activity {
             Log.i("MapleSuProbe", json);
             runOnUiThread(() -> text.setText(json));
         }, "ordinary-su-request").start();
+    }
+
+    private static void recordSuStartFailure(JSONObject result, java.io.IOException error) throws Exception {
+        JSONArray causes = new JSONArray();
+        for (Throwable cause = error; cause != null && causes.length() < 8; cause = cause.getCause())
+            causes.put(new JSONObject().put("class", cause.getClass().getName()).put("message", cause.getMessage()));
+        result.put("suStartError", causes).put("suObservedRoot", false);
+        // ProcessBuilder's fixed command failed before exec. Other startup errors stay probe failures.
+        if ("Cannot run program \"/system/bin/su\": error=2, No such file or directory".equals(error.getMessage()))
+            result.put("suStartErrno", 2).put("suStartErrnoSource", "PROCESSBUILDER_START_EXCEPTION")
+                .put("denialKind", "SU_EXEC_ENOENT");
+    }
+
+    private static void finishSuResult(JSONObject result, String expectation) throws Exception {
+        JSONObject before = result.getJSONObject("before");
+        JSONObject after = new JSONObject(nativeIdentity());
+        boolean identity = Process.myUid() > 0 && before.toString().equals(after.toString()) &&
+            before.getInt("uidError") == 0 && before.getInt("gidError") == 0 &&
+            before.getInt("pointerBits") == (Process.is64Bit() ? 64 : 32);
+        for (int index = 0; index < 3; index++)
+            identity &= before.getJSONArray("uids").getInt(index) == Process.myUid() &&
+                before.getJSONArray("gids").getInt(index) == Process.myUid();
+        result.put("after", after).put("callerIdentityVerified", identity);
+        boolean started = result.optBoolean("suExecStarted");
+        boolean complete = started && !result.has("probeError") && !result.has("outputReadError") &&
+            !result.optBoolean("timedOut", true) && result.optBoolean("outputComplete");
+        boolean root = result.optBoolean("suObservedRoot");
+        boolean entryUnavailable = !started && result.optInt("suStartErrno") == 2;
+        if ("allow".equals(expectation) || "deny".equals(expectation))
+            result.put("expectationMet", identity && ("allow".equals(expectation) ? complete && root :
+                entryUnavailable || complete && result.getInt("exitCode") != 0 && !root));
     }
 
     /** Explicit, bounded ordinary-application reads; no SU, SDK or subprocess. */

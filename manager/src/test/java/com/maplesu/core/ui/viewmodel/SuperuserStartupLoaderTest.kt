@@ -3,88 +3,74 @@ package com.maplesu.core.ui.viewmodel
 import dev.maplesu.manager.workmode.WorkMode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 class SuperuserStartupLoaderTest {
-    @Test
-    fun resolvedModesLoadTheirActualBackendWithoutWaiting() = runBlocking {
+    @Test fun resolvedModesLoadTheirActualBackend() = runBlocking {
         for (mode in WorkMode.entries) {
-            var waits = 0
             var loaded: WorkMode? = null
-            val loader = SuperuserStartupLoader({ mode }, { error("already resolved") })
-            assertTrue(loader.load({ waits++ }) { loaded = it })
-            assertEquals(0, waits)
+            val loader = SuperuserStartupLoader { mode }
+            assertTrue(loader.load { loaded = it })
             assertEquals(mode, loaded)
         }
     }
 
-    @Test
-    fun coldRequestWaitsWithoutCallingBackendThenAutomaticallyLoads() = runBlocking {
-        val activated = CompletableDeferred<WorkMode?>()
-        val events = mutableListOf<String>()
-        val loader = SuperuserStartupLoader({ null }, { activated.await() })
-        val job = launch(start = CoroutineStart.UNDISPATCHED) {
-            assertTrue(loader.load({ events += "waiting" }) { events += "backend:${it.name}" })
-        }
-        assertEquals(listOf("waiting"), events)
-        assertTrue(job.isActive)
-        activated.complete(WorkMode.LITE)
-        job.join()
-        assertEquals(listOf("waiting", "backend:LITE"), events)
+    @Test fun anUnknownModeImmediatelyReachesTheBackendWithoutInventingAMode() = runBlocking {
+        var reads = 0
+        val loader = SuperuserStartupLoader { null }
+        assertTrue(loader.load { mode -> reads++; assertNull(mode) })
+        assertEquals(1, reads)
     }
 
-    @Test
-    fun coldNormalActivationDoesNotFallBackToUltra() = runBlocking {
-        var loaded: WorkMode? = null
-        val loader = SuperuserStartupLoader({ null }, { WorkMode.KSU })
-        assertTrue(loader.load({}) { loaded = it })
-        assertEquals(WorkMode.KSU, loaded)
+    @Test fun eachExplicitRequestReadsTheCurrentModeOnce() = runBlocking {
+        var mode: WorkMode? = null
+        var modeReads = 0
+        val received = mutableListOf<WorkMode?>()
+        val loader = SuperuserStartupLoader { modeReads++; mode }
+        assertTrue(loader.load { received += it })
+        mode = WorkMode.KSU
+        assertTrue(loader.load { received += it })
+        assertEquals(listOf(null, WorkMode.KSU), received)
+        assertEquals(2, modeReads)
     }
 
-    @Test
-    fun unresolvedTimeoutIsNotACompletedEmptyListAndDoesNotReadBackend() = runBlocking {
+    @Test fun laterActivationDoesNotReplayAnAlreadyCompletedRequest() = runBlocking {
+        var mode: WorkMode? = null
         var calls = 0
-        val loader = SuperuserStartupLoader({ null }, { null })
-        assertFalse(loader.load({}) { calls++ })
-        assertEquals(0, calls)
-    }
-
-    @Test
-    fun requestAfterInitialTimeoutCanLoadNormally() = runBlocking {
-        var active: WorkMode? = null
-        var calls = 0
-        val loader = SuperuserStartupLoader({ active }, { null })
-        assertFalse(loader.load({}) { calls++ })
-        active = WorkMode.LITE
-        assertTrue(loader.load({ error("no longer waiting") }) { calls++ })
+        val loader = SuperuserStartupLoader { mode }
+        assertTrue(loader.load { calls++ })
+        mode = WorkMode.LITE
         assertEquals(1, calls)
     }
 
-    @Test
-    fun disposingWhileWaitingCancelsWithoutBackendWork() = runBlocking {
-        val activated = CompletableDeferred<WorkMode?>()
-        var calls = 0
-        val loader = SuperuserStartupLoader({ null }, { activated.await() })
+    @Test fun cancellingAnUnknownModeReadStopsItsLaterStages() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        var laterStages = 0
+        val loader = SuperuserStartupLoader { null }
         val job = launch(start = CoroutineStart.UNDISPATCHED) {
-            loader.load({}) { calls++ }
+            loader.load {
+                entered.complete(Unit)
+                awaitCancellation()
+                @Suppress("UNREACHABLE_CODE")
+                laterStages++
+            }
         }
+        entered.await()
         job.cancelAndJoin()
-        activated.complete(WorkMode.LITE)
         assertTrue(job.isCancelled)
-        assertEquals(0, calls)
+        assertEquals(0, laterStages)
     }
 
-    @Test
-    fun backendFailureIsNotReportedAsSuccessfulLoad() = runBlocking {
-        val expected = IllegalStateException("BACKEND_UNAVAILABLE")
-        val loader = SuperuserStartupLoader({ WorkMode.KSU }, { null })
-        val failure = runCatching { loader.load({}) { throw expected } }.exceptionOrNull()
-        assertTrue(failure === expected)
+    @Test fun backendFailureIsPreservedForResolvedAndUnknownModes() = runBlocking {
+        for (mode in listOf(null, WorkMode.LITE, WorkMode.KSU)) {
+            val expected = IllegalStateException("SDK_BACKEND_REJECTED:-19999")
+            val failure = runCatching { SuperuserStartupLoader { mode }.load { throw expected } }.exceptionOrNull()
+            assertSame(expected, failure)
+        }
     }
 }

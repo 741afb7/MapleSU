@@ -18,10 +18,20 @@ internal class UltraKernelDeploymentNamespace private constructor(private val na
         const val ANCHOR_VERSION = 4
         private const val MAGIC = 0x4e44534d
         private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        private const val LEGACY_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-        fun create(): UltraKernelDeploymentNamespace {
-            val random = SecureRandom()
-            return UltraKernelDeploymentNamespace(ByteArray(16) { ALPHABET[random.nextInt(ALPHABET.length)].code.toByte() })
+        fun create(): UltraKernelDeploymentNamespace = create(SecureRandom())
+
+        internal fun create(random: SecureRandom): UltraKernelDeploymentNamespace {
+            while (true) {
+                val name = ByteArray(16) { ALPHABET[random.nextInt(ALPHABET.length)].code.toByte() }
+                fun digit(index: Int) = LEGACY_ALPHABET.indexOf(name[index].toInt().toChar())
+                val length = (digit(1) - digit(0) + 62) % 62
+                // Leave enough locator digits without changing the directory prefix.
+                if (length in 7..34 && digit(2) % 2 == digit(15) % 2) {
+                    return UltraKernelDeploymentNamespace(name)
+                }
+            }
         }
 
         /** Retain an existing public directory name, without retaining its former credential. */

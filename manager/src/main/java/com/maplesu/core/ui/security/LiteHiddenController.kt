@@ -12,6 +12,7 @@ import dev.maplesu.manager.litehidden.LiteHiddenPolicy
 import dev.maplesu.manager.litehidden.LiteHiddenRateLimiter
 import dev.maplesu.manager.litehidden.LiteHiddenState
 import dev.maplesu.manager.litehidden.LiteHiddenStateReader
+import dev.maplesu.manager.litehidden.LiteHiddenStateRead
 import dev.maplesu.manager.litehidden.LiteHiddenTraceItem
 import dev.maplesu.manager.litehidden.LiteHiddenTracePolicy
 import dev.maplesu.manager.litehidden.LiteHiddenTraceResult
@@ -257,6 +258,12 @@ object LiteHiddenController {
         return result.state
     }
 
+    @Synchronized
+    internal fun queryReadState(): LiteHiddenStateRead {
+        val context = runCatching { ksuApp }.getOrNull()
+        return LiteHiddenStateReader.readOnce { RootExec.execute(context, it) }
+    }
+
     fun refresh(): LiteHiddenState = readState()
 
     /**
@@ -412,7 +419,7 @@ object LiteHiddenController {
                 failure = dev.maplesu.manager.litehidden.HiddenFailure.BACKEND_UNAVAILABLE,
             )
         }
-        if (LiteHiddenRuntime.currentState().isEffectivelyOn) {
+        if (LiteHiddenRuntime.currentState() == LiteHiddenState.ON) {
             return dev.maplesu.manager.litehidden.HiddenEnableResult(
                 success = false,
                 failure = dev.maplesu.manager.litehidden.HiddenFailure.VERIFY_FAILED,
@@ -423,12 +430,6 @@ object LiteHiddenController {
             return dev.maplesu.manager.litehidden.HiddenEnableResult(
                 success = false,
                 failure = dev.maplesu.manager.litehidden.HiddenFailure.INVALID_PORT,
-            )
-        }
-        if (!rootAvailableForLite()) {
-            return dev.maplesu.manager.litehidden.HiddenEnableResult(
-                success = false,
-                failure = dev.maplesu.manager.litehidden.HiddenFailure.ROOT_UNAVAILABLE,
             )
         }
         setPreferredPort(port)

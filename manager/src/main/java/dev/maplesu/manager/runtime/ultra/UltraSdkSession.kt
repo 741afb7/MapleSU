@@ -15,6 +15,7 @@ internal object UltraSdkSession {
     private const val PREFS = "maplesu-boot-sdk"
     private const val RECORD = "session"
     private const val BOOTSTRAP_SUBMITTED = "bootstrapSubmitted"
+    private val installReservations = UltraBootSdkReservations()
 
     /** Explicit startup path; availability/page reads never initialize a gateway. */
     fun bootstrap(context: Context, bootId: String): UltraBootSdkGateway.Result =
@@ -26,7 +27,7 @@ internal object UltraSdkSession {
         val hook = HookRootExecutor.production(context)
         val preferences = context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
         fun allowed() = isCurrent() && UltraEnvironmentAutoSetup.currentBootId() == bootId &&
-            !Thread.currentThread().isInterrupted && hook.available() &&
+            !Thread.currentThread().isInterrupted &&
             UltraEnvironmentAutoSetup.blockedReason(context, bootSession = true) == null
         if (!isCurrent()) return UltraBootSdkGateway.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
         val result = UltraBootSdkGateway.connect(preferences.all[BOOTSTRAP_SUBMITTED] == bootId,
@@ -57,7 +58,6 @@ internal object UltraSdkSession {
         if (!isCurrent() || Thread.currentThread().isInterrupted || UltraEnvironmentAutoSetup.currentBootId() != bootId ||
             UltraEnvironmentAutoSetup.blockedReason(context, bootSession = true) != null) return null
         val hook = HookRootExecutor.production(context)
-        if (!hook.available() || !isCurrent()) return null
         val result = hook.run(gatewayCommand(context, start = false))
         return if (result.ok && isCurrent() && UltraEnvironmentAutoSetup.currentBootId() == bootId)
             UltraBootSdkGateway.parse(result.output, bootId) else null
@@ -69,30 +69,23 @@ internal object UltraSdkSession {
         return saved.takeIf { it.current(UltraEnvironmentAutoSetup.currentBootId()) }
     }
 
-    internal fun captureOwnerMarker(context: Context): () -> Boolean {
-        val session = current(context)
+    internal fun captureOwnerMarker(@Suppress("UNUSED_PARAMETER") context: Context): () -> Boolean {
         val bootId = UltraEnvironmentAutoSetup.currentBootId()
         val activation = ModeRuntime.activation
-        return { UltraEnvironmentAutoSetup.currentBootId() == bootId && ModeRuntime.activation === activation &&
-            current(context)?.bootId == session?.bootId }
+        return { UltraEnvironmentAutoSetup.currentBootId() == bootId && ModeRuntime.activation === activation }
     }
 
     fun bind(context: Context, bootId: String, expectedKernelBase: String): Boolean =
         bind(context, bootId, expectedKernelBase) { true }
 
     @Synchronized
-    private fun bind(context: Context, bootId: String, expectedKernelBase: String,
+    private fun bind(context: Context, bootId: String, @Suppress("UNUSED_PARAMETER") expectedKernelBase: String,
                      isCurrent: () -> Boolean): Boolean {
         check(Looper.myLooper() != Looper.getMainLooper()) { "BOOT_SDK_BACKGROUND_THREAD_REQUIRED" }
         val candidate = UltraBootSdkSession.create(bootId) ?: return false
         fun allowed() = isCurrent() && candidate.current(UltraEnvironmentAutoSetup.currentBootId()) &&
             !Thread.currentThread().isInterrupted && UltraEnvironmentAutoSetup.blockedReason(context, bootSession = true) == null
         if (!allowed()) return false
-        val client = UltraRuntimeClient().scoped(::allowed)
-        if (!client.testBasics("Channel").succeeded) return false
-        val kernelBase = client.testBasics("KernelBase")
-        if (!kernelBase.succeeded || !UltraBootSdkGateway.kernelBaseMatches(
-            client.decodeText(kernelBase.string("info")), expectedKernelBase) || !allowed()) return false
         val previous = current(context)
         if (previous != null) return previous.bootId == bootId
         return context.ultraPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -113,30 +106,27 @@ internal object UltraSdkSession {
     internal fun ensure(context: Context, session: UltraBootSdkSession,
                         isCurrent: () -> Boolean): UltraBootSdkInstall.Result {
         check(Looper.myLooper() != Looper.getMainLooper()) { "BOOT_SDK_BACKGROUND_THREAD_REQUIRED" }
-        fun allowed() = isCurrent() && usable(context, session)
-        if (!allowed()) return UltraBootSdkInstall.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
-        val hook = HookRootExecutor.production(context).available()
-        if (!allowed()) return UltraBootSdkInstall.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
-        if (hook) {
-            val gateway = gateway(context, session.bootId, ::allowed)
-                ?: return UltraBootSdkInstall.Result(false, false,
-                    if (allowed()) "SDK_GATEWAY_UNAVAILABLE" else "SDK_IDENTITY_SCOPE_CHANGED")
-            if (!allowed()) return UltraBootSdkInstall.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
-            if (!gateway.ready || gateway.bootId != session.bootId)
-                return UltraBootSdkInstall.Result(false, false, "SDK_GATEWAY_IDENTITY_CHANGED")
-            if (!gateway.environment)
-                return UltraBootSdkInstall.Result(false, false, "SDK_ENVIRONMENT_ABI_UNAVAILABLE")
-        } else if (!session.installSubmitted) {
-            return UltraBootSdkInstall.Result(false, false, "SDK_GATEWAY_UNAVAILABLE")
+        val hadUnsubmittedCleanup = installReservations.hasPendingCleanup()
+        installReservations.retryPendingCleanup()?.let {
+            return UltraBootSdkInstall.Result(false, false, it)
         }
+        fun allowed() = isCurrent() && usable(context, session)
         if (!allowed()) return UltraBootSdkInstall.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
         val client = client(context, session).scoped(isCurrent)
         var preparationReason: String? = null
-        return UltraBootSdkInstall.ensure(session.installSubmitted, object : UltraBootSdkInstall.Port {
+        val preferences = context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
+        val original = preferences.all[RECORD] as? String
+            ?: return UltraBootSdkInstall.Result(false, false, "SDK_SESSION_ABSENT")
+        val alreadySubmitted = (!hadUnsubmittedCleanup && session.installSubmitted) ||
+            current(context)?.installSubmitted == true
+        val reservation = installReservations.reserve(object : UltraBootSdkReservations.Store {
+            override fun read() = preferences.all[RECORD] as? String
+            override fun write(value: String) = preferences.edit().putString(RECORD, value).commit()
+        }, original)
+        val receipts = mutableListOf<NativeReceipt>()
+        return UltraBootSdkInstall.ensure(alreadySubmitted, object : UltraBootSdkInstall.Port {
             override fun current() = allowed()
-            override fun channelVerified() = client.testBasics("Channel").succeeded
-            override fun kernelBaseVerified() = client.testBasics("KernelBase").succeeded
-            override fun environmentState(): String? = client.environmentState()
+            override fun environmentState(): String? = client.environmentState().also { receipts += it }
                 .takeIf { it.succeeded }?.string("state")
             override fun prepare(): Boolean {
                 if (!allowed()) return false
@@ -148,16 +138,19 @@ internal object UltraSdkSession {
                 }
                 return failure == null && allowed()
             }
-            override fun markSubmitted(): Boolean = allowed() &&
-                context.ultraPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                    .putString(RECORD, session.submitted().encode()).commit()
+            override fun markSubmitted(): Boolean = allowed() && reservation.markSubmitted()
+            override fun clearUnsubmitted() = reservation.clearUnsubmitted()
+            override fun receipts(): List<NativeReceipt> = receipts.toList()
             override fun submit() = client.installEnvironment("HotLoad", "").also { receipt ->
+                receipts += receipt
                 UltraSdkLogging.logSafely(if (receipt.succeeded) Log.INFO else Log.WARN,
                     "HotLoad operation=${receipt.operation} sdkError=${receipt.sdkError} code=${receipt.sdkErrorCode}")
             }
             override fun rootVerified() = UltraIdentityRecovery.uid(client) == 0
             override fun whitelistVerified(): Boolean {
                 val result = UltraSelfWhitelist.ensureCurrentAuthority(context, client, ::allowed)
+                receipts.addAll(listOfNotNull(result.receipt,
+                    result.readReceipt?.takeUnless { it === result.receipt }))
                 return result.succeeded
             }
             override fun managerSuVerified(): Boolean {
@@ -165,36 +158,38 @@ internal object UltraSdkSession {
                 return UltraSelfWhitelist.verifyExec(
                     current = ::allowed,
                     probe = { allowed() && su.rootUid() == 0 && allowed() },
-                    rootVerified = { UltraIdentityRecovery.uid(client) == 0 },
-                    refresh = { UltraSelfWhitelist.ensureCurrentAuthority(context, client, ::allowed).succeeded },
+                    refresh = { UltraSelfWhitelist.ensureCurrentAuthority(context, client, ::allowed)
+                        .also { result -> receipts.addAll(listOfNotNull(result.receipt,
+                            result.readReceipt?.takeUnless { it === result.receipt })) }.succeeded },
                 )
             }
             override fun moduleListVerified(): Boolean {
-                val receipt = client.moduleList()
+                val receipt = client.moduleList().also { receipts += it }
                 return receipt.succeeded && receipt.array("modules") != null
             }
         }).let { result ->
-            if (!allowed()) result.copy(ready = false, reason = "SDK_IDENTITY_SCOPE_CHANGED")
+            if (!allowed()) result.copy(ready = false, reason =
+                if (result.reason.contains(";cleanup=")) "${result.reason};scope=SDK_IDENTITY_SCOPE_CHANGED"
+                else "SDK_IDENTITY_SCOPE_CHANGED")
             else if (result.reason == "HOTLOAD_PREPARATION_FAILED" && preparationReason != null)
                 result.copy(reason = "${result.reason}:$preparationReason")
             else result
         }.also { UltraEnvironmentProbe.invalidateAvailability() }
     }
 
-    fun client(context: Context, session: UltraBootSdkSession = requireNotNull(current(context))): UltraRuntimeClient =
-        UltraRuntimeClient().scoped { usable(context, session) }
+    fun client(context: Context, @Suppress("UNUSED_PARAMETER") session: UltraBootSdkSession? = current(context)): UltraRuntimeClient =
+        UltraSdkCredentials.client(context)
 
     /** Ordinary-UID failure permits one guarded UID refresh, followed by a fresh exec. */
     fun verifyManagerSu(context: Context, session: UltraBootSdkSession, probe: () -> Boolean): Boolean {
         check(Looper.myLooper() != Looper.getMainLooper()) { "BOOT_SDK_BACKGROUND_THREAD_REQUIRED" }
         val client = client(context, session)
         return UltraSelfWhitelist.verifyExec(
-            current = { usable(context, session) && HookRootExecutor.production(context).available() },
+            current = { usable(context, session) },
             probe = probe,
-            rootVerified = { UltraIdentityRecovery.uid(client) == 0 },
             refresh = {
                 val refreshed = UltraSelfWhitelist.ensureCurrentAuthority(context, client) {
-                    usable(context, session) && HookRootExecutor.production(context).available()
+                    usable(context, session)
                 }
                 refreshed.succeeded
             },
@@ -220,32 +215,24 @@ internal object UltraSdkSession {
     }
 
     fun prepareRecovery(context: Context): Boolean =
-        current(context)?.let { usable(context, it) && client(context, it).queryManagerOwnerIdentity().succeeded } == true
+        current(context)?.let { usable(context, it) } == true
 }
 
-/** Current-installation fences carry only boot, activation and verified owner facts. */
+/** Caller lifecycle markers do not use cached SDK health or Owner observations. */
 internal object UltraSdkCredentials {
     fun captureOwnerMarker(context: Context): () -> Boolean {
         val app = context.applicationContext
         val boot = UltraEnvironmentAutoSetup.currentBootId()
         val activation = ModeRuntime.activation
-        val owner = UltraEnvironmentProbe.currentSnapshot().managerOwnerIdentity
         val removalCurrent = dev.maplesu.manager.modules.UltraRootKeyStore.captureOwnerMarker(app)
         return {
             !Thread.currentThread().isInterrupted && boot != null &&
                 UltraEnvironmentAutoSetup.currentBootId() == boot && ModeRuntime.activation === activation &&
-                removalCurrent() &&
-                UltraEnvironmentProbe.currentSnapshot().managerOwnerIdentity == owner
+                removalCurrent()
         }
     }
 
-    fun client(context: Context): UltraRuntimeClient {
-        val current = captureOwnerMarker(context)
-        val owner = UltraEnvironmentProbe.currentSnapshot(context).managerOwnerIdentity
-        val legacy = if (owner == null) UltraLegacyCredential.read(context) else null
-        val client = if (legacy == null) UltraRuntimeClient() else UltraRuntimeClient().withLegacyCredential(legacy)
-        return client.scoped(current)
-    }
+    fun client(@Suppress("UNUSED_PARAMETER") context: Context): UltraRuntimeClient = UltraRuntimeClient()
     fun client(context: Context, current: () -> Boolean): UltraRuntimeClient = client(context).scoped(current)
     fun hookWithoutSdk(context: Context): Boolean =
         HookRootExecutor.production(context).available() && UltraSdkSession.current(context) == null

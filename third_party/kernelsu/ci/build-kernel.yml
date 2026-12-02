@@ -1,7 +1,6 @@
 # MapleSU · kernelsu.ko 多 KMI CI 构建流水线（Normal + Ultra companion）
 #
-# 用法：CI 仓库里把本文件复制到 `.github/workflows/build-kernel.yml`（本仓当前无 `.github/`，
-# 且本子代理的写作用域是 third_party/kernelsu/**，故先落在 ci/ 下作为可复制交付物）。
+# 用法：将本文件复制到 `.github/workflows/build-kernel.yml` 后运行 workflow_dispatch。
 #
 # 设计约束：
 #   * 固定 upstream commit（f4603d14…，官方 CI #5545）+ 固定补丁序列；

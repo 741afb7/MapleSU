@@ -419,14 +419,14 @@ class ModuleViewModel(
             moduleListReadScope = null
             _uiState.update { it.withModuleReadContextReset() }
         }
-        // T10（D4）：运行环境未接线时**不取**列表。旧实现先取一次，撞上
-        // Unresolved/Unavailable 就把 loadError + hasLoaded 一起置位 ⇒ 永久空态。
-        when (val decision = startupGate.onLoadRequested()) {
-            ModuleLoadDecision.Fetch -> Unit
-            is ModuleLoadDecision.Wait -> {
-                _uiState.update { it.withModulePending(decision.reason) }
-                awaitEnvironmentWiring(decision.reason)
-                return
+        if (ModeRuntime.active == WorkMode.KSU) {
+            when (val decision = startupGate.onLoadRequested()) {
+                ModuleLoadDecision.Fetch -> Unit
+                is ModuleLoadDecision.Wait -> {
+                    _uiState.update { it.withModulePending(decision.reason) }
+                    awaitEnvironmentWiring(decision.reason)
+                    return
+                }
             }
         }
         // Invalidate before cancellation: the old finally may run immediately.
@@ -640,7 +640,7 @@ class ModuleViewModel(
 
     fun toggleModule(module: Module) {
         val current = _uiState.value.modules.firstOrNull { it.id == module.id } ?: return
-        if (!current.canToggle || current.remove) return
+        if (current.remove || !current.id.startsWith("maplesu:") && !current.canToggle) return
         runModuleOperation(
             module = current,
             failureMessage = if (current.enabled) R.string.module_failed_to_disable else R.string.module_failed_to_enable,

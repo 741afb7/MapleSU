@@ -10,6 +10,7 @@ import dev.maplesu.manager.workmode.TestFixtures
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.workmode.detect.ModeState
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
@@ -37,26 +38,22 @@ class WebUiModulesTest {
         assertTrue(ModeRuntime.activate(mode, "webui-boot", ActivationSource.BOOT_DETECTION))
     }
 
-    private class Repository : ModuleRepository {
+    private class Repository(
+        private val read: suspend () -> Result<List<Module>> = { Result.success(emptyList()) },
+    ) : ModuleRepository {
         var reads = 0
         override suspend fun getModules(): Result<List<Module>> {
             reads++
-            return Result.success(emptyList())
+            return read()
         }
         override suspend fun checkUpdate(module: Module) = Result.success(ModuleUpdateInfo.Empty)
     }
 
-    @Test fun coldStaticWebUiWaitsForNormalActivationAndWiringBeforeReadingModules() = runBlocking {
+    @Test fun unknownModeReadsModulesImmediatelyWithoutWaitingForActivation() = runBlocking {
         val repository = Repository()
-        val pending = async(start = CoroutineStart.UNDISPATCHED) { loadWebUiModules(repository) }
-        assertEquals(0, repository.reads)
-        assertFalse(pending.isCompleted)
-        activate(WorkMode.KSU)
-        assertEquals(0, repository.reads)
-        assertFalse(pending.isCompleted)
-        ModuleBackendPorts.ksuFactory = { error("readiness must not execute the backend") }
-        assertTrue(withTimeout(1_000) { pending.await() }.isSuccess)
+        assertTrue(withTimeout(1_000) { loadWebUiModules(repository) }.isSuccess)
         assertEquals(1, repository.reads)
+        assertNull(ModeRuntime.active)
     }
 
     @Test fun knownUltraModeReadsImmediatelyWithoutWaitingForNormal() = runBlocking {
@@ -66,21 +63,26 @@ class WebUiModulesTest {
         assertEquals(1, repository.reads)
     }
 
-    @Test fun failedNormalWiringLeavesAVisibleFailureWithoutReadingAStaleBackend() = runBlocking {
+    @Test fun failedNormalWiringStillCallsTheRepositoryAndPreservesItsRealFailure() = runBlocking {
         activate(WorkMode.KSU)
-        val repository = Repository()
-        val pending = async(start = CoroutineStart.UNDISPATCHED) { loadWebUiModules(repository) }
         ModuleBackendPorts.markWiringFailed("TEST_WIRING_FAILED")
-        assertTrue(withTimeout(1_000) { pending.await() }.isFailure)
-        assertEquals(0, repository.reads)
+        val expected = IllegalStateException("SDK_REJECTED:-19999")
+        val repository = Repository { Result.failure(expected) }
+        val result = withTimeout(1_000) { loadWebUiModules(repository) }
+        assertSame(expected, result.exceptionOrNull())
+        assertEquals(1, repository.reads)
     }
 
-    @Test fun closingTheWebUiCancelsReadinessWithoutStartingRootOrReadingModules() = runBlocking {
-        val repository = Repository()
+    @Test fun closingTheWebUiCancelsTheActualRepositoryReadAndRunsItsCleanup() = runBlocking {
+        var cleaned = false
+        val repository = Repository {
+            try { awaitCancellation() } finally { cleaned = true }
+        }
         val pending = async(start = CoroutineStart.UNDISPATCHED) { loadWebUiModules(repository) }
+        assertEquals(1, repository.reads)
         pending.cancelAndJoin()
         assertTrue(pending.isCancelled)
-        assertEquals(0, repository.reads)
+        assertTrue(cleaned)
         assertNull(ModeRuntime.active)
     }
 }

@@ -40,12 +40,12 @@ internal object ManagerGrantFailureFixture {
         folder = File(System.getProperty("java.io.tmpdir"), "maplesu-manager-grant-fixture")
     }
 
-    fun client(current: () -> Boolean = { true },
+    fun client(@Suppress("UNUSED_PARAMETER") current: () -> Boolean = { true },
                runner: (String) -> SuExecResult? = { error("Unexpected Root submission") }): UltraRuntimeClient =
         (unsafe.allocateInstance(UltraRuntimeClient::class.java) as UltraRuntimeClient).also { client ->
-            for ((name, value) in mapOf("rootCommands" to RootScriptRunner(runner), "identityCurrent" to current)) {
-                UltraRuntimeClient::class.java.getDeclaredField(name).apply { isAccessible = true }.set(client, value)
-            }
+            UltraRuntimeClient::class.java.getDeclaredField("rootCommands").apply {
+                isAccessible = true
+            }.set(client, RootScriptRunner(runner))
         }
 
     fun scope(client: UltraRuntimeClient, current: () -> Boolean = { true }) =
@@ -108,7 +108,7 @@ class SuperuserManagerGrantFailureTest {
     @Test fun aScopeChangedDuringSnapshotNeverAttachesThePreviousAuthorityFailure() {
         var current = true
         var calls = 0
-        val client = ManagerGrantFailureFixture.client(current = { current }) { command ->
+        val client = ManagerGrantFailureFixture.client { command ->
             calls++
             current = false
             ManagerGrantFailureFixture.reply(command,

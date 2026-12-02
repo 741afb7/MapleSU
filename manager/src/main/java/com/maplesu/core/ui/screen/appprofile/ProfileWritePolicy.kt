@@ -47,5 +47,5 @@ internal fun <T> profileWriteRecovered(
     submitted: T?,
     readback: T?,
     deliveryConfirmed: Boolean?,
-): Boolean = deliveryConfirmed == true && readback != null && (write == null || write.succeeded ||
+): Boolean = write?.sessionDrainPending != true && deliveryConfirmed == true && readback != null && (write == null || write.succeeded ||
     ((write.decisionCommitted || write.pendingApply || write.commitUnknown) && readback == submitted))

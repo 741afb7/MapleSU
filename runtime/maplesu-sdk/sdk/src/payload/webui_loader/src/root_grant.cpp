@@ -2,6 +2,8 @@
 #include "root_grant.h"
 #include "module_err_def.h"
 #include "maplesu/compat/native_module_abi.h"
+#include "maplesu_request_private.h"
+#include <cstring>
 #include <string>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -19,5 +21,13 @@ long long acquire_legacy_root(const char* credential) {
     volatile char* bytes = exec_path.data();
     for (size_t i = 0; i < exec_path.size(); ++i) bytes[i] = 0;
     return acquire_root();
+}
+long long acquire_module_credential(char (&credential)[49]) {
+    maplesu_legacy_module_credential_v3 record{};
+    const auto result = kernel_module::maplesu_request_owner_legacy_module_credential(record);
+    if (is_ok(result)) std::memcpy(credential, record.credential, sizeof(credential));
+    volatile char* bytes = record.credential;
+    for (size_t i = 0; i < sizeof(record.credential); ++i) bytes[i] = 0;
+    return static_cast<long long>(result);
 }
 }

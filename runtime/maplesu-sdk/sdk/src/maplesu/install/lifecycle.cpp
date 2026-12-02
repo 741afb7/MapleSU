@@ -37,7 +37,6 @@ extern "C" long maplesu_installer_result_open(int, int[2]);
 extern "C" long maplesu_installer_result_parent(pid_t, int, int[2]);
 extern "C" void maplesu_installer_result_worker(int[2]);
 extern "C" int maplesu_installer_result_complete(int[2], const char*, int);
-extern "C" KModErr maplesu_prepare_su_exec_directory(const char*);
 
 namespace maplesu::install {
 namespace {
@@ -359,7 +358,7 @@ core::err_t collect_installation_result(compat::InstallerChannel& pipe) {
     const int saved = errno;
     pipe.close();
     int child_status = 0;
-    const pid_t waited = maplesu_wait_environment_child(pipe.child_pid(), &child_status);
+    const pid_t waited = pipe.wait(&child_status);
     if (succeeded(error) && (waited != pipe.child_pid() ||
         !WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0))
         return static_cast<core::err_t>(-21002);
@@ -400,11 +399,9 @@ core::err_t install_environment(DeploymentMode mode,
             // reconcile that partial environment, but never initialize an absent one.
             if (mode == DeploymentMode::Refresh && version_error == compat::kInstallerEnvironmentAbsent)
                 return version_error;
-            const bool need_install =
-                (mode == DeploymentMode::Boot) || (mode == DeploymentMode::Refresh) ||
-                (mode == DeploymentMode::HotLoad && installed_version != kSdkVersionText);
-
-            if (need_install) {
+            // A version string is not the helper's installation identity.
+            // Explicit deployment republishes and commits before helper startup.
+            {
                 err = compat::installer_create_directories();
                 if (failed(err)) return err;
 
@@ -471,14 +468,6 @@ core::err_t install_environment(DeploymentMode mode,
                 }
             }
 
-            if (!need_install && kernel_module::maplesu_request_owner_mode()) {
-                std::string system_directory;
-                err = static_cast<core::err_t>(storage::current_system_directory(system_directory));
-                if (failed(err)) return err;
-                err = static_cast<core::err_t>(maplesu_prepare_su_exec_directory(system_directory.c_str()));
-                if (failed(err)) return err;
-            }
-
             if (mode != DeploymentMode::Refresh) {
                 err = static_cast<core::err_t>(worker->root());
                 if (failed(err)) return err;
@@ -528,21 +517,12 @@ core::err_t install_environment(DeploymentMode mode,
                 if (failed(err)) return err;
             }
 
-            if (need_install) {
-                err = compat::installer_commit_version(installation);
-                if (failed(err)) return err;
-            }
+            err = compat::installer_commit_version(installation);
+            if (failed(err)) return err;
 
             if (mode != DeploymentMode::Refresh) {
-                if (need_install) {
-                    err = compat::installer_prepare_bootstrap_state();
-                    if (failed(err)) return err;
-                } else {
-                    err = compat::installer_reset_duplicate();
-                    if (failed(err)) return err;
-                    err = compat::installer_reset_safe();
-                    if (failed(err)) return err;
-                }
+                err = compat::installer_prepare_bootstrap_state();
+                if (failed(err)) return err;
             }
 
             // Do not inherit the installation mutation lock into a detached helper.
@@ -710,7 +690,7 @@ core::err_t installed_version(Version& out_ver) {
     const bool text_read = pipe.read_text(version_text);
     if (succeeded(err) && !text_read) err = compat::kInstallerReadText;
     int child_status = 0;
-    const pid_t waited = maplesu_wait_environment_child(pipe.child_pid(), &child_status);
+    const pid_t waited = pipe.wait(&child_status);
     if (succeeded(err) && (waited != pipe.child_pid() ||
                            !WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0)) {
         err = static_cast<core::err_t>(-21002);

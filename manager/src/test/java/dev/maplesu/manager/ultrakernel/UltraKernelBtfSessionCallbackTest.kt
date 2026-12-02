@@ -8,7 +8,8 @@ class UltraKernelBtfSessionCallbackTest {
     private val prefix = 0xe866e2f4.toInt()
     private fun fixture(memberOffset: Int = 16, parameterIsFile: Boolean = true,
         selectDestination: Int = 21, logicalDestination: Int = 10,
-        validGuard: Boolean = true): Pair<ByteArray, UltraKernelKallsymsTable> {
+        validGuard: Boolean = true, stackFailure: Boolean = false,
+        returningFailure: Boolean = false): Pair<ByteArray, UltraKernelKallsymsTable> {
         val strings = ByteArrayOutputStream().apply { write(0) }
         fun name(value: String): Int = strings.size().also { strings.write(value.toByteArray()); strings.write(0) }
         val intName = name("int")
@@ -18,6 +19,7 @@ class UltraKernelBtfSessionCallbackTest {
         val readName = name("read")
         val iterName = name("read_iter")
         val callerName = name("vfs_read")
+        val failureName = name(if (returningFailure) "returning_error" else "__stack_chk_fail")
         val body = ByteArrayOutputStream()
         fun word(value: Int) { repeat(4) { body.write(value ushr (it * 8) and 255) } }
         fun record(label: Int, kind: Int, value: Int, count: Int = 0, vararg extra: Int) {
@@ -31,6 +33,8 @@ class UltraKernelBtfSessionCallbackTest {
         record(0, 13, 1, 1, 0, if (parameterIsFile) 7 else 1) // 6: caller/callback prototype
         record(0, 2, 2) // 7: file pointer
         record(callerName, 12, 6) // 8: vfs_read
+        record(0, 13, 0) // 9: void(void)
+        record(failureName, 12, 9) // 10: stack failure handler
         val typeBytes = body.toByteArray()
         val stringBytes = strings.toByteArray()
         val btf = 512
@@ -50,10 +54,18 @@ class UltraKernelBtfSessionCallbackTest {
         code(108, 0xd4200000.toInt() or ((0x8000 or (17 shl 5) or 8) shl 5))
         code(112, 0xd63f0100.toInt())
         code(116, 0xd65f03c0.toInt())
+        if (stackFailure || returningFailure) {
+            code(60, UltraKernelA64.encodeBCond(UltraKernelA64.EQ, 60, 192))
+            code(192, UltraKernelA64.encodeBl(192, 232))
+            code(196, UltraKernelA64.encodeB(196, 68)) // Adjacent cold block; no fallthrough from __stack_chk_fail.
+            code(232, 0xd4200000.toInt())
+        }
         listOf(0x0001EB9F, 24, 0, typeBytes.size, typeBytes.size, stringBytes.size).forEachIndexed { at, value -> code(btf + at * 4, value) }
         typeBytes.copyInto(raw, btf + 24); stringBytes.copyInto(raw, btf + 24 + typeBytes.size)
         val names = hashMapOf("__start_BTF" to btf, "_stext" to 4, "_etext" to 256,
-            "vfs_read" to 64, "caller_end" to 128)
+            "vfs_read" to if (stackFailure || returningFailure) 60 else 64,
+            "caller_end" to if (stackFailure || returningFailure) 204 else 128,
+            (if (returningFailure) "returning_error" else "__stack_chk_fail") to 232)
         val constructor = UltraKernelKallsymsTable::class.java.declaredConstructors.single { it.parameterCount == 15 }
         constructor.isAccessible = true
         val symbols = constructor.newInstance(raw.size, 0L, 0L, names.size, names, emptyMap<String, List<Int>>(),
@@ -83,5 +95,11 @@ class UltraKernelBtfSessionCallbackTest {
     }
     @Test fun `missing native type guard is rejected`() {
         assertThrows(UltraKernelGenerateException::class.java) { typeids(fixture(validGuard = false)) }
+    }
+    @Test fun `stack canary failure has no live fallthrough into the next cold block`() {
+        assertEquals(setOf(prefix), typeids(fixture(stackFailure = true)))
+    }
+    @Test fun `a returning error handler keeps its real fallthrough and untyped pointer is rejected`() {
+        assertThrows(UltraKernelGenerateException::class.java) { typeids(fixture(returningFailure = true)) }
     }
 }

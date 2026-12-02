@@ -31,7 +31,7 @@ compile_argv = ['g++', '-std=c++17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                 '-I/repo/runtime/maplesu-sdk/sdk/include', '-I/repo/runtime/maplesu-sdk/include',
                 '/repo/runtime/tests/ultra_helper_readback_transport_test.cpp',
                 '/repo/runtime/tests/ultra_sdk_deadline_scope_host.cpp', '-Wl,--wrap=pipe2',
-                '-Wl,--wrap=write', '-Wl,--wrap=open', '-Wl,--wrap=fstat', '-Wl,--wrap=lstat',
+                '-Wl,--wrap=write', '-Wl,--wrap=open', '-Wl,--wrap=fstat', '-Wl,--wrap=lstat', '-Wl,--wrap=getresuid',
                 '-pthread', '-lrt', '-o', 'helper-transport']
 records = []
 for label, argv in [('compile', compile_argv), *[(f'run-{case}', ['./helper-transport', str(case)]) for case in range(10)]]:

@@ -1,7 +1,6 @@
 package dev.maplesu.manager.workmode.ui
 
 import android.content.Context
-import android.widget.Toast
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
@@ -11,6 +10,9 @@ import dev.maplesu.manager.liteweb.RecoveryWebUiState
 import dev.maplesu.manager.liteweb.UltraEnvLiteWebDaemon
 import dev.maplesu.manager.litehidden.HttpHiddenDaemonProbe
 import dev.maplesu.manager.runtime.RootBackend
+import dev.maplesu.manager.runtime.BoundedPageRead
+import dev.maplesu.manager.runtime.isTransientPageReadCode
+import dev.maplesu.manager.liteweb.RecoveryWebUiStatus
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -19,10 +21,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.maplesu.core.R
 import com.maplesu.core.ksuApp
+import com.maplesu.core.ui.component.OperationErrors
 import com.maplesu.core.ui.screen.host.HostPickerPolicy
 import com.maplesu.core.ui.screen.host.HiddenOperationProgress
 import dev.maplesu.manager.litehidden.HiddenCardPhase
 import dev.maplesu.manager.litehidden.HiddenFailure
+import dev.maplesu.manager.litehidden.HiddenStepResult
+import dev.maplesu.manager.runtime.ultra.UltraSdkLogging
+import dev.maplesu.manager.workmode.ModeRuntime
 import dev.maplesu.manager.litehidden.HiddenModePolicy
 import dev.maplesu.manager.litehidden.LiteHiddenState
 import kotlinx.coroutines.Dispatchers
@@ -33,13 +39,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 独立隐藏设置页的 IO/命令驱动（仅 LITE；一个主按钮 + 宿主选择）。
  *
  * 流程：点「开启隐藏模式」→ 打开「选择寄生应用」→ 选宿主 → 二次确认（宿主/端口/复制链接）
- * → 激活事务 → 分步回显。失败一律 fail-closed（保持未隐藏 + 显示具体原因），不假装成功。
- * 解除寄生：恢复宿主 so / 撤销 su_auth / 停 daemon 三步结果分别展示。
+ * → 激活事务 → 真实状态读回。实际失败统一通过公告样式弹窗呈现。
+ * 解除寄生保留恢复宿主 so / 撤销 su_auth / 停 daemon 的独立结果。
  */
 class LiteHiddenViewModel : ViewModel() {
 
@@ -53,10 +61,17 @@ class LiteHiddenViewModel : ViewModel() {
     private val hostIcons = mutableMapOf<String, ImageBitmap>()
 
     private var hostLoadJob: Job? = null
-    private var hostRequest = 0L
+    @Volatile private var hostRequest = 0L
     private var refreshJob: Job? = null
+    private val hiddenStateReads = BoundedPageRead<HiddenPageSnapshot>()
+    private val webUiStatusReads = BoundedPageRead<RecoveryWebUiStatus>()
+    private val hostCandidateReads = BoundedPageRead<HostCandidateResult>()
     private var webUiStatusJob: Job? = null
-    private var webUiStatusRevision = 0L
+    @Volatile private var webUiStatusRevision = 0L
+    private val portSaveMutex = Mutex()
+    private var portSaveJob: Job? = null
+    @Volatile private var portEditRevision = 0L
+    private var savedPortText: String? = null
     private val completedOperationDurations = mutableMapOf<String, Long>()
     private val webUiControl = RecoveryWebUiControl {
         dev.maplesu.manager.runtime.RootExec.execute(ksuApp, it)
@@ -84,19 +99,28 @@ class LiteHiddenViewModel : ViewModel() {
             statusRes = R.string.ui_polish_hidden_reading) }
         refreshJob = viewModelScope.launch {
             val revision = webUiStatusRevision
+            val portRevision = portEditRevision
+            val portWriteActive = portSaveJob?.isActive == true
+            var readFailure: Throwable? = null
             try {
                 webUiStatusJob?.join()
                 val mode = dev.maplesu.manager.workmode.ModeRuntime.active
                     ?: dev.maplesu.manager.workmode.ModeRuntime.awaitActivated(5_000L)
-                val snapshot = withContext(Dispatchers.IO) {
-                    runCatching {
+                val activation = ModeRuntime.activation
+                val snapshot = runCatching {
+                    hiddenStateReads.read(listOf(activation, revision, Any()),
+                        retryIf = { isTransientPageReadCode(it.failure) }) {
+                        check(ModeRuntime.activation === activation && revision == webUiStatusRevision) {
+                            "PAGE_QUERY_CONTEXT_CHANGED"
+                        }
+                        var failure: String? = null
                         val state = when (mode) {
                             dev.maplesu.manager.workmode.WorkMode.LITE ->
-                                LiteHiddenRuntimeProxy.readState()
+                                LiteHiddenRuntimeProxy.queryReadState().also { failure = it.failure }.state
 
                             // B 也一样：读不到就说"未知"，不要用 isEnabled()（读失败 → false）冒充"未开启"。
                             dev.maplesu.manager.workmode.WorkMode.KSU -> when (
-                                runCatching { com.maplesu.core.ui.security.Stealth.state() }.getOrNull()
+                                com.maplesu.core.ui.security.Stealth.state()
                             ) {
                                 com.maplesu.core.ui.security.Stealth.State.ON -> LiteHiddenState.ON
                                 com.maplesu.core.ui.security.Stealth.State.OFF -> LiteHiddenState.OFF
@@ -111,29 +135,36 @@ class LiteHiddenViewModel : ViewModel() {
                             cachedUrl = if (mode == dev.maplesu.manager.workmode.WorkMode.LITE && state != LiteHiddenState.UNKNOWN)
                                 LiteHiddenRuntimeProxy.webUiRecoveryLink() else null,
                             activeHost = if (mode == dev.maplesu.manager.workmode.WorkMode.LITE) LiteHiddenRuntimeProxy.activeHostPackage() else "",
+                            failure = failure,
                         )
-                    }.getOrElse { error ->
-                        if (error is CancellationException) throw error
-                        HiddenPageSnapshot(LiteHiddenState.UNKNOWN, 18427, null, "")
                     }
+                }.getOrElse { error ->
+                    if (error is CancellationException) throw error
+                    readFailure = error
+                    HiddenPageSnapshot(LiteHiddenState.UNKNOWN, 18427, null, "")
                 }
-                if (revision != webUiStatusRevision) return@launch
+                if (ModeRuntime.activation !== activation || revision != webUiStatusRevision) return@launch
                 val ui = _uiState.value
                 if (ui.hostPicker.visible || ui.deactivate.visible || ui.preparingLink ||
                     ui.stoppingWebUi) return@launch
+                if (mode == dev.maplesu.manager.workmode.WorkMode.LITE)
+                    com.maplesu.core.ui.security.LiteHiddenRuntime.update(snapshot.state)
                 if (!ui.webUiLinkAvailable) webUiToken = tokenOf(snapshot.cachedUrl)
+                readFailure?.let { reportFailure(R.string.lite_hidden_title, failureDetail("HIDDEN_STATE_READ_FAILED", error = it)) }
                 val status = LiteHiddenStatusPolicy.status(snapshot.state)
+                val applyPort = readFailure == null && !portWriteActive && portRevision == portEditRevision && portSaveJob?.isActive != true
+                if (applyPort) savedPortText = snapshot.port.toString()
                 _uiState.update {
                     it.copy(
-                        // 事实陈述：只有明确 ON 才显示"已开启"；UNKNOWN 显示"状态未知（读取失败）"。
+                        // Only an observed ON state may close this page.
                         status = status,
                         statusRes = LiteHiddenStatusPolicy.statusRes(snapshot.state),
-                        // 只有明确 ON 才让整页消失；UNKNOWN 留页并写清"读取失败"（否则用户永远看不到原因）。
+                        // Unknown observations retain the page and its real operation entry.
                         hidden = status == LiteHiddenStatus.ON,
                         phase = HiddenCardPhase.UNHIDDEN,
-                        portText = if (it.webUiLinkAvailable) it.portText else snapshot.port.toString(),
-                        portValid = if (it.webUiLinkAvailable) it.portValid else HiddenModePolicy.validatePort(snapshot.port.toString()).valid,
-                        webUiLink = if (it.webUiLinkAvailable) it.webUiLink else previewLinkFor(snapshot.port.toString()),
+                        portText = if (it.webUiLinkAvailable || !applyPort) it.portText else snapshot.port.toString(),
+                        portValid = if (it.webUiLinkAvailable || !applyPort) it.portValid else HiddenModePolicy.validatePort(snapshot.port.toString()).valid,
+                        webUiLink = if (it.webUiLinkAvailable || !applyPort) it.webUiLink else previewLinkFor(snapshot.port.toString()),
                         failureRes = null,
                         activeHost = snapshot.activeHost,
                     )
@@ -147,16 +178,23 @@ class LiteHiddenViewModel : ViewModel() {
     }
 
     /** Read the listener itself; the legacy RootService is a different process. */
-    fun refreshWebUiStatus() {
+    fun refreshWebUiStatus(reportErrors: Boolean = false) {
         val ui = _uiState.value
         if (webUiStatusJob?.isActive == true || ui.checkingState || ui.stoppingWebUi || ui.preparingLink ||
             ui.hostPicker.isRunning || ui.deactivate.running) return
         val revision = webUiStatusRevision
+        val activation = ModeRuntime.activation
         _uiState.update { it.copy(checkingWebUi = true) }
         webUiStatusJob = viewModelScope.launch {
             try {
-                val status = withContext(Dispatchers.IO) { webUiControl.status() }
-                if (revision != webUiStatusRevision) return@launch
+                val status = webUiStatusReads.read(listOf(activation, revision, Any()),
+                    retryIf = { isTransientPageReadCode(it.error) }) {
+                    check(ModeRuntime.activation === activation && revision == webUiStatusRevision) {
+                        "PAGE_QUERY_CONTEXT_CHANGED"
+                    }
+                    webUiControl.status()
+                }
+                if (ModeRuntime.activation !== activation || revision != webUiStatusRevision) return@launch
                 _uiState.update {
                     val running = status.state == RecoveryWebUiState.RUNNING
                     it.copy(webUiState = status.state, checkingWebUi = false,
@@ -164,11 +202,21 @@ class LiteHiddenViewModel : ViewModel() {
                         recoveryLinkSaved = it.recoveryLinkSaved && running,
                         confirmStopWebUi = it.confirmStopWebUi && running)
                 }
+                if (reportErrors && status.state == RecoveryWebUiState.UNKNOWN && status.error.isNotBlank()) {
+                    reportFailure(R.string.webui_control_title, status.error)
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (reportErrors && revision == webUiStatusRevision) {
+                    reportFailure(R.string.webui_control_title, failureDetail("WEBUI_STATUS_FAILED", error = error))
+                }
             } finally {
                 if (revision == webUiStatusRevision) _uiState.update { it.copy(checkingWebUi = false) }
             }
         }
     }
+
+    fun retryWebUiStatus() = refreshWebUiStatus(reportErrors = true)
 
     private fun invalidateWebUiStatusRead() {
         webUiStatusRevision++
@@ -207,6 +255,11 @@ class LiteHiddenViewModel : ViewModel() {
                     it.copy(stoppingWebUi = false, confirmStopWebUi = false, webUiState = status.state,
                         webUiStopFailed = !stopped, webUiLinkAvailable = false, recoveryLinkSaved = false)
                 }
+                if (!stopped) reportFailure(R.string.webui_control_stop, status.error.ifBlank { "STOP_VERIFY_FAILED" })
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                _uiState.update { it.copy(webUiStopFailed = true) }
+                reportFailure(R.string.webui_control_stop, failureDetail("WEBUI_STOP_FAILED", error = error))
             } finally {
                 _uiState.update { it.copy(stoppingWebUi = false, confirmStopWebUi = false, webUiStopProgress = null) }
             }
@@ -219,6 +272,7 @@ class LiteHiddenViewModel : ViewModel() {
         val port: Int,
         val cachedUrl: String?,
         val activeHost: String,
+        val failure: String? = null,
     )
 
     // ── 开启：选择寄生应用 ────────────────────────────────────────────────
@@ -278,20 +332,29 @@ class LiteHiddenViewModel : ViewModel() {
 
     private fun loadHosts() {
         val request = ++hostRequest
+        val activation = ModeRuntime.activation
         hostLoadJob?.cancel()
         hostLoadJob = viewModelScope.launch {
-            val card = _uiState.value
-            val (result, blocker) = withContext(Dispatchers.IO) {
-                val blocked = runCatching { LiteHiddenRuntimeProxy.canEnable(HiddenModePolicy.validatePort(card.portText)) }
-                    .getOrDefault(HiddenFailure.UNKNOWN)
-                val hosts = if (blocked != null) null else runCatching { LiteHiddenRuntimeProxy.hostCandidates(context()) }.getOrNull()
-                hosts to blocked
-            }
-            if (request != hostRequest || !_uiState.value.hostPicker.visible) return@launch
+            var loadError: Throwable? = null
+            val result = runCatching {
+                hostCandidateReads.read(listOf(activation, request),
+                    retryIf = { isTransientPageReadCode(it.code) }) {
+                    check(ModeRuntime.activation === activation && request == hostRequest) {
+                        "PAGE_QUERY_CONTEXT_CHANGED"
+                    }
+                    LiteHiddenRuntimeProxy.hostCandidates(context())
+                }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                loadError = it
+            }.getOrNull()
+            if (ModeRuntime.activation !== activation || request != hostRequest ||
+                !_uiState.value.hostPicker.visible) return@launch
             if (result == null || !result.ok) {
-                val failure = blocker ?: result?.failure ?: HiddenFailure.HOST_SCAN_FAILED
+                val failure = result?.failure ?: HiddenFailure.HOST_SCAN_FAILED
                 _uiState.update { it.copy(hostPicker = HostPickerPolicy.loadFailed(it.hostPicker,
                     failure.wire, LiteHiddenRuntimeProxy.failureMessageRes(failure))) }
+                reportFailure(R.string.host_picker_title, failureDetail(result?.code?.ifBlank { failure.wire } ?: failure.wire, error = loadError))
                 return@launch
             }
             hostIcons.clear()
@@ -329,27 +392,21 @@ class LiteHiddenViewModel : ViewModel() {
                 failureRes = null,
                 checkingWebUi = false,
                 hostPicker = HostPickerPolicy.startRunning(it.hostPicker,
-                    beginOperation("activate:$host", R.string.lite_hidden_step_webui_ping)),
+                    beginOperation("activate:$host", R.string.host_picker_running)),
             )
         }
         viewModelScope.launch {
-            val ready = withContext(Dispatchers.IO) {
-                val token = tokenOf(card.webUiLink)
-                runCatching { token != null && HttpHiddenDaemonProbe().ping(port, token) }
-                    .onFailure { if (it is CancellationException) throw it }.getOrDefault(false)
+            var activationError: Throwable? = null
+            val result = withContext(Dispatchers.IO) {
+                runCatching { LiteHiddenRuntimeProxy.activate(host, port) }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        activationError = it
+                    }.getOrNull()
             }
-            val result = if (ready) {
-                _uiState.update { it.copy(hostPicker = it.hostPicker.copy(
-                    progress = it.hostPicker.progress?.copy(stageRes = R.string.host_picker_running))) }
-                withContext(Dispatchers.IO) {
-                    runCatching { LiteHiddenRuntimeProxy.activate(host, port) }
-                        .onFailure { if (it is CancellationException) throw it }.getOrNull()
-                }
-            } else null
             if (result != null && result.success) {
                 rememberCompletedOperation("activate:$host", _uiState.value.hostPicker.progress)
                 tokenOf(result.recoveryUrl)?.let { webUiToken = it }
-                Toast.makeText(ksuApp, R.string.lite_hidden_enabled, Toast.LENGTH_LONG).show()
                 _uiState.update {
                     it.copy(
                         status = LiteHiddenStatus.ON,
@@ -366,7 +423,9 @@ class LiteHiddenViewModel : ViewModel() {
             }
             val failure = result?.failure ?: HiddenFailure.UNKNOWN
             val res = LiteHiddenRuntimeProxy.failureMessageRes(failure)
-            Toast.makeText(ksuApp, res, Toast.LENGTH_LONG).show()
+            reportFailure(R.string.lite_hidden_confirm_enable,
+                ksuApp.getString(res) + "\n" + failureDetail(result?.code?.ifBlank { failure.wire } ?: failure.wire,
+                    result?.steps.orEmpty(), activationError))
             // 失败 ≠ 已知关闭：按运行时真实状态写文案（UNKNOWN 就说"状态未知"，不冒充"未开启"）。
             val failedState = LiteHiddenRuntimeProxy.currentState()
             val failedStatus = LiteHiddenStatusPolicy.status(failedState)
@@ -423,15 +482,18 @@ class LiteHiddenViewModel : ViewModel() {
                 webUiLinkAvailable = false, recoveryLinkSaved = false)
         }
         viewModelScope.launch {
+            var deactivationError: Throwable? = null
             val result = withContext(Dispatchers.IO) {
                 runCatching { LiteHiddenRuntimeProxy.deactivate(host) }
-                    .onFailure { if (it is CancellationException) throw it }.getOrNull()
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        deactivationError = it
+                    }.getOrNull()
             }
             val ok = result?.success == true
             val failure = result?.failure ?: HiddenFailure.DEACTIVATE_FAILED
             if (ok) {
                 rememberCompletedOperation("deactivate:$host", _uiState.value.deactivate.progress)
-                Toast.makeText(ksuApp, R.string.lite_hidden_deactivate_ok, Toast.LENGTH_LONG).show()
                 _uiState.update {
                     it.copy(
                         status = LiteHiddenStatus.OFF,
@@ -450,7 +512,11 @@ class LiteHiddenViewModel : ViewModel() {
                 return@launch
             }
             val res = LiteHiddenRuntimeProxy.failureMessageRes(failure)
-            Toast.makeText(ksuApp, res, Toast.LENGTH_LONG).show()
+            reportFailure(R.string.lite_hidden_deactivate,
+                ksuApp.getString(res) + "\n" + failureDetail(result?.code?.ifBlank { failure.wire } ?: failure.wire,
+                    result?.steps.orEmpty(), deactivationError) +
+                    "\nfailedStep=${result?.failedStep.orEmpty()} retryableStep=${result?.retryableStep.orEmpty()}" +
+                    "\nhostSoRestored=${result?.hostSoRestored} suAuthRevoked=${result?.suAuthRevoked} daemonStopped=${result?.daemonStopped}")
             _uiState.update {
                 it.copy(
                     deactivate = HostPickerPolicy.deactivateFinished(
@@ -473,6 +539,8 @@ class LiteHiddenViewModel : ViewModel() {
         if (_uiState.value.preparingLink || _uiState.value.stoppingWebUi || _uiState.value.hostPicker.visible) return
         val digits = text.filter { it.isDigit() }.take(5)
         val input = HiddenModePolicy.validatePort(digits)
+        val revision = ++portEditRevision
+        val activation = ModeRuntime.activation
         _uiState.update {
             it.copy(
                 portText = digits,
@@ -485,8 +553,27 @@ class LiteHiddenViewModel : ViewModel() {
             )
         }
         if (input.valid && input.value != null) {
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching { LiteHiddenRuntimeProxy.setPreferredPort(input.value) }
+            portSaveJob = viewModelScope.launch {
+                portSaveMutex.withLock {
+                    if (revision != portEditRevision || activation !== ModeRuntime.activation) return@withLock
+                    val previousPort = savedPortText
+                    val (rollback, result) = withContext(Dispatchers.IO) {
+                        val persisted = previousPort ?: runCatching { LiteHiddenRuntimeProxy.preferredPort().toString() }
+                            .onFailure { if (it is CancellationException) throw it }.getOrNull()
+                        if (revision != portEditRevision || activation !== ModeRuntime.activation) return@withContext null
+                        persisted to runCatching { LiteHiddenRuntimeProxy.setPreferredPort(input.value) }
+                            .onFailure { if (it is CancellationException) throw it }
+                    } ?: return@withLock
+                    if (activation !== ModeRuntime.activation) return@withLock
+                    if (result.getOrDefault(false)) {
+                        savedPortText = digits
+                    } else if (revision == portEditRevision) {
+                        if (rollback != null) _uiState.update { it.copy(portText = rollback, portValid = true,
+                            webUiLink = previewLinkFor(rollback)) }
+                        reportFailure(R.string.lite_hidden_webui_port,
+                            failureDetail("PORT_SAVE_FAILED", error = result.exceptionOrNull()))
+                    }
+                }
             }
         }
     }
@@ -507,6 +594,7 @@ class LiteHiddenViewModel : ViewModel() {
             try {
                 var stage = "config"
                 var failure = "LITEWEB_PREPARE_FAILED"
+                var preparationError: Throwable? = null
                 val prepared = withContext(Dispatchers.IO) {
                     runCatching {
                         val controller = LiteWebAdminController(ksuApp)
@@ -559,11 +647,13 @@ class LiteHiddenViewModel : ViewModel() {
                     }.onFailure {
                         if (it is kotlinx.coroutines.CancellationException) throw it
                         failure = "LITEWEB_PREPARE_EXCEPTION_${it.javaClass.simpleName}"
+                        preparationError = it
                     }.getOrNull()
                 }
                 if (prepared == null) {
                     // Record only fixed stage/code fields, never URLs, tokens or root output.
                     android.util.Log.w("MapleSUHidden", "recovery-link stage=$stage code=$failure")
+                    reportFailure(R.string.ui_polish_link_prepare, "stage=$stage\n" + failureDetail(failure, error = preparationError))
                     _uiState.update { it.copy(preparingLink = false, linkFailure = true,
                         webUiState = RecoveryWebUiState.UNKNOWN,
                         webUiLinkAvailable = false, recoveryLinkSaved = false) }
@@ -572,7 +662,13 @@ class LiteHiddenViewModel : ViewModel() {
                 }
                 val (link, port) = prepared
                 webUiToken = tokenOf(link)
-                withContext(Dispatchers.IO) { LiteHiddenRuntimeProxy.setPreferredPort(port) }
+                val portSaved = withContext(Dispatchers.IO) {
+                    runCatching { LiteHiddenRuntimeProxy.setPreferredPort(port) }
+                        .onFailure { if (it is CancellationException) throw it }
+                }
+                if (portSaved.getOrDefault(false)) savedPortText = port.toString()
+                else reportFailure(R.string.lite_hidden_webui_port,
+                    failureDetail("PORT_SAVE_FAILED", error = portSaved.exceptionOrNull()))
                 rememberCompletedOperation("prepare-link", _uiState.value.recoveryProgress)
                 _uiState.update {
                     it.copy(preparingLink = false, webUiLink = link, webUiLinkAvailable = true,
@@ -593,7 +689,7 @@ class LiteHiddenViewModel : ViewModel() {
         val card = _uiState.value
         val link = card.webUiLink
         if (!card.webUiLinkAvailable || link.isBlank() || link == "—") {
-            Toast.makeText(ksuApp, R.string.lite_hidden_no_link, Toast.LENGTH_SHORT).show()
+            reportFailure(R.string.lite_hidden_copy_link, ksuApp.getString(R.string.lite_hidden_no_link))
             return
         }
         runCatching {
@@ -601,7 +697,9 @@ class LiteHiddenViewModel : ViewModel() {
             cm.setPrimaryClip(android.content.ClipData.newPlainText("MapleSU", link))
         }.onSuccess {
             _uiState.update { it.copy(recoveryLinkSaved = true) }
-            Toast.makeText(ksuApp, R.string.lite_hidden_link_copied, Toast.LENGTH_SHORT).show()
+        }.onFailure {
+            if (it is CancellationException) throw it
+            reportFailure(R.string.lite_hidden_copy_link, failureDetail("CLIPBOARD_WRITE_FAILED", error = it))
         }
     }
 
@@ -611,9 +709,25 @@ class LiteHiddenViewModel : ViewModel() {
         runCatching {
             ksuApp.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(card.webUiLink)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure {
-            Toast.makeText(ksuApp, R.string.ui_polish_link_open_failed, Toast.LENGTH_SHORT).show()
+            if (it is CancellationException) throw it
+            reportFailure(R.string.ui_polish_link_open, failureDetail("RECOVERY_LINK_OPEN_FAILED", error = it))
         }
     }
+
+    private fun reportFailure(operationRes: Int, detail: String) {
+        val redacted = detail.replace(Regex("/x7k9f/[^/\\s]+"), "/x7k9f/<REDACTED>")
+        OperationErrors.report(ksuApp.getString(operationRes), UltraSdkLogging.redact(redacted))
+    }
+
+    private fun failureDetail(code: String, steps: List<HiddenStepResult> = emptyList(), error: Throwable? = null): String =
+        buildString {
+            append(code)
+            steps.filterNot { it.ok }.forEach { step ->
+                append("\nstep=${step.step} code=${step.code}")
+                if (step.detail.isNotBlank()) append("\n${step.detail}")
+            }
+            error?.let { append("\n${it.javaClass.simpleName}: ${it.message.orEmpty()}") }
+        }
 
     /** 链接只读预览：token 只在内存；不可用显示 "—"（不启动 daemon）。 */
     private fun previewLinkFor(port: String): String =

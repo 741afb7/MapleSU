@@ -280,13 +280,19 @@ class HomeUltraStatusRefreshTest {
         ).substringBefore("private suspend fun refreshInformation(", missingDelimiterValue = "")
         assertTrue(collection.contains(".afterEnvironmentCheck("))
         assertTrue(collection.contains("detectedState = ModeRuntime.latestDetection?.state"))
+        assertTrue(screen.contains("HomeEnvironmentErrors(displayState, isCurrentPage)"))
+        assertTrue(screen.contains("OperationErrors.report(operation,"))
         for (theme in listOf("HomeMaterial.kt", "HomeMiuix.kt")) {
             val source = source("screen/home/$theme")
             assertFalse(source.contains("if (state.showEnvironmentStatusCard)"))
-            assertTrue(source.contains("EnvironmentRefreshAction(state.environmentChecking || state.manualEnvironmentChecking"))
+            assertFalse(source.contains("EnvironmentRefreshAction("))
+            assertTrue(source.contains("isRefreshing = state.manualEnvironmentChecking"))
+            assertTrue(source.contains("onRefresh = actions.onEnvironmentRetry"))
             assertTrue(source.contains("state.environmentUnknown"))
             assertTrue(source.contains("state.showInstalledStatus"))
-            assertTrue("$theme must display the retained refresh diagnostic", source.contains("state.showEnvironmentRefreshWarning"))
+            assertFalse("$theme must leave refresh errors to the shared dialog",
+                source.contains("if (state.showEnvironmentRefreshWarning)"))
+            assertFalse(source.contains("if (state.showUltraObservationFailure)"))
         }
     }
 

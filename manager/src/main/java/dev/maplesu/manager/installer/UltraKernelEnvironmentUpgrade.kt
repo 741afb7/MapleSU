@@ -20,6 +20,12 @@ internal data class InstalledUltraCarrier(
     val updateRequired: Boolean,
 )
 
+internal data class UltraKernelUpdatePreflight(
+    val partition: String,
+    val snapshot: InstallerSnapshot,
+    val required: Boolean,
+)
+
 /** Invoked by explicit checks/repair/upgrade only; startup never opens partitions here. */
 internal object UltraKernelEnvironmentUpgrade {
     /** Installed bytes are an observation; they do not grant the current SDK owner or SU access. */
@@ -53,9 +59,11 @@ internal object UltraKernelEnvironmentUpgrade {
             observed.kernelRelease, updateRequired)
     }
 
-    fun required(context: Context): Boolean {
-        val (partition, _) = InstallerServiceClient.analyzeCurrentCarrier(context)
-        return required(context, partition)
+    fun required(context: Context): Boolean = preflight(context).required
+
+    fun preflight(context: Context): UltraKernelUpdatePreflight {
+        val (partition, snapshot) = InstallerServiceClient.analyzeCurrentCarrier(context)
+        return UltraKernelUpdatePreflight(partition, snapshot, required(context, partition))
     }
 
     private fun required(context: Context, partition: String): Boolean {
@@ -88,6 +96,13 @@ internal object UltraKernelEnvironmentUpgrade {
 
     fun signingOptions(context: Context): LenovoSigningOptions {
         val (partition, snapshot) = InstallerServiceClient.analyzeCurrentCarrier(context)
+        return signingOptions(context, partition, snapshot)
+    }
+
+    fun signingOptions(context: Context, preflight: UltraKernelUpdatePreflight): LenovoSigningOptions =
+        signingOptions(context, preflight.partition, preflight.snapshot)
+
+    private fun signingOptions(context: Context, partition: String, snapshot: InstallerSnapshot): LenovoSigningOptions {
         val currentSha = snapshot.partitions.getValue(partition).sha256
         return kernelUpdateSigningOptions(Build.FINGERPRINT,
             installedRecord(context, currentSha, partition, snapshot.slotSuffix)?.getString("signingMode"))

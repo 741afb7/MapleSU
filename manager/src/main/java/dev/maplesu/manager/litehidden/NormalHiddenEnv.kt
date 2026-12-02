@@ -6,7 +6,6 @@ import dev.maplesu.manager.recovery.RecoveryBundle
 import dev.maplesu.manager.recovery.RecoveryPaths
 import dev.maplesu.manager.recovery.RecoveryPrepareResult
 import dev.maplesu.manager.recovery.RecoverySource
-import dev.maplesu.manager.runtime.RootExec
 import dev.maplesu.manager.workmode.ModeRuntime
 import dev.maplesu.manager.workmode.WorkMode
 import java.io.File
@@ -37,7 +36,7 @@ object NormalHiddenEnv {
         val sessionToken = NormalHiddenSessionToken(root)
         NormalHiddenController(
             prepareSession = { port ->
-                if (ModeRuntime.active != WorkMode.KSU || !RootExec.capability().available || !helper.isFile) {
+                if (ModeRuntime.active != WorkMode.KSU || !helper.isFile) {
                     NormalHiddenResult(false, "NORMAL_RECOVERY_UNAVAILABLE")
                 } else {
                     val guard = root.run(

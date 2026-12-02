@@ -131,12 +131,10 @@ internal fun ThemeHomeStatus(state: HomeUiState, actions: HomeActions, modifier:
         if (layout != ThemeHomeLayout.Three || !state.showInstalledStatus) {
             Column(modifier.testTag("home-original-status")) {
                 status()
-                EnvironmentRefreshAction(state.environmentChecking || state.manualEnvironmentChecking, actions.onEnvironmentRetry)
             }
         } else {
             // Keep the square proportion while allowing larger text to grow the whole row.
             BoxWithConstraints(modifier.fillMaxWidth().testTag("home-three")) {
-                Column {
                 Row(Modifier.fillMaxWidth().heightIn(min=(this@BoxWithConstraints.maxWidth-12.dp)/2)
                     .height(IntrinsicSize.Min),
                     horizontalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -148,33 +146,6 @@ internal fun ThemeHomeStatus(state: HomeUiState, actions: HomeActions, modifier:
                         ThemeCountTile(stringResource(R.string.module),counts.modules,
                             Icons.Outlined.Extension,Modifier.fillMaxWidth().weight(1f).testTag("home-counter-module"))
                     }
-                }
-                EnvironmentRefreshAction(state.environmentChecking || state.manualEnvironmentChecking, actions.onEnvironmentRetry)
-                }
-            }
-        }
-    }
-}
-
-/** Confirmation belongs to the status card's flow, below its artwork. */
-@Composable
-internal fun EnvironmentRefreshAction(checking: Boolean, onRetry: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-        .testTag("home-environment-footer"), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically) {
-        val label = stringResource(if (checking) R.string.home_status_checking else R.string.home_environment_check_retry)
-        when (LocalUiMode.current) {
-            UiMode.Miuix -> {
-                if (checking) top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator(
-                    color = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onBackground, size = 18.dp)
-                top.yukonga.miuix.kmp.basic.TextButton(text = label, onClick = onRetry, enabled = !checking,
-                    modifier = Modifier.heightIn(min = 48.dp))
-            }
-            UiMode.Material -> {
-                if (checking) androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                androidx.compose.material3.TextButton(onClick = onRetry, enabled = !checking,
-                    modifier = Modifier.heightIn(min = 48.dp)) {
-                    androidx.compose.material3.Text(label)
                 }
             }
         }

@@ -169,7 +169,7 @@ class HiddenHostPolicyTest {
         assertTrue(HiddenHostPolicy.canOpenHostPicker(WorkMode.LITE, LiteHiddenState.OFF))
         assertTrue("B 模式同一入口", HiddenHostPolicy.canOpenHostPicker(WorkMode.KSU, LiteHiddenState.OFF))
         assertFalse(HiddenHostPolicy.canOpenHostPicker(WorkMode.LITE, LiteHiddenState.ON))
-        assertFalse("UNKNOWN 保守按 ON", HiddenHostPolicy.canOpenHostPicker(WorkMode.KSU, LiteHiddenState.UNKNOWN))
+        assertTrue("未知观察保留入口", HiddenHostPolicy.canOpenHostPicker(WorkMode.KSU, LiteHiddenState.UNKNOWN))
     }
 
     // 14

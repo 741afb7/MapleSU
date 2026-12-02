@@ -71,6 +71,12 @@ import com.maplesu.core.ui.screen.settings.UltraComponentDiagnosticRequests
 import com.maplesu.core.ui.screen.settings.currentUltraComponentDiagnosticSnapshot
 import dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe
 import dev.maplesu.manager.runtime.PageReadDeadline
+import dev.maplesu.manager.runtime.BoundedPageRead
+import dev.maplesu.manager.runtime.readResult
+import dev.maplesu.manager.runtime.isTransientPageReadCode
+import dev.maplesu.manager.runtime.isTransientPageReadFailure
+import dev.maplesu.manager.workmode.detect.EnvironmentCheckDetail
+import java.util.concurrent.TimeoutException
 
 /*
  * P0（Lite 模式启动状态）两个时序常量：
@@ -87,6 +93,26 @@ private const val HOME_ENVIRONMENT_SESSION_TIMEOUT_MS = 10_000L
 private val homeEnvironmentProbeRunner = EnvironmentProbeRunner("maplesu-home-environment")
 private val homeDeviceNameProbeRunner = EnvironmentProbeRunner("maplesu-home-device-name")
 private val homeSELinuxProbeRunner = EnvironmentProbeRunner("maplesu-home-selinux")
+
+private suspend fun <T> BoundedPageRead<EnvironmentProbeResult<T>>.readHomeProbe(
+    key: Any?,
+    retryIf: (T) -> Boolean = { false },
+    query: suspend () -> EnvironmentProbeResult<T>,
+): EnvironmentProbeResult<T> = try {
+    read(key, retryIf = { result ->
+        when (result) {
+            is EnvironmentProbeResult.Completed -> retryIf(result.value)
+            EnvironmentProbeResult.TimedOut, EnvironmentProbeResult.Busy -> true
+            is EnvironmentProbeResult.Failed -> isTransientPageReadFailure(result.cause)
+        }
+    }, query = query)
+} catch (cancelled: kotlinx.coroutines.CancellationException) {
+    throw cancelled
+} catch (_: TimeoutException) {
+    EnvironmentProbeResult.TimedOut
+} catch (error: Exception) {
+    EnvironmentProbeResult.Failed(error)
+}
 
 class HomeViewModel(
     private val settingsRepo: SettingsRepository = SettingsRepositoryImpl()
@@ -122,6 +148,11 @@ class HomeViewModel(
     private val environmentMutex = Mutex()
     private val publishMutex = Mutex()
     private val refreshFlight = HomeRefreshSingleFlight()
+    private val environmentReads = BoundedPageRead<EnvironmentProbeResult<HomeStateRead>>(HOME_ENVIRONMENT_PROBE_TIMEOUT_MS)
+    private val environmentPresenceReads = BoundedPageRead<EnvironmentCheckOutcome?>(HOME_ENVIRONMENT_PROBE_TIMEOUT_MS)
+    private val deviceNameReads = BoundedPageRead<EnvironmentProbeResult<String>>(HOME_ENVIRONMENT_PROBE_TIMEOUT_MS)
+    private val selinuxReads = BoundedPageRead<EnvironmentProbeResult<String>>(HOME_ENVIRONMENT_PROBE_TIMEOUT_MS)
+    private val updateReads = BoundedPageRead<Result<LatestVersionInfo>>()
     // A completed Job also records that this Home has used its automatic session.
     private var environmentSessionJob: Job? = null
     private var environmentExplicitRequest = false
@@ -212,10 +243,18 @@ class HomeViewModel(
             resolvedFailure(HomeEnvironmentFailure.TIMED_OUT, "home_health_session_deadline"),
             owner, evidence, evidenceActivation,
         )
-        val checked = homeEnvironmentProbeRunner.run(minOf(HOME_ENVIRONMENT_PROBE_TIMEOUT_MS, budget)) {
-            // 确认窗口：上次已知隐藏 ON 且本进程还没真实读过 → 先读一次（root 通道）。
-            // 读完再构建状态，避免"先画正在运行、过一会翻未安装"的自曝窗口。
-            runCatching { HiddenStartupConfirm.ensureConfirmedOnce(ksuApp) }
+        // Confirmation can persist hidden state; retries only repeat the following observation.
+        val confirmHiddenOnce = lazy { runCatching { HiddenStartupConfirm.ensureConfirmedOnce(ksuApp) } }
+        val checked = environmentReads.readHomeProbe(owner, retryIf = {
+            isTransientPageReadCode(it.healthObservation?.detail)
+        }) {
+            if (!owner.isCurrent(environmentOwner) || evidenceActivation !== ModeRuntime.activation)
+                return@readHomeProbe EnvironmentProbeResult.Completed(HomeStateRead(
+                    resolvedFailure(HomeEnvironmentFailure.BUSY, "detection_revision_changed"),
+                    owner, evidence, evidenceActivation,
+                ))
+            homeEnvironmentProbeRunner.run(minOf(HOME_ENVIRONMENT_PROBE_TIMEOUT_MS, budget)) {
+            confirmHiddenOnce.value
             val knownUltra = evidence?.verdict == EnvironmentVerdict.ULTRA
             val observation = if (knownUltra) UltraEnvironmentProbe.observeFresh(ksuApp) else null
             val observed = buildState(
@@ -243,6 +282,7 @@ class HomeViewModel(
                     observation.modeActivation === evidenceActivation && ModeRuntime.active != WorkMode.KSU,
             ) else projected
             HomeStateRead(state, owner, evidence, evidenceActivation, observation)
+            }
         }
         currentCoroutineContext().ensureActive()
         // Activation can complete while the worker builds its old snapshot.
@@ -297,14 +337,19 @@ class HomeViewModel(
     }
 
     private suspend fun readDeviceName(owner: HomeInformationOwner) {
-        val result = homeDeviceNameProbeRunner.run(HOME_ENVIRONMENT_PROBE_TIMEOUT_MS) { resolveDeviceName() }
+        val result = deviceNameReads.readHomeProbe(owner) {
+            if (!owner.isCurrent(informationOwner)) throw kotlinx.coroutines.CancellationException()
+            homeDeviceNameProbeRunner.run(HOME_ENVIRONMENT_PROBE_TIMEOUT_MS) { resolveDeviceName() }
+        }
         val name = (result as? EnvironmentProbeResult.Completed)?.value ?: Build.MODEL
         publishInformation(owner) { it.copy(deviceModel = name) }
     }
 
     private suspend fun readSELinux(bootId: String, owner: Long) {
-        val result = homeSELinuxProbeRunner.run(HOME_ENVIRONMENT_PROBE_TIMEOUT_MS) {
-            getSELinuxStatusRaw()
+        val result = selinuxReads.readHomeProbe(bootId to owner) {
+            if (owner != selinuxInformationOwner || bootId != selinuxInformationBootId)
+                throw kotlinx.coroutines.CancellationException()
+            homeSELinuxProbeRunner.run(HOME_ENVIRONMENT_PROBE_TIMEOUT_MS) { getSELinuxStatusRaw() }
         }
         val status = (result as? EnvironmentProbeResult.Completed)?.value ?: return
         if (status !in setOf("Enforcing", "Permissive", "Disabled")) return
@@ -440,7 +485,7 @@ class HomeViewModel(
         startEnvironmentSession(explicit = true, inspectInstalledKernel = true)
     }
 
-    /** Foreground callbacks never restart an automatic session that already ended. */
+    /** Unresolved foreground observations resume silently; confirmed states stay stable. */
     fun refreshOnForeground() {
         refreshEntryFacts()
         startEnvironmentSession()
@@ -460,7 +505,11 @@ class HomeViewModel(
             installedKernelInspectionRequested = installedKernelInspectionRequested || inspectInstalledKernel
             restoredSdkRefreshRequested = restoredSdkRefreshRequested || refreshRestoredSdk
         }
-        if (environmentSessionJob?.isActive == true || !explicit && environmentSessionJob != null) return
+        if (environmentSessionJob?.isActive == true) {
+            if (explicit) _uiState.update { it.copy(manualEnvironmentChecking = true, manualEnvironmentFailure = null) }
+            return
+        }
+        if (!explicit && environmentSessionJob != null && !_uiState.value.environmentUnknown) return
         environmentSessionJob = refreshFlight.launch(viewModelScope) {
             withContext(PageReadDeadline.context(HOME_ENVIRONMENT_SESSION_TIMEOUT_MS)) {
                 _uiState.update { it.copy(environmentChecking = true, environmentFailure = null,
@@ -630,8 +679,33 @@ class HomeViewModel(
     private suspend fun checkEnvironmentPresence(deadline: Long): EnvironmentCheckOutcome? = withContext(Dispatchers.IO) {
         val remaining = remainingEnvironmentTime(deadline)
         if (remaining == 0L) return@withContext null
-        runCatching { withTimeoutOrNull(remaining) { EnvironmentCheckProduction.freshRunner(ksuApp).check(remaining) } }
-            .onFailure { error ->
+        val activation = ModeRuntime.activation
+        val revision = ModeRuntime.detectionRevision.value
+        val retryIf: (EnvironmentCheckOutcome?) -> Boolean = {
+            val detail = it?.detail.orEmpty()
+            activation === ModeRuntime.activation && revision == ModeRuntime.detectionRevision.value &&
+                listOf("SCOPE_CHANGED", "IDENTITY_CHANGED", "OWNER_CHANGED", "SESSION_CLOSED",
+                    "QUARANTINED", "INTERRUPTED", "CANCEL").none { stopped -> detail.contains(stopped) } &&
+                (it == null || it.verdict == EnvironmentVerdict.UNKNOWN ||
+                    it.detail == EnvironmentCheckDetail.PROBE_STILL_RUNNING ||
+                    isTransientPageReadCode(it.detail))
+        }
+        runCatching {
+            var result: EnvironmentCheckOutcome?
+            do {
+                result = environmentPresenceReads.read(activation to revision, retryIf = retryIf) {
+                    val budget = remainingEnvironmentTime(deadline)
+                    if (activation !== ModeRuntime.activation || revision != ModeRuntime.detectionRevision.value ||
+                        budget == 0L) return@read null
+                    withTimeoutOrNull(budget) { EnvironmentCheckProduction.freshRunner(ksuApp).check(budget) }
+                }
+                if (!retryIf(result)) break
+                val budget = remainingEnvironmentTime(deadline)
+                if (budget == 0L) break
+                kotlinx.coroutines.delay(minOf(100L, budget))
+            } while (remainingEnvironmentTime(deadline) > 0L && retryIf(result))
+            result
+        }.onFailure { error ->
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 if (error is InterruptedException) {
                     Thread.currentThread().interrupt()
@@ -644,9 +718,9 @@ class HomeViewModel(
     private fun refreshUpdate(enabled: Boolean) {
         if (!enabled) return
         viewModelScope.launch {
-            val latest = withContext(Dispatchers.IO) {
-                runCatching { checkNewVersion() }.getOrNull()
-            } ?: return@launch
+            val latest = updateReads.readResult(ModeRuntime.activation) {
+                withContext(Dispatchers.IO) { runCatching { checkNewVersion() } }
+            }.getOrNull() ?: return@launch
             _uiState.update { if (it.checkUpdateEnabled) it.copy(latestVersionInfo = latest) else it }
         }
     }

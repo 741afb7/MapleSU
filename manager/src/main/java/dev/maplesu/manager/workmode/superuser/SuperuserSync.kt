@@ -75,12 +75,13 @@ class DefaultSuperuserSync(
         status = status.copy(state = SyncState.EXPORTING, lastError = null)
         val observed = LinkedHashMap<BackendId, List<GrantView>>()
         for (backend in backends.sortedBy { it.id.ordinal }) {
-            if (!backend.available()) {
+            if (backend.id != BackendId.A_ULTRA && !backend.available()) {
                 return blocked("SUPERUSER_BACKEND_UNAVAILABLE", backend.id.wire)
             }
             val views = try {
                 backend.enumerate()
             } catch (failure: Exception) {
+                rethrowInterruption(failure)
                 return blocked("SUPERUSER_ENUMERATE_FAILED",
                     backend.id.wire + ":" + failure.message.orEmpty())
             }
@@ -139,7 +140,7 @@ class DefaultSuperuserSync(
             val planned = ApplyPlanner.plan(current, backend.id) { uid -> backend.packageNamesForUid(uid) }
             skipped += planned.skippedIdentityStale
             val failures = failuresByBackend.getOrPut(backend.id) { mutableListOf() }
-            if (!backend.available()) {
+            if (backend.id != BackendId.A_ULTRA && !backend.available()) {
                 // 未兑现的 grant/revoke 都保留 pending；revoke 仍按危险失败告警。
                 for (view in planned.desired) {
                     failed++
@@ -151,12 +152,16 @@ class DefaultSuperuserSync(
             val report = try {
                 backend.apply(planned.desired, current.tombs, current.revision)
             } catch (failure: Exception) {
+                rethrowInterruption(failure)
                 ApplyReport.reject(backend.id, planned.desired, current.revision,
                     "SUPERUSER_APPLY_FAILED", failure.message.orEmpty())
             }
+            var verifyFailure: Exception? = null
             val observed = try {
                 backend.verify()
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                rethrowInterruption(failure)
+                verifyFailure = failure
                 emptyList()
             }
             for (view in planned.desired) {
@@ -167,6 +172,12 @@ class DefaultSuperuserSync(
                 if (reported != null) {
                     failed++
                     failures.add(reported)
+                    continue
+                }
+                if (verifyFailure != null) {
+                    failed++
+                    failures.add(ApplyFailure(view.uid, view.packageName, ApplyReport.opOf(view),
+                        "SUPERUSER_VERIFY_FAILED", verifyFailure.message.orEmpty()))
                     continue
                 }
                 val verified = if (view.allow) {
@@ -255,10 +266,18 @@ class DefaultSuperuserSync(
     /** 某模式下真正生效的 A 后端（Ultra 优先）或 KSU 后端；不可用后端仍需处理危险 revoke。 */
     private fun selectBackends(mode: WorkMode): List<SuperuserBackend> = when (mode) {
         WorkMode.LITE -> {
-            val ultra = backends.firstOrNull { it.id == BackendId.A_ULTRA && it.available() }
+            val ultra = backends.firstOrNull { it.id == BackendId.A_ULTRA }
             if (ultra != null) listOf(ultra) else backends.filter { it.id == BackendId.A_DIRECT }
         }
         WorkMode.KSU -> backends.filter { it.id == BackendId.B_KSU }
+    }
+
+    private fun rethrowInterruption(error: Exception) {
+        if (error is java.util.concurrent.CancellationException) throw error
+        if (error is InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw error
+        }
     }
 
     private fun blocked(code: String, detail: String): ExportResult.Blocked {

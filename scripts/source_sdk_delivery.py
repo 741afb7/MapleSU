@@ -952,8 +952,107 @@ def verify_source_build_status(build, report_path, root, build_root, validation_
     return None
 
 
+def verify_incremental_source_delivery(manifest, root):
+    """Verify an APP SDK/JNI delta while retaining independently built boot components."""
+    incremental = manifest['incrementalSourceBuild']
+    assert incremental['schemaVersion'] == 1, 'SOURCE_SDK_INCREMENTAL_SCHEMA'
+    proof = json.loads(checked(incremental['receipt'], root).read_text(encoding='utf-8'))
+    assert proof.get('schema') == 'maplesu-sdk-app-fork-admission-incremental-source/1' and proof.get('status') == 'PASS', 'SOURCE_SDK_INCREMENTAL_RECEIPT'
+    assert proof['scope'] == 'app-sdk-jni-incremental-independent-frozen-boot-components', 'SOURCE_SDK_INCREMENTAL_SCOPE'
+    baseline = json.loads(checked(proof['baselineRelease'], root).read_text(encoding='utf-8-sig'))
+    assert 'incrementalSourceBuild' not in baseline, 'SOURCE_SDK_INCREMENTAL_BASELINE'
+    report_path = checked(proof['baselineBuildReport'], root)
+    assert proof['baselineBuildReport'] == baseline['sourceBuild']['buildReport'], 'SOURCE_SDK_INCREMENTAL_REPORT'
+    report = json.loads(report_path.read_text(encoding='utf-8'))
+    archive = checked(manifest['archive'], root)
+    baseline_archive = checked(baseline['archive'], root)
+    old_stage, stage = baseline_archive.parents[2], archive.parents[2]
+    def remap(value):
+        if isinstance(value, dict):
+            return {key: remap(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [remap(item) for item in value]
+        if isinstance(value, str):
+            return value.replace(old_stage.relative_to(root).as_posix(), stage.relative_to(root).as_posix()).replace(str(old_stage), str(stage))
+        return value
+    assert manifest['sourceBuild'] == remap(baseline['sourceBuild']), 'SOURCE_SDK_INCREMENTAL_LINEAGE'
+    assert manifest.get('rootKeyRequired') is False and manifest['helper'].get('keyless') is True, 'SOURCE_SDK_KEYLESS_REQUIRED'
+    assert all(manifest[key] == baseline[key] for key in ('sdkVersion', 'appVersion', 'versionCode')), 'SOURCE_SDK_INCREMENTAL_VERSION'
+    assert manifest['archive'] == proof['archive'] and manifest['sdkBuildId'] == 'maplesu-ultra-source-' + sha(archive)[:16], 'SOURCE_SDK_INCREMENTAL_IDENTITY'
+    assert proof['sourceChanges'] and len(proof['sourceChanges']) == 1, 'SOURCE_SDK_INCREMENTAL_SOURCE_CHANGES'
+    changes = {row['before']['path']: row for row in proof['sourceChanges']}
+    assert set(changes) == {'runtime/maplesu-sdk/sdk/include/maplesu_operation_fork_private.h'}, 'SOURCE_SDK_INCREMENTAL_SOURCE_SCOPE'
+    for item in baseline['sourceBuild']['inputs']:
+        changed = changes.get(item['path'])
+        if changed:
+            assert changed['before'] == item, 'SOURCE_SDK_INCREMENTAL_BEFORE'
+            checked(changed['after'], root)
+        else:
+            path = (root / item['path']).resolve()
+            assert path.is_file() and path.stat().st_size == item['size'] and sha(path) == item['sha256'], 'SOURCE_SDK_INCREMENTAL_BASELINE_INPUT: ' + item['path']
+    for row in proof['stagedUnchanged']:
+        source, staged = checked(row['source'], root), checked(row['staged'], root)
+        assert source.is_relative_to(old_stage) and staged == stage / source.relative_to(old_stage), 'SOURCE_SDK_INCREMENTAL_STAGE_PATH'
+        assert row['source']['sha256'] == row['staged']['sha256'], 'SOURCE_SDK_INCREMENTAL_STAGE_BYTES'
+    excluded = {'SDK-RELEASE.json', 'SDK-IDENTITY.cmake', 'lib/arm64-v8a/libkernel_module_kit_static.a'}
+    assert {row['source']['path'] for row in proof['stagedUnchanged']} == {path.relative_to(root).as_posix() for path in old_stage.rglob('*') if path.is_file() and path.relative_to(old_stage).as_posix() not in excluded}, 'SOURCE_SDK_INCREMENTAL_STAGE_COVERAGE'
+    before, after = parse_ar(str(baseline_archive))['members'], parse_ar(str(archive))['members']
+    assert len(before) == len(after) == 260 and [row['name'] for row in before] == [row['name'] for row in after], 'SOURCE_SDK_INCREMENTAL_MEMBER_ORDER'
+    changed_indices = {index for index, pair in enumerate(zip(before, after)) if pair[0]['sha256'] != pair[1]['sha256']}
+    assert changed_indices == {46, 60} == {row['index'] for row in proof['modifiedMembers']}, 'SOURCE_SDK_INCREMENTAL_MEMBER_DELTA'
+    assert len(report['pack']['member_inputs']) == len(before), 'SOURCE_SDK_INCREMENTAL_BASELINE_MEMBERS'
+    for member, item in zip(before, report['pack']['member_inputs']):
+        assert member['name'] == item['name'] and member['sha256'] == item['object_sha256'], 'SOURCE_SDK_INCREMENTAL_BASELINE_OBJECT'
+        checked(dict(path=item['object'], size=member['size'], sha256=item['object_sha256']), root)
+    candidate_root = Path(proof['candidateRoot']).resolve()
+    candidate = json.loads(checked(proof['candidateBuildReceipt'], root, candidate_root).read_text(encoding='utf-8'))
+    assert candidate['frozenInputsStable'] is True and all(command['exit'] == 0 for command in candidate['commands']), 'SOURCE_SDK_INCREMENTAL_COMPILE_STATUS'
+    assert candidate['sdkArchive']['sha256'] == sha(archive), 'SOURCE_SDK_INCREMENTAL_CANDIDATE_BYTES'
+    bindings = {}
+    for row in proof['overlayBindings']:
+        production, snapshot = checked(row['production'], root), checked(row['snapshot'], root, candidate_root.parent)
+        assert row['production']['sha256'] == row['snapshot']['sha256'], 'SOURCE_SDK_INCREMENTAL_OVERLAY_BYTES'
+        bindings[production] = snapshot
+    overlay = json.loads(checked(dict(path=candidate['overlay']['path'], size=candidate['overlay']['bytes'], sha256=candidate['overlay']['sha256']), root, candidate_root).read_text(encoding='utf-8-sig'))
+    assert {Path(row['name']).resolve(): Path(row['external-contents']).resolve() for row in overlay['roots']} == bindings, 'SOURCE_SDK_INCREMENTAL_OVERLAY_BINDING'
+    for item in candidate['inputs']:
+        path = Path(item['path']).resolve()
+        if path not in bindings:
+            assert path.is_file() and path.stat().st_size == item['bytes'] and sha(path) == item['sha256'], 'SOURCE_SDK_INCREMENTAL_INPUT_STALE: ' + str(path)
+    for row in proof['modifiedMembers']:
+        source, output = checked(row['source'], root), checked(row['output'], root, candidate_root)
+        member = after[row['index']]
+        assert member['name'] == row['name'] and member['sha256'] == sha(output), 'SOURCE_SDK_INCREMENTAL_MEMBER_OUTPUT'
+        command = next(item for item in candidate['commands'] if item['name'] == row['commandName'])
+        assert Path(command['argv'][command['argv'].index('-c') + 1]).resolve() == source and Path(command['argv'][command['argv'].index('-o') + 1]).resolve() == output, 'SOURCE_SDK_INCREMENTAL_COMPILE_COMMAND'
+        for item in row['dependencies']:
+            checked(item, root)
+    assert manifest['helper'] == remap(baseline['helper']) and manifest['environmentPolicyBoot'] == remap(baseline['environmentPolicyBoot']), 'SOURCE_SDK_INCREMENTAL_BOOT_COMPONENTS'
+    for row in proof['componentLineage']:
+        assert row['relinkedForIncremental'] is False and row['sourceBuildReport'] == proof['baselineBuildReport'], 'SOURCE_SDK_INCREMENTAL_COMPONENT_LINEAGE'
+        assert row['linkedSdkArchive'] == report['source_helper']['sdkArchive'], 'SOURCE_SDK_INCREMENTAL_COMPONENT_LINK'
+        assert row['delivery'] == remap(row['baseline']), 'SOURCE_SDK_INCREMENTAL_COMPONENT_COPY'
+        checked(row['delivery'], root)
+    assert {row['component'] for row in proof['componentLineage']} == {'helper', 'backend'}, 'SOURCE_SDK_INCREMENTAL_COMPONENT_SET'
+    payloads = extractor(root)
+    raw = archive.read_bytes()
+    table = payloads.parse_ar(raw)
+    expected = {row['name']: row for row in manifest['sourceBuild']['payloads']}
+    for member, symbol, name, label in payloads.TARGETS:
+        extracted = payloads.extract_one(member, symbol, name, label, raw, table)
+        payload = checked(expected[name]['file'], root)
+        assert 'error' not in extracted and extracted['payload_sha256'] == sha(payload) and extracted['payload_size'] == payload.stat().st_size, 'SOURCE_SDK_INCREMENTAL_PAYLOAD: ' + name
+    assert sha(checked(manifest['helper'], root)) == expected['autorun_bootstrap']['file']['sha256'], 'SOURCE_SDK_INCREMENTAL_HELPER_EMBEDDED'
+    assert proof['deviceAcceptance'] is False and proof['finalSourceAcceptance'] is False, 'SOURCE_SDK_INCREMENTAL_ACCEPTANCE_SCOPE'
+    return dict(passed=True, archiveSha256=sha(archive), members=260, changedMembers=2,
+                payloads=len(expected), independentFrozenBootComponents=True,
+                deviceAcceptance=False, finalSourceAcceptance=False)
+
+
 def verify_source_delivery(manifest, root):
     root = Path(root).resolve()
+    if 'incrementalSourceBuild' in manifest:
+        return verify_incremental_source_delivery(manifest, root)
     assert manifest.get('rootKeyRequired') is False and manifest['helper'].get('keyless') is True, 'SOURCE_SDK_KEYLESS_REQUIRED'
     source = manifest['sourceBuild']
     assert source['schemaVersion'] == 1 and source['deviceAcceptance'] is False, 'SOURCE_SDK_SCOPE'

@@ -254,4 +254,79 @@ class UltraAllowlistMirrorTest {
         }
     }
 
+
+    private fun shellIdentity() = ApplicationIdentity(2000, "com.android.shell", listOf("com.android.shell"),
+        setOf("a".repeat(64)), 1000, 2000, "/system/priv-app/Shell/Shell.apk")
+
+    private fun shellSnapshot() = snapshot().copy(grants = mapOf(2000 to shellIdentity()),
+        uidRev = mapOf(2000 to 4L))
+
+    @Test fun explicitShellGrantIsAppliedWhenAbsentDeniedOrAlreadyAllowed() {
+        val expected = SuUidProfile(2000, true, "com.android.shell")
+        for (allowed in listOf(null, false, true)) {
+            val port = UidPort().apply {
+                identities = mapOf(2000 to shellIdentity())
+                profiles = if (allowed == null) emptyMap() else mapOf(2000 to expected.copy(allow = allowed))
+            }
+            assertTrue(UltraAllowlistMirror(port).apply(shellSnapshot()).ok)
+            assertEquals(listOf(expected), port.writes)
+            assertEquals(expected, port.profiles?.get(2000))
+            assertFalse(port.profiles.orEmpty().containsKey(0))
+            assertFalse(port.profiles.orEmpty().containsKey(1000))
+        }
+    }
+
+    @Test fun explicitShellRevocationAndGlobalDisableReachTheSdk() {
+        val shell = shellIdentity()
+        val enabled = shellSnapshot()
+        for (state in listOf(enabled.copy(enabled = false),
+                enabled.copy(tombs = listOf(SuperuserTomb(2000, shell.packageName, 5, 3000))),
+                enabled.copy(grants = emptyMap(), tombs = listOf(SuperuserTomb(2000, shell.packageName, 5, 3000))))) {
+            val port = UidPort().apply {
+                identities = mapOf(2000 to shell)
+                profiles = mapOf(2000 to SuUidProfile(2000, true, shell.packageName))
+            }
+            assertTrue(UltraAllowlistMirror(port).apply(state).ok)
+            assertEquals(listOf(SuUidProfile(2000, false, shell.packageName)), port.writes)
+            assertEquals(false, port.profiles?.get(2000)?.allow)
+        }
+    }
+
+    @Test fun unrelatedSystemEntriesStayUnchangedWithoutExplicitAuthorityDecisions() {
+        val systemEntries = mapOf(1000 to SuUidProfile(1000, true, "android"),
+            2000 to SuUidProfile(2000, true, "com.android.shell"))
+        val port = UidPort().apply {
+            identities = mapOf(uid to identity())
+            profiles = systemEntries
+        }
+        assertTrue(UltraAllowlistMirror(port).apply(snapshot()).ok)
+        assertEquals(listOf(SuUidProfile(uid, true, pkg)), port.writes)
+        for ((systemUid, entry) in systemEntries) assertEquals(entry, port.profiles?.get(systemUid))
+    }
+
+    @Test fun shellGrantDoesNotAlterAnUnmanagedAndroidEntry() {
+        val android = SuUidProfile(1000, true, "android")
+        val port = UidPort().apply {
+            identities = mapOf(2000 to shellIdentity())
+            profiles = mapOf(1000 to android)
+        }
+        assertTrue(UltraAllowlistMirror(port).apply(shellSnapshot()).ok)
+        assertEquals(listOf(SuUidProfile(2000, true, "com.android.shell")), port.writes)
+        assertEquals(android, port.profiles?.get(1000))
+    }
+
+    @Test fun successfulShellWriteRequiresItsRealUidReadback() {
+        val delegate = UidPort().apply { identities = mapOf(2000 to shellIdentity()) }
+        val port = object : UltraAllowlistPort by delegate {
+            override fun setAllowed(uid: Int, packageName: String, allowed: Boolean): UltraAuthorizationAttempt {
+                delegate.writes += SuUidProfile(uid, allowed, packageName)
+                return UltraAuthorizationAttempt.local().withReadback(true)
+            }
+        }
+        val outcome = UltraAllowlistMirror(port).apply(shellSnapshot())
+        assertFalse(outcome.ok)
+        assertTrue(outcome.detail.startsWith("SDK_UID_READBACK_MISMATCH"))
+        assertEquals(listOf(SuUidProfile(2000, true, "com.android.shell")), delegate.writes)
+    }
+
 }

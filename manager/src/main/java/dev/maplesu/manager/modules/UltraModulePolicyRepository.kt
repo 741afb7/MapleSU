@@ -1,9 +1,16 @@
 package dev.maplesu.manager.modules
 
 import android.content.Context
-import dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe
+import dev.maplesu.manager.runtime.ultra.NativeReceipt
 import dev.maplesu.manager.runtime.ultra.UltraSdkCredentials
+import dev.maplesu.manager.workmode.ModeRuntime
+import dev.maplesu.manager.workmode.WorkMode
 import org.json.JSONObject
+
+class UltraModulePolicyException(val receipt: NativeReceipt) : IllegalStateException(
+    "${receipt.operation}:${receipt.sdkError}:${receipt.sdkErrorCode}" +
+        receipt.reason?.let { ":$it" }.orEmpty(),
+)
 
 /** One snapshot per settings refresh; reads never initialize or change the backend. */
 object UltraModulePolicyRepository {
@@ -13,14 +20,14 @@ object UltraModulePolicyRepository {
     /** Explicit late-boot preparation, before any module policy transaction. */
     @Synchronized
     fun prepareHook(context: Context) {
-        if (UltraEnvironmentProbe.usesUltraBackend(context)) return
+        if (usesSdk(context)) return
         prepareHookState(context)
     }
 
     /** Explicit current-session preparation. It never replays module scripts or SDK boot work. */
     @Synchronized
     fun prepareSession(context: Context): UltraModulePolicyState =
-        (if (UltraEnvironmentProbe.usesUltraBackend(context)) query(context, -1)
+        (if (usesSdk(context)) query(context, -1)
          else prepareHookState(context)).also { cached = it }
 
     private fun prepareHookState(context: Context): UltraModulePolicyState = try {
@@ -59,11 +66,14 @@ object UltraModulePolicyRepository {
         return query(context, if (allowUnverified) 7 else requested).also { cached = it }
     }
 
+    private fun usesSdk(context: Context): Boolean =
+        ModeRuntime.active != WorkMode.KSU && !UltraSdkCredentials.hookWithoutSdk(context)
+
     private fun query(context: Context, requested: Int): UltraModulePolicyState {
-        val sdk = UltraEnvironmentProbe.usesUltraBackend(context)
+        val sdk = usesSdk(context)
         val data = if (sdk) {
             val receipt = UltraSdkCredentials.client(context).modulePolicySettings(requested)
-            check(receipt.succeeded) { receipt.reason ?: receipt.sdkError }
+            if (!receipt.succeeded) throw UltraModulePolicyException(receipt)
             requireNotNull(receipt.data) { "MODULE_POLICY_MISSING_DATA" }
         } else {
             if (requested in setOf(3, 7)) HookPolicyBackend.ensure(context)

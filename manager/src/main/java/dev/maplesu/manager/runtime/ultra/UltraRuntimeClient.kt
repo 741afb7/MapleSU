@@ -17,7 +17,6 @@ internal fun interface RootScriptRunner {
 
 class UltraRuntimeClient() {
     private var rootCommands: RootScriptRunner? = null
-    private var identityCurrent: () -> Boolean = { true }
     private var legacyCredential: UltraLegacyCredential? = null
     internal val legacyCredentialFingerprint: String? get() = legacyCredential?.fingerprint
 
@@ -26,11 +25,11 @@ class UltraRuntimeClient() {
         this.rootCommands = rootCommands
     }
 
-    internal fun scoped(isCurrent: () -> Boolean): UltraRuntimeClient =
+    // Native request scopes authenticate each call; callers own lifecycle and result publication.
+    internal fun scoped(@Suppress("UNUSED_PARAMETER") isCurrent: () -> Boolean): UltraRuntimeClient =
         UltraRuntimeClient().also {
             it.rootCommands = rootCommands
             it.legacyCredential = legacyCredential
-            it.identityCurrent = { identityCurrent() && isCurrent() }
         }
 
     internal fun withLegacyCredential(credential: UltraLegacyCredential): UltraRuntimeClient =
@@ -210,14 +209,9 @@ class UltraRuntimeClient() {
 
     private fun callWithIdentity(operation: String, block: () -> String?): NativeReceipt {
         val submit = {
-            if (!identityCurrent()) NativeReceipt.bridgeFailure(
-                operation, "SDK_IDENTITY_SCOPE_CHANGED", "The SDK caller identity changed before submission.",
-            ).raw
-            else {
-                val credential = legacyCredential
-                if (credential == null || operation == "read_installed_helper") block()
-                else NativeBridge.invokeWithLegacyCredential(operation, credential.value) { block() }
-            }
+            val credential = legacyCredential
+            if (credential == null || operation == "read_installed_helper") block()
+            else NativeBridge.invokeWithLegacyCredential(operation, credential.value) { block() }
         }
         return if (operation == "read_installed_helper") localCall(operation, submit) else call(operation, submit)
     }
@@ -481,11 +475,8 @@ class UltraRuntimeClient() {
         val ownerIdentity = queryManagerOwnerIdentity().identity
         val version = sdkVersion()
         val state = environmentState()
-        val environmentVersion = if (state.succeeded && state.string("state") != "NotInstalled") {
-            installedEnvironmentVersion().takeIf { it.succeeded }?.string("version")
-        } else {
-            null
-        }
+        val environmentVersion = installedEnvironmentVersion().takeIf { it.succeeded }?.string("version")
+        val control = moduleControlCapabilities()
         val sdkCompatible = version.succeeded && !version.string("version").isNullOrEmpty()
         val envState = state.takeIf { it.succeeded }?.string("state")
         // nativeHostReady is about the *module host*, which this client cannot observe:
@@ -495,8 +486,6 @@ class UltraRuntimeClient() {
             sdkCompatible = sdkCompatible,
             sdkVersion = version.string("version") ?: cachedSdkVersion,
             environmentState = envState,
-            // 2026-10-30 P0：曾写成 `Running || Fault`，导致模块动作在 Fault 下被放行；
-            // 现在只认 Running，与 UltraEnvironmentProbe.isRunning()/UI 状态胶囊一致。
             ultraEnvironmentReady = UltraReadinessRules.ultraEnvironmentReady(envState),
             environmentVersion = environmentVersion,
             environmentGeneration = synchronized(lock) { generation },
@@ -504,11 +493,8 @@ class UltraRuntimeClient() {
             earlyBootAvailable = false,
             moduleRuntimeVerified = false,
             failure = loadFailure,
-            supportsModuleToggle = if (UltraReadinessRules.ultraEnvironmentReady(envState)) {
-                val control = moduleControlCapabilities()
-                control.succeeded && control.bool("supportsEnableToggle") == true
-            } else false,
-            managerOwnerIdentity = ownerIdentity?.takeIf { identityCurrent() },
+            supportsModuleToggle = control.succeeded && control.bool("supportsEnableToggle") == true,
+            managerOwnerIdentity = ownerIdentity,
         )
     }
 

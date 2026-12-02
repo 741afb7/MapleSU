@@ -3,7 +3,15 @@ package dev.maplesu.manager.recovery
 import kotlinx.serialization.Serializable
 
 /** 一次 root 命令（daemon/恢复步骤用；主机测试注入 fake）。 */
-data class RecoveryCommandResult(val code: Int, val output: String)
+data class RecoveryCommandResult(
+    val code: Int,
+    val output: String,
+    val detail: String = "",
+    /** Original SDK JSON, retained in memory and never appended to shell output or logs. */
+    val nativeReceipt: String? = null,
+    /** Positive local admission fact; an absent/unknown acknowledgement never permits replay. */
+    val notSubmitted: Boolean = false,
+)
 
 fun interface RecoveryCommandRunner {
     fun run(script: String): RecoveryCommandResult

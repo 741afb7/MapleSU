@@ -34,28 +34,30 @@ class UltraAutoPairReadinessTest {
         assertEquals("SDK_IDENTITY_SCOPE_CHANGED", result.reason)
     }
 
-    @Test fun runningHelperWithoutRootNeverStartsAuthorizationOrManagerSu() {
+    @Test fun cachedRootAbsenceDoesNotSkipActualManagerSu() {
+        var verified = 0
         val result = UltraAutoPair.complete(
             UltraEnvironmentProbe.Snapshot(UltraEnvironmentProbe.State.Running),
-            current = { fail("no Root proof"); false }, 
-            verifyManagerSu = { fail("no Root proof"); true }, maintain = { fail() })
+            current = { true },
+            verifyManagerSu = { verified++; false }, maintain = { fail() })
         assertFalse(result.paired)
-        assertEquals("SDK_ROOT_UNVERIFIED", result.reason)
+        assertEquals("MANAGER_SU_UNVERIFIED", result.reason)
+        assertEquals(1, verified)
     }
 
-    @Test fun anOwnerWithoutRootRetainsTheActualProbeFailureBeforeAuthorization() {
-        val detail = "{\"sdkError\":\"ERR_READ_CHILD_ERRCODE\",\"sdkErrorCode\":-19914," +
+    @Test fun staleRootReceiptDoesNotReplaceTheActualManagerSuFailure() {
+        val stale = "{\"sdkError\":\"ERR_READ_CHILD_ERRCODE\",\"sdkErrorCode\":-19914," +
             "\"rootCommand\":{\"phase\":11,\"childStatus\":256,\"receiptComplete\":false}}"
+        val actual = "SDK_UID_READ:ERR_ACTUAL_UID_READ:-19934"
+        var verified = 0
         val result = UltraAutoPair.complete(
-            UltraEnvironmentProbe.Snapshot(UltraEnvironmentProbe.State.Running, rootProbeDetail = detail),
-            current = { fail("Root is unverified before authorization capture"); false },
-            verifyManagerSu = { fail("Root failure must not enumerate SU"); false }, maintain = { fail() })
+            UltraEnvironmentProbe.Snapshot(UltraEnvironmentProbe.State.Running, rootProbeDetail = stale),
+            current = { true }, verifyManagerSu = { verified++; false }, maintain = { fail() },
+            failureDetail = { actual })
         assertFalse(result.paired)
-        assertTrue(result.reason.startsWith("SDK_ROOT_UNVERIFIED:"))
-        assertTrue(result.reason.contains("ERR_READ_CHILD_ERRCODE"))
-        assertTrue(result.reason.contains("-19914"))
-        assertTrue(result.reason.contains("256"))
-        assertFalse(result.reason.contains("SDK_IDENTITY_SCOPE_CHANGED"))
+        assertEquals("MANAGER_SU_UNVERIFIED", result.reason)
+        assertEquals(actual, result.detail)
+        assertEquals(1, verified)
     }
 
     @Test fun managerSuFailureDoesNotPublishReadinessOrRunMaintenance() {
@@ -111,5 +113,24 @@ class UltraAutoPairReadinessTest {
             assertEquals("MANAGER_SU_UNVERIFIED", result.reason)
             assertTrue(Thread.currentThread().isInterrupted)
         } finally { Thread.interrupted() }
+    }
+
+    @Test fun everyCachedEnvironmentStateCanCompleteActualManagerSu() {
+        for (state in UltraEnvironmentProbe.State.entries) {
+            var maintained = 0
+            val result = UltraAutoPair.complete(UltraEnvironmentProbe.Snapshot(state),
+                current = { true }, verifyManagerSu = { true }, maintain = { maintained++ })
+            assertTrue("$state: actual SU verification must decide readiness", result.paired)
+            assertEquals(state, result.state)
+            assertEquals("RUNNING", result.reason)
+            assertEquals(1, maintained)
+        }
+    }
+
+    @Test fun anAlreadyChangedScopeDoesNotStartManagerSu() {
+        val result = UltraAutoPair.complete(UltraEnvironmentProbe.Snapshot(), current = { false },
+            verifyManagerSu = { fail("changed scope"); true }, maintain = { fail() })
+        assertFalse(result.paired)
+        assertEquals("SDK_IDENTITY_SCOPE_CHANGED", result.reason)
     }
 }

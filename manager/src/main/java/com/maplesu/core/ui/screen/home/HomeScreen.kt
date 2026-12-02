@@ -19,7 +19,9 @@ import com.maplesu.core.ui.component.maple.*
 import com.maplesu.core.ui.LocalUiMode
 import com.maplesu.core.ui.UiMode
 import com.maplesu.core.R
+import com.maplesu.core.ui.component.OperationErrors
 import com.maplesu.core.ui.component.dialog.rememberInfoDialog
+import com.maplesu.core.ui.screen.settings.rememberUltraEnvironmentInstallPanel
 import com.maplesu.core.ui.screen.settings.rememberUltraEnvironmentPanel
 import com.maplesu.core.ui.screen.settings.UltraComponentDiagnosticRequests
 import com.maplesu.core.ui.navigation3.Navigator
@@ -57,6 +59,7 @@ fun HomePager(
     val displayState = remember(uiState, entryFacts.hidden) {
         uiState.withHiddenFacts(entryFacts.hidden)
     }
+    HomeEnvironmentErrors(displayState, isCurrentPage)
 
     LaunchedEffect(isCurrentPage) {
         if (isCurrentPage) {
@@ -89,11 +92,6 @@ fun HomePager(
         entryFacts.workModeSwitch
     }
 
-    val installedKernelRevision by dev.maplesu.manager.runtime.ultra.UltraEnvironmentUpgrade
-        .installedKernelRevision.collectAsStateWithLifecycle()
-    val installedKernelKnown = installedKernelRevision.let {
-        dev.maplesu.manager.runtime.ultra.UltraEnvironmentUpgrade.installedKernelKnown(context)
-    }
     val brandFacts = UltraBrandFacts(
         active = displayState.displayEnvironmentMode,
         installed = if (displayState.showInstalledStatus) HomeInstallSignal.INSTALLED else HomeInstallSignal.UNKNOWN,
@@ -114,15 +112,15 @@ fun HomePager(
     }
     // 环境版本与「发现 Ultra 环境更新」：同一份 §2.1 裁决，不可见时不读任何事实。
     val ultraEnvironment = rememberUltraEnvironmentPanel(
-        visible = ultraVisible && displayState.environmentMode == dev.maplesu.manager.workmode.WorkMode.LITE,
+        visible = !suppressEntries && displayState.environmentMode != dev.maplesu.manager.workmode.WorkMode.KSU,
         upgradeAllowed = workModeSwitch.blocked == HomeWorkModeSwitchBlock.NONE,
         foreground = isCurrentPage,
     )
-    val switchPending by dev.maplesu.manager.workmode.ui.WorkModeSwitchSession.pendingFlow.collectAsStateWithLifecycle()
-    val showInstalledKernelUpdate = com.maplesu.core.ui.screen.settings.installedUltraUpgradeVisible(
-        displayState.environmentMode, installedKernelKnown,
-        dev.maplesu.manager.runtime.ultra.UltraEnvironmentUpgrade.installedKernelUpdateRequired(context),
-        suppressEntries, switchPending,
+    val sdkInstallation = rememberUltraEnvironmentInstallPanel(displayState.environmentMode)
+    val sdkNotice = rememberHomeSdkNotice(
+        panel = ultraEnvironment,
+        installation = sdkInstallation,
+        visible = !suppressEntries && displayState.environmentMode != dev.maplesu.manager.workmode.WorkMode.KSU,
     )
     val ultra = rememberUltraWordmarkState(
         visible = ultraVisible,
@@ -133,7 +131,10 @@ fun HomePager(
         onInstallClick = { navigator.push(Route.Install) },
         onOpenUrl = uriHandler::openUri,
         onJailbreakClick = { showJailbreakSelection = true },
-        onEnvironmentRetry = viewModel::checkEnvironmentManually,
+        onEnvironmentRetry = {
+            viewModel.refresh()
+            ultraEnvironment.refresh()
+        },
         onOpenEnvironmentSettings = {
             UltraComponentDiagnosticRequests.open(displayState.ultraComponentDiagnostic)
             if (Route.Settings in navigator.backStack) navigator.popUntil { it == Route.Settings }
@@ -179,7 +180,7 @@ fun HomePager(
             ultra = ultra,
             aboutShowsModes = aboutShowsModes,
             ultraEnvironment = ultraEnvironment.takeIf { ultraVisible },
-            showInstalledKernelUpdate = showInstalledKernelUpdate,
+            sdkNotice = sdkNotice,
             actions = actions,
             bottomInnerPadding = bottomInnerPadding,
             workModeEntry = workModeEntry,
@@ -192,7 +193,7 @@ fun HomePager(
             ultra = ultra,
             aboutShowsModes = aboutShowsModes,
             ultraEnvironment = ultraEnvironment.takeIf { ultraVisible },
-            showInstalledKernelUpdate = showInstalledKernelUpdate,
+            sdkNotice = sdkNotice,
             actions = actions,
             bottomInnerPadding = bottomInnerPadding,
             workModeEntry = workModeEntry,
@@ -200,5 +201,50 @@ fun HomePager(
             workModeSwitch = workModeSwitch,
         )
     }
+    }
+}
+
+@Composable
+private fun HomeEnvironmentErrors(state: HomeUiState, foreground: Boolean) {
+    val manualFailure = state.manualEnvironmentFailure.takeIf {
+        !state.environmentChecking && !state.manualEnvironmentChecking &&
+            it != HomeEnvironmentFailure.UNCONFIRMED && it != HomeEnvironmentFailure.BUSY
+    }
+    val observedFailure = state.ultraObservationFailure.takeIf {
+        !state.environmentChecking && state.showUltraObservationFailure &&
+            it != HomeEnvironmentFailure.UNCONFIRMED && it != HomeEnvironmentFailure.BUSY
+    }
+    val rootFailure = HomeEnvironmentFailure.ROOT_FAILED.takeIf {
+        !state.environmentChecking && (state.showRootWarning || state.showLiteRootFailure)
+    }
+    val failure = manualFailure ?: observedFailure ?: rootFailure
+    val operation = stringResource(if (failure == HomeEnvironmentFailure.ROOT_FAILED) {
+        R.string.home_environment_root_location
+    } else {
+        R.string.home_environment_refresh_location
+    })
+    val fallback = stringResource(if (failure == HomeEnvironmentFailure.ROOT_FAILED) {
+        R.string.grant_root_failed
+    } else {
+        R.string.home_environment_refresh_error
+    })
+    val detail = buildString {
+        append(fallback).append(" (").append(failure?.name).append(')')
+        if (observedFailure != null || manualFailure != null) {
+            state.ultraObservationCode?.takeIf(String::isNotBlank)?.let { append("\n").append(it) }
+            state.ultraObservationDetail?.takeIf(String::isNotBlank)?.let { append("\n").append(it) }
+        }
+    }
+    var reported by remember { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(foreground, failure, operation, detail) {
+        if (failure == null) {
+            reported = null
+            return@LaunchedEffect
+        }
+        if (!foreground) return@LaunchedEffect
+        val error = operation to detail
+        if (reported == error) return@LaunchedEffect
+        OperationErrors.report(operation, dev.maplesu.manager.runtime.ultra.UltraSdkLogging.redact(detail))
+        reported = error
     }
 }

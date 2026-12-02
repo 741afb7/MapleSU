@@ -48,7 +48,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.material3.TopAppBarState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +71,7 @@ import com.maplesu.core.ui.component.material.SnackBarHost
 import com.maplesu.core.ui.component.material.TopBarBackButton
 import com.maplesu.core.ui.component.material.expressiveTopAppBarColors
 import com.maplesu.core.ui.component.uninstalldialog.UninstallDialog
+import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.workmode.ui.KsuRowId
 import dev.maplesu.manager.workmode.ui.SettingsSection
 import dev.maplesu.manager.workmode.ui.SettingsStatusCopy
@@ -100,27 +100,15 @@ fun SettingPagerMaterial(
     onBack: (() -> Unit)? = null,
     scrollState: ScrollState,
     topBarState: TopAppBarState,
+    isCurrentPage: Boolean = true,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(topBarState)
     val snackBarHost = remember { SnackbarHostState() }
-    // 2026-10-31 模式独立性：设置页只按 uiState.modePolicy 渲染；
-    // 完整环境面板由 Ultra section 许可；受限诊断只消费已确认 owner 的当前观察，
-    // 隐藏/隐身生效时不构造：这张卡带模式字样（不变量 §2.1）。
+    // Explicit SDK actions remain available while component detection is unknown.
     val modePolicy = uiState.modePolicy
-    val fullUltraPanel = rememberUltraEnvironmentPanel(
-        enabled = !appearanceOnly && modePolicy.shows(SettingsSection.ULTRA_ULTRA_ENV) && !uiState.hiddenMasked,
-    )
-    val diagnosticPanel = rememberUltraComponentDiagnosticsPanel(
-        if (appearanceOnly || fullUltraPanel != null) null else uiState.ultraComponentDiagnostic,
-    )
-    val ultraPanel = fullUltraPanel ?: diagnosticPanel
-    val homeDiagnostic = rememberHomeUltraComponentDiagnostic(
-        enabled = !appearanceOnly && !uiState.hiddenMasked,
-    )
-    LaunchedEffect(ultraPanel, homeDiagnostic) { ultraPanel?.updateHomeDiagnostic(homeDiagnostic) }
-    val standaloneDiagnostic = homeDiagnostic.takeIf { ultraPanel == null }
-    val savedInstallFailure = rememberSavedUltraInstallFailureDiagnostic(
-        enabled = !appearanceOnly && ultraPanel == null && modePolicy.mode == null && !uiState.hiddenMasked,
+    val ultraPanel = rememberUltraEnvironmentPanel(
+        enabled = !appearanceOnly && modePolicy.mode != WorkMode.KSU && !uiState.hiddenMasked,
+        foreground = isCurrentPage,
     )
     var showBottomSheet by rememberSaveable { mutableStateOf(false) }
     var showUninstall by rememberSaveable { mutableStateOf(false) }
@@ -187,9 +175,9 @@ fun SettingPagerMaterial(
                     },
                 )
 
-                // Ultra 专属：MapleSU_Ultra工作环境（panel 为 null 时说明未获许可，连组合都不发生）。
+                // Ultra environment follows the selected backend and explicit hidden state.
                 AnimatedVisibility(
-                    visible = ultraPanel != null || standaloneDiagnostic != null || savedInstallFailure != null || uiState.installedKernelUpdateRequired,
+                    visible = ultraPanel != null || uiState.installedKernelUpdateRequired,
                     enter = expandVertically(tween(160), expandFrom = Alignment.Top) + fadeIn(tween(120)),
                     exit = ExitTransition.None,
                 ) {
@@ -199,8 +187,6 @@ fun SettingPagerMaterial(
                             ultraPanel?.let { panel ->
                                 add { UltraEnvironmentRowMaterial(panel) }
                             }
-                            standaloneDiagnostic?.let { detail -> add { HomeUltraComponentDiagnosticMaterial(detail) } }
-                            savedInstallFailure?.let { detail -> add { SavedUltraInstallFailureDiagnosticMaterial(detail) } }
                             if (uiState.installedKernelUpdateRequired) add { InstalledUltraUpgradeRowMaterial() }
                         },
                     )
@@ -212,8 +198,7 @@ fun SettingPagerMaterial(
                             SegmentedSwitchItem(
                                 icon = Icons.Filled.VisibilityOff,
                                 title = stringResource(R.string.jailbreak_selinux_hide),
-                                summary = stringResource(R.string.jailbreak_selinux_hide_summary) + "\n" +
-                                    stringResource(uiState.jailbreakSelinuxHide.statusRes()),
+                                summary = stringResource(R.string.jailbreak_selinux_hide_summary),
                                 checked = uiState.jailbreakSelinuxHide.requested,
                                 onCheckedChange = actions.onSetJailbreakSelinuxHide,
                             )
@@ -221,7 +206,7 @@ fun SettingPagerMaterial(
                     }
                 }
 
-                if (modePolicy.shows(SettingsSection.ULTRA_MODULE_POLICY) && !uiState.hiddenMasked) {
+                if (modePolicy.mode != WorkMode.KSU && !uiState.hiddenMasked) {
                     val policy = uiState.ultraModulePolicy
                     SegmentedColumn(
                         modifier = GroupPadding,
@@ -230,9 +215,8 @@ fun SettingPagerMaterial(
                                 SegmentedSwitchItem(
                                     icon = Icons.Filled.Shield,
                                     title = stringResource(R.string.ultra_module_policy_load),
-                                    summary = stringResource(R.string.ultra_module_policy_load_summary) +
-                                        policy.statusRes()?.let { "\n" + stringResource(it) }.orEmpty(),
-                                    checked = policy.loadRequested, enabled = policy.operable,
+                                    summary = stringResource(policy.pendingSummaryRes(R.string.ultra_module_policy_load_summary)),
+                                    checked = policy.loadRequested, enabled = true,
                                     onCheckedChange = actions.onSetUltraModulePolicyLoad,
                                 )
                             }
@@ -240,12 +224,8 @@ fun SettingPagerMaterial(
                                     SegmentedSwitchItem(
                                         icon = Icons.Filled.VisibilityOff,
                                         title = stringResource(R.string.ultra_module_policy_hide),
-                                        summary = stringResource(R.string.ultra_module_policy_hide_summary) +
-                                            if (policy.hideNeedsRiskConfirmation) "\n" +
-                                                stringResource(R.string.ultra_module_policy_hide_try)
-                                            else if (policy.hideOperable) "" else "\n" +
-                                                stringResource(policy.hideUnavailableRes()),
-                                        checked = policy.hideRequested, enabled = policy.hideOperable,
+                                        summary = stringResource(policy.pendingSummaryRes(R.string.ultra_module_policy_hide_summary)),
+                                        checked = policy.hideRequested, enabled = true,
                                         onCheckedChange = actions.onSetUltraModulePolicyHide,
                                     )
                             }
@@ -407,7 +387,7 @@ fun SettingPagerMaterial(
                 SegmentedColumn(
                     modifier = GroupPadding,
                     content = buildList {
-                        fullUltraPanel?.let { panel -> add { UltraUninstallRowMaterial(panel) } }
+                        ultraPanel?.let { panel -> add { UltraUninstallRowMaterial(panel) } }
                         if (showNormalUninstall) {
                             add {
                                 ArrowRowMaterial(

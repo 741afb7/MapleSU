@@ -1,4 +1,6 @@
 #include "kernel_policy_gate.h"
+#include "maplesu_storage_worker_private.h"
+#include <stdexcept>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -14,6 +16,16 @@ extern "C" __attribute__((visibility("default")))
 int maplesu_environment_policy_start() {
     if (getuid() != 0 || geteuid() != 0) return 1;
     try {
+        // This DSO owns a separate SDK instance. The bootstrap retires its
+        // restricted helper session before this existing real-Root worker runs.
+        const auto selected = kernel_module::maplesu_request_set_auth_mode(
+            kernel_module::RequestAuthMode::ManagerOwner);
+        if (is_failed(selected)) throw std::runtime_error("MODULE_POLICY_SDK_IDENTITY:" +
+            std::to_string(static_cast<int64_t>(selected)));
+        maplesu::storage::WorkerScope worker;
+        const auto rooted = worker.root();
+        if (is_failed(rooted)) throw std::runtime_error("MODULE_POLICY_SDK_ROOT:" +
+            std::to_string(static_cast<int64_t>(rooted)));
         auto store = maplesu::module_policy::Store::open(true);
         store.prepare_boot(maplesu::module_policy::current_boot_id(),
                            maplesu::module_policy::prepare_kernel_policy,
@@ -23,6 +35,9 @@ int maplesu_environment_policy_start() {
                            false
 #endif
         );
+        const auto closed = worker.close_checked();
+        if (is_failed(closed)) throw std::runtime_error("MODULE_POLICY_SDK_CLOSE:" +
+            std::to_string(static_cast<int64_t>(closed)));
         return 0;
     } catch (const std::exception& error) {
         // Reasons contain fixed operation/symbol names, never caller secrets.

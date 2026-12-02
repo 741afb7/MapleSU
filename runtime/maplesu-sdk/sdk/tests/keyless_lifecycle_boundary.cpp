@@ -49,6 +49,7 @@ constexpr err_t kInstallerOk=0,kInstallerIdentity=-20002,kInstallerBootSession=-
  kInstallerReadError=-20010,kInstallerReadText=-20011,kInstallerParseVersion=-20012;
 struct InstallerChannel {
  bool start(){++channel_starts;return true;} void close(){} int child_pid(){return 123;}
+ pid_t wait(int*){assert(false);return -1;}
  bool write_error(err_t){return true;} bool read_error(err_t&){return true;}
  bool write_text(const std::string&){return true;} bool read_text(std::string&){return true;}
  bool write_integer(int){return true;} bool read_integer(int&){return true;}
@@ -63,8 +64,6 @@ static err_t installer_resetprop(){++publishes;return action_error;}
 static err_t installer_refresh_authorization(){++refresh_calls;if(refresh_error)errno=refresh_errno;return refresh_error ? refresh_error : action_error;}
 static err_t installer_commit_version(install::state::Mutation&){++commits;installed=true;return commit_error ? commit_error : action_error;}
 static err_t installer_prepare_bootstrap_state(){return action_error;}
-static err_t installer_reset_safe(){return action_error;}
-static err_t installer_reset_duplicate(){return action_error;}
 static err_t installer_restart_zygote(){return action_error;}
 static bool installer_first_configuration(){return true;}
 static err_t installer_delete_directories(){++deletes;std::filesystem::remove_all(base);return action_error;}
@@ -88,7 +87,6 @@ extern "C" uint32_t maplesu_environment_state(){assert(false);return 0;}
 extern "C" pid_t maplesu_wait_environment_child(pid_t,int*){assert(false);return -1;}
 extern "C" pid_t __wrap_fork(){return 123;}
 extern "C" void __wrap_sync(){}
-extern "C" KModErr maplesu_prepare_su_exec_directory(const char*){return KModErr::OK;}
 namespace maplesu::install {
 enum class DeploymentMode { Boot,HotLoad,Refresh };
 enum class EnvironmentState { Unknown=0,Running=1 };
@@ -144,7 +142,9 @@ int main(){
  std::filesystem::remove_all(base);
  reset();installed=existing_current=true;
  assert(invoke([&]{return install_environment(DeploymentMode::HotLoad,{});})==0);
- assert(publishes==0&&commits==0&&launches==1&&deletes==0);++checks;
+ std::fprintf(stderr,"SAME_VERSION_HOTLOAD publishes=%d commits=%d revoked=%d closes=%d launches=%d\n",
+  publishes,commits,revoked,closes,launches);
+ assert(publishes==4&&commits==1&&revoked==1&&closes==1&&launches==1&&deletes==0);++checks;
  std::filesystem::remove_all(base);
  reset();installed=true;
  assert(invoke([&]{return install_environment(DeploymentMode::Refresh,{});})==0);
@@ -184,8 +184,8 @@ int main(){
  for (const bool owner : {false,true}) {
   reset();installed=existing_current=true;owner_mode=owner;refresh_error=-19999;
   const auto code=invoke([&]{return install_environment(DeploymentMode::HotLoad,{});});
-  check(code==0&&refresh_calls==0&&commits==0&&launches==1,
-    owner?"owner-hotload-current-no-pre-refresh":"legacy-hotload-current-no-pre-refresh",code);
+  check(code==0&&refresh_calls==0&&publishes==4&&commits==1&&revoked==1&&launches==1,
+    owner?"owner-hotload-current-republishes":"legacy-hotload-current-republishes",code);
   std::filesystem::remove_all(base);
  }
  for (const int failure : {EAGAIN,ESTALE}) {
@@ -203,6 +203,11 @@ int main(){
  reset();installed=true;owner_mode=false;
  const auto legacy=invoke([&]{return install_environment(DeploymentMode::Refresh,{});});
  check(legacy==0&&refresh_calls==1&&commits==1&&launches==0,"legacy-refresh-keeps-delivery",legacy);
+ std::filesystem::remove_all(base);
+ reset();installed=existing_current=true;commit_error=-34567;
+ const auto hotload_commit=invoke([&]{return install_environment(DeploymentMode::HotLoad,{});});
+ check(hotload_commit==commit_error&&publishes==4&&commits==1&&revoked==1&&launches==0,
+   "owner-hotload-current-keeps-original-commit-failure",hotload_commit);
  std::filesystem::remove_all(base);
  reset();installed=true;refresh_error=-19999;refresh_errno=EAGAIN;commit_error=-34567;
  const auto commit=invoke([&]{return install_environment(DeploymentMode::Refresh,{});});

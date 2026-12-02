@@ -83,7 +83,7 @@ data class ModuleUiState(
     val checkModuleUpdate: Boolean = true,
     val isSafeMode: Boolean = false,
     val magiskInstalled: Boolean = false,
-    /** Display only; opening WebUI still checks the current environment on IO. */
+    /** Display-only environment observation; WebUI opens through its actual backend. */
     val environmentWebUiAvailable: Boolean = false,
     val isUltra: Boolean = false,
     val modeResolved: Boolean = true,
@@ -100,7 +100,7 @@ data class ModuleUiState(
     val recoveryOnly: Boolean get() = isUltra && isSafeMode
 
     val installButtonVisible: Boolean
-        get() = modeResolved && !(isSafeMode || magiskInstalled)
+        get() = !modeResolved || isUltra || !(isSafeMode || magiskInstalled)
 
     val emptyStateMessage: Int?
         get() = when {

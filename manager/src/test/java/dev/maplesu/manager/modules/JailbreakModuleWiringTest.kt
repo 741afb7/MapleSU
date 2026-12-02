@@ -31,8 +31,8 @@ class JailbreakModuleWiringTest {
         val list = source("com/maplesu/core/ui/util/KsuCli")
             .substringAfter("fun listModules(): String {").substringBefore("fun getModuleCount()")
         val sdk = list.substringAfter("val ultraItems = if (").substringBefore("val merged =")
-        assertTrue("Only the verified SDK owner may request native module rows",
-            sdk.startsWith("dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.usesUltraBackend(ksuApp))"))
+        assertTrue("Only explicit Hook script routing skips native module rows",
+            sdk.startsWith("!dev.maplesu.manager.runtime.ultra.UltraSdkCredentials.hookWithoutSdk(ksuApp))"))
         assertTrue("A selected SDK backend must preserve real list failures", sdk.contains(".listItems(required = true)"))
         assertTrue("Hook-only lists use the independently verified script tree", sdk.contains("else null"))
         assertFalse("A safety flag does not establish SDK ownership", sdk.contains("Natives.isSafeMode"))

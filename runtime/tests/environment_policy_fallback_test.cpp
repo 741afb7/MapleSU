@@ -1,7 +1,6 @@
-// Real environment entry -> shared boot state -> Zygisk permission gate.
+// Real environment entry -> shared boot state -> module-policy transaction gate.
 // Only device paths and kernel preparation are fixtures.
 #include "module_policy_config.h"
-#include "module_policy_mode.h"
 #include <cassert>
 #include <cstdarg>
 #include <cstdio>
@@ -29,6 +28,10 @@ void boot(unsigned id) {
     close(fd);
 }
 int start() { return maplesu_environment_policy_start(); }
+bool module_policy_allowed() {
+    using namespace maplesu::module_policy;
+    return !Store::open(false).blocks_transactions(current_boot_id(), true);
+}
 }
 extern "C" int __wrap_open(const char* path, int flags, ...) {
     mode_t mode = 0;
@@ -59,41 +62,41 @@ int main() {
     assert(mkdir("/output/fallback-data", 0700) == 0);
     assert(mkdir("/output/fallback-data/adb", 0700) == 0);
     boot(0);
-    assert(start() == 0 && !maple_module_policy_allowed() && !active);
+    assert(start() == 0 && !module_policy_allowed() && !active);
     auto store = Store::open(false);
     store.request(Mode::Load, BOOT[0]);
-    assert(start() == 0 && !maple_module_policy_allowed());
+    assert(start() == 0 && !module_policy_allowed());
     boot(1);
-    assert(start() == 0 && maple_module_policy_allowed() && hides == 0 && !active);
+    assert(start() == 0 && module_policy_allowed() && hides == 0 && !active);
     store.request(Mode::Hide, BOOT[1]);
     boot(2);
-    assert(start() == 0 && maple_module_policy_allowed() && hides == 1 && !active);
+    assert(start() == 0 && module_policy_allowed() && hides == 1 && !active);
     auto state = store.read(BOOT[2]);
-    assert(state.hide_failed && state.requested == Mode::Load && state.effective->mode == Mode::Load);
-    assert(start() == 0 && hides == 1 && maple_module_policy_allowed());
+    assert(state.hide_failed && state.requested == Mode::Hide && state.effective->mode == Mode::Load);
+    assert(start() == 0 && hides == 1 && module_policy_allowed());
     store.request(Mode::Hide, BOOT[2], true);
     fail_hide = false;
     boot(3);
-    assert(start() == 0 && maple_module_policy_allowed() && hides == 2 && active);
+    assert(start() == 0 && module_policy_allowed() && hides == 2 && active);
     state = store.read(BOOT[3]);
     assert(!state.hide_failed && state.effective->mode == Mode::Hide);
     store.request(Mode::Block, BOOT[3]);
-    assert(start() == 0 && maple_module_policy_allowed() && active);
+    assert(start() == 0 && module_policy_allowed() && active);
     boot(4);
-    assert(start() == 0 && !maple_module_policy_allowed() && !active && hides == 2);
+    assert(start() == 0 && !module_policy_allowed() && !active && hides == 2);
     store.request(Mode::Hide, BOOT[4]);
     boot(5);
     fail_hide = partial_failure = fail_cancel = true;
-    assert(start() == 3 && active && !maple_module_policy_allowed());
+    assert(start() == 3 && active && !module_policy_allowed());
     state = store.read(BOOT[5]);
     assert(!state.effective && state.requested == Mode::Hide && store.blocks_transactions(BOOT[5], true));
     auto attempts = hides, cancelled = cancellations;
     assert(start() == 3 && active && hides == attempts && cancellations == cancelled + 1);
-    assert(!store.read(BOOT[5]).effective && !maple_module_policy_allowed());
+    assert(!store.read(BOOT[5]).effective && !module_policy_allowed());
     fail_cancel = false;
     assert(start() == 0 && !active && hides == attempts && cancellations == cancelled + 2);
     state = store.read(BOOT[5]);
-    assert(state.hide_failed && state.requested == Mode::Load && state.effective->mode == Mode::Load);
-    assert(maple_module_policy_allowed() && !store.blocks_transactions(BOOT[5], true));
-    puts("PASS 11 environment/boot-transition/Zygisk fallback integration cases");
+    assert(state.hide_failed && state.requested == Mode::Hide && state.effective->mode == Mode::Load);
+    assert(module_policy_allowed() && !store.blocks_transactions(BOOT[5], true));
+    puts("PASS 11 environment/boot-transition/module-policy fallback integration cases");
 }

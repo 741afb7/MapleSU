@@ -9,6 +9,8 @@ import dev.maplesu.manager.recovery.RecoveryFs
 import dev.maplesu.manager.recovery.RecoveryPaths
 import dev.maplesu.manager.runtime.RootExec
 import dev.maplesu.manager.runtime.HookRootExecutor
+import dev.maplesu.manager.runtime.authorization.superuserTransactionLock
+import dev.maplesu.manager.runtime.withPageDeadline
 import dev.maplesu.manager.runtime.ultra.UltraAuthorization
 import dev.maplesu.manager.runtime.ultra.UltraRuntimeClient
 import dev.maplesu.manager.runtime.ultra.UltraSdkCredentials
@@ -46,11 +48,14 @@ object ProductionHiddenEnv {
         val routerRoot = RouterRootRunner(app)
         // Stop, activity launch and loader readiness share the same 60s budget as the SDK route.
         val hiddenHook = HookRootExecutor.production(app, timeoutMillis = 60_000)
+        val rootReceipts = mutableListOf<RecoveryCommandResult>()
         val ultraRoot = HiddenRootRunner { script ->
-            if (hiddenHook.available()) {
+            val receipt = if (hiddenHook.available()) {
                 val result = hiddenHook.run(script)
                 RecoveryCommandResult(result.code, result.output.ifEmpty { result.detail })
             } else ultraSdkRoot.run(script)
+            if (receipt.nativeReceipt != null) rootReceipts += receipt
+            receipt
         }
 
         // 恢复包/清单/配置都在 /data/adb（App 无法直接写），全部经**当前模式**的 root 通道。
@@ -81,12 +86,10 @@ object ProductionHiddenEnv {
             root = ultraRoot,
             suAuth = UltraEnvSuAuth(app),
             state = RootFileHiddenState(ultraRoot),
-            // precheck performs the actual id -u once through this same root route.
-            rootAvailable = { hiddenHook.available() || ultraClient.bridgeLoaded },
             identity = identity,
             prepareBoot = {
                 if (UltraSdkSession.current(app) != null) UltraSdkSession.prepareRecovery(app)
-                else ultraClient.queryManagerOwnerIdentity().identity != null
+                else true
             },
         )
         val ksuDeps = HiddenModeDeps(
@@ -98,7 +101,6 @@ object ProductionHiddenEnv {
                 stealthState = { com.maplesu.core.ui.security.Stealth.state() },
                 file = RootFileHiddenState(routerRoot),
             ),
-            rootAvailable = { runCatching { RootExec.capability(app).available }.getOrDefault(false) },
             identity = identity,
         )
         ProductionHiddenModeBackend(
@@ -113,6 +115,7 @@ object ProductionHiddenEnv {
             managerPackage = app.packageName,
             logger = { message -> android.util.Log.i("MapleSUHidden", message) },
             managerRemoval = HttpHiddenManagerRemoval(),
+            takeRootReceipts = { rootReceipts.toList().also { rootReceipts.clear() } },
         )
     }.getOrNull()
 }
@@ -121,8 +124,13 @@ object ProductionHiddenEnv {
 class UltraEnvRootRunner internal constructor(private val execute: (String) -> RecoveryCommandResult) : HiddenRootRunner {
     constructor(client: UltraRuntimeClient) : this({ command ->
         val receipt = client.runRootCommand(command)
-        if (!receipt.succeeded) RecoveryCommandResult(-1, "ULTRA_ROOT_FAILED:${receipt.sdkError}")
-        else RecoveryCommandResult(0, client.decodeText(receipt.string("result")).orEmpty())
+        val name = receipt.sdkError.takeIf { it.matches(Regex("[A-Z0-9_]{1,96}")) } ?: "UNKNOWN"
+        RecoveryCommandResult(
+            if (receipt.succeeded) 0 else receipt.sdkErrorCode.takeIf { it != 0 } ?: -1,
+            client.decodeText(receipt.string("result")).orEmpty(),
+            if (receipt.succeeded) "" else "ULTRA_ROOT_FAILED:$name;sdkCode=${receipt.sdkErrorCode}",
+            nativeReceipt = receipt.raw,
+        )
     })
 
     override fun run(script: String): RecoveryCommandResult {
@@ -130,11 +138,15 @@ class UltraEnvRootRunner internal constructor(private val execute: (String) -> R
         val command = dev.maplesu.manager.runtime.UltraRootCommandReceipt(
             "/system/bin/timeout -k 5 60 /system/bin/sh -c $quoted",
         )
-        val receipt = runCatching { execute(command.command) }.getOrNull()
-            ?: return RecoveryCommandResult(-1, "ULTRA_ROOT_EXCEPTION")
+        val receipt = try { execute(command.command) } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return RecoveryCommandResult(-1, "", "ULTRA_ROOT_INTERRUPTED")
+        } catch (_: Exception) {
+            return RecoveryCommandResult(-1, "", "ULTRA_ROOT_EXCEPTION")
+        }
         if (receipt.code != 0) return receipt
         val result = command.decode(receipt.output)
-        return RecoveryCommandResult(result.code, result.output)
+        return receipt.copy(code = result.code, output = result.output, detail = result.detail)
     }
 }
 
@@ -147,6 +159,9 @@ class RouterRootRunner(private val context: Context? = null) : HiddenRootRunner 
         return RecoveryCommandResult(
             if (result.code == 0) -1 else result.code,
             result.output.ifEmpty { result.detail },
+            detail = result.detail,
+            notSubmitted = result.backend == dev.maplesu.manager.runtime.RootBackend.NONE &&
+                result.output.isEmpty() && result.detail == "ROOT_EXECUTION_BUSY",
         )
     }
 }
@@ -175,7 +190,7 @@ class RootRecoveryFs(private val root: HiddenRootRunner) : RecoveryFs {
         ok("mkdir -p ${quote(path)} && chmod ${oct(mode)} ${quote(path)} && echo RF_OK")
 
     override fun exists(path: String): Boolean =
-        run("[ -e ${quote(path)} ] && echo RF_YES || echo RF_NO").output.contains("RF_YES")
+        run("[ -e ${quote(path)} ] && echo RF_YES || echo RF_NO").let { it.code == 0 && it.output.contains("RF_YES") }
 
     override fun copy(source: String, destination: String, mode: Int): Boolean = ok(
         "mkdir -p ${quote(destination.substringBeforeLast('/'))} && " +
@@ -201,12 +216,13 @@ class RootRecoveryFs(private val root: HiddenRootRunner) : RecoveryFs {
     }
 
     override fun sha256(path: String): String? {
-        val value = run("sha256sum ${quote(path)} 2>/dev/null | awk '{print \$1}'").output.trim()
+        val value = run("sha256sum ${quote(path)} 2>/dev/null | awk '{print \$1}'")
+            .takeIf { it.code == 0 }?.output?.trim() ?: return null
         return value.takeIf { it.matches(Regex("^[0-9a-f]{64}$")) }
     }
 
     override fun size(path: String): Long? =
-        run("stat -c '%s' ${quote(path)} 2>/dev/null").output.trim().toLongOrNull()
+        run("stat -c '%s' ${quote(path)} 2>/dev/null").takeIf { it.code == 0 }?.output?.trim()?.toLongOrNull()
 
     override fun deleteRecursively(path: String) {
         // 保留 host/：宿主原 so 的备份是解除寄生的唯一复原材料。
@@ -296,11 +312,10 @@ class UltraEnvSuAuth internal constructor(
         },
     )
 
-    override fun grant(packageName: String): SuAuthOutcome = synchronized(
-        dev.maplesu.manager.runtime.authorization.SuperuserControl,
-    ) {
+    override fun grant(packageName: String): SuAuthOutcome =
+        superuserTransactionLock.withPageDeadline({ SuAuthOutcome.Failed(it) }) {
         val before = runCatching { read(packageName) }.getOrNull()
-            ?: return@synchronized SuAuthOutcome.Failed("allowlist_before_unreadable")
+            ?: return@withPageDeadline SuAuthOutcome.Failed("allowlist_before_unreadable")
         val written = runCatching { write(packageName, true) }.getOrDefault(false)
         val after = runCatching { read(packageName) }.getOrNull()
         if (!written || after != true) {
@@ -308,9 +323,8 @@ class UltraEnvSuAuth internal constructor(
         } else if (before) SuAuthOutcome.AlreadyGranted else SuAuthOutcome.Granted
     }
 
-    override fun revoke(packageName: String): SuAuthOutcome = synchronized(
-        dev.maplesu.manager.runtime.authorization.SuperuserControl,
-    ) {
+    override fun revoke(packageName: String): SuAuthOutcome =
+        superuserTransactionLock.withPageDeadline({ SuAuthOutcome.Failed(it) }) {
         val before = runCatching { read(packageName) }.getOrNull()
         val written = runCatching { write(packageName, false) }.getOrDefault(false)
         val after = runCatching { read(packageName) }.getOrNull()
@@ -366,9 +380,7 @@ class RootFileHiddenState(
             } catch (_: Exception) {
                 return null
             }
-            val notSubmitted = result.code < 0 && result.output.trim() in setOf(
-                "ROOT_EXECUTION_BUSY", "ULTRA_ROOT_FAILED:MAPLESU_SDK_BUSY",
-            )
+            val notSubmitted = result.code < 0 && result.notSubmitted
             if (!notSubmitted || attempt == 3) return result
             try {
                 pause(150L * (attempt + 1))

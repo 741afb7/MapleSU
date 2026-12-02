@@ -24,7 +24,7 @@ namespace module_root {
 KModErr set_current_root(bool);
 KModErr init_anti_detect_root_env(const std::vector<std::string>&, bool);
 }
-namespace module_su_redirect { KModErr init(const char*, bool); }
+namespace module_su_redirect { KModErr init(const char*, bool); KModErr add_su_allowlist(const char*); }
 namespace module_proc_bootconfig { KModErr init(); }
 namespace module_proc_cmdline { KModErr init(); }
 namespace module_selinux { KModErr init(maplesu::sdk::InstallMode, maplesu::sdk::ExploitMethod); }
@@ -144,8 +144,11 @@ KModErr initialize_core(helper_context& context, std::optional<storage::WorkerSc
     RETURN_IF_ERROR(stage(context, "su-storage rc=", storage::current_system_directory(system_directory)));
     const std::string su = system_directory + "su";
     RETURN_IF_ERROR(stage(context, "su-redirect rc=", module_su_redirect::init(su.c_str(), false)));
-    if (helper) RETURN_IF_ERROR(stage(context, "proc-worker rc=", select_worker(context, worker,
-        kernel_module::RequestAuthMode::ManagerOwner)));
+    if (helper) {
+        RETURN_IF_ERROR(stage(context, "proc-worker rc=", select_worker(context, worker,
+            kernel_module::RequestAuthMode::ManagerOwner)));
+        RETURN_IF_ERROR(module_su_redirect::add_su_allowlist(nullptr));
+    }
     (void)stage(context, "proc-bootconfig rc=", module_proc_bootconfig::init());
     (void)stage(context, "proc-cmdline rc=", module_proc_cmdline::init());
     if (helper) RETURN_IF_ERROR(stage(context, "selinux-worker rc=", select_worker(context, worker,
@@ -160,13 +163,21 @@ KModErr initialize_core(helper_context& context, std::optional<storage::WorkerSc
     // Preserve the existing parser: magica currently selects None in the boot helper.
     const auto exploit = exploit_text == "cve2026_43499" ? maplesu::sdk::ExploitMethod::CVE2026_43499 :
                                                        maplesu::sdk::ExploitMethod::None;
+    // The policy DSO has its own SDK instance and real-Root session. Retire
+    // this restricted helper session before crossing that instance boundary.
+    if (helper && worker) {
+        const auto closed = worker->close_checked();
+        worker.reset();
+        if (is_failed(closed)) return closed;
+    }
     char message[96];
     const int policy = helper_policy_start(&context, message, sizeof(message));
     context.policy_error = policy;
     helper_log_error(&context, "policy rc=", policy);
     if (policy) helper_log_pair(&context, "policy detail: ", message);
-    // A policy failure still executes native SELinux initialization.
-    RETURN_IF_ERROR(stage(context, "selinux-native rc=", module_selinux::init(mode, exploit)));
+    // Legacy SELinux status/property/ADB compatibility is not part of the native SU factory.
+    // Keep its explicit non-helper path and actual failure result.
+    if (!helper) RETURN_IF_ERROR(stage(context, "selinux-native rc=", module_selinux::init(mode, exploit)));
     if (helper) RETURN_IF_ERROR(stage(context, "tombstone-worker rc=", select_worker(context, worker,
         kernel_module::RequestAuthMode::ManagerOwner)));
     (void)stage(context, "tombstone rc=", module_tombstone_purge::init(false, false));

@@ -3,6 +3,7 @@ package dev.maplesu.manager.runtime.ultra
 
 import android.content.Context
 import android.util.Log
+import dev.maplesu.manager.runtime.withPageDeadline
 
 internal const val SU_DELIVERY_INCOMPLETE = "ERR_SU_DELIVERY_INCOMPLETE"
 
@@ -87,7 +88,8 @@ object UltraSelfWhitelist {
      * @param force 已有条目也重新 add：SDK 的 add 会重建当前包名到 UID 的映射，
      *   不必先 remove，避免刷新失败时丢失已有授权。
      */
-    fun ensure(port: SuAuthPort, packageName: String, force: Boolean = false): Result = synchronized(suAuthTransactionLock) {
+    fun ensure(port: SuAuthPort, packageName: String, force: Boolean = false): Result =
+        suAuthAdmissionLock.withPageDeadline({ Result(false, false, false, false, false, it) }) {
         val target = packageName.trim()
         if (target.isEmpty()) {
             return Result(false, false, false, false, false, "EMPTY_PACKAGE")
@@ -144,12 +146,12 @@ object UltraSelfWhitelist {
         )
     }
 
-    /** A listed package may retain its old UID; refresh once only after live SDK Root. */
+    /** A failed ordinary-UID exec permits one live authority refresh before a second exec. */
     internal fun verifyExec(current: () -> Boolean, probe: () -> Boolean,
-                            rootVerified: () -> Boolean, refresh: () -> Boolean): Boolean {
+                            refresh: () -> Boolean): Boolean {
         if (!current()) return false
         if (probe()) return current()
-        if (!current() || !rootVerified() || !current()) return false
+        if (!current()) return false
         if (!refresh() || !current()) return false
         return probe() && current()
     }

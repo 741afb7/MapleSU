@@ -112,7 +112,55 @@ def staged_target_inputs(source, kdir, repo, kernel_source=None, target_contract
                 "host/" + unit + ".o" not in flags for unit in
                 ("manager_runtime_btf", "manager_runtime_accessor", "manager_task_profile_runtime"))):
             raise ValueError("ULTRA_BRIDGE_RUNTIME_FACTS_KBUILD")
-        return [receipt_path, layout_path, *members.values(), *generation_inputs]
+        selinux = "CONFIG_SECURITY_SELINUX=y" in (kdir / ".config").read_text(encoding="utf-8").splitlines()
+        domain_flag = "-DMSU_MANAGEMENT_PROFILE_DOMAIN_VERIFIED=1"
+        domain_line = ("CFLAGS_host/manager_credential_domain.o += " + domain_flag +
+                       " -I$(src)/native-private/selinux")
+        prefix = "native-private/selinux/"
+        headers = [row for row in receipt.get("selectedNativePrivateHeaders", [])
+                   if row.get("staged", "").startswith(prefix)]
+        header_inputs = [row for row in receipt.get("inputs", []) if row.get("staged", "").startswith(prefix)]
+        domain_inputs = []
+        if selinux:
+            if flags.splitlines().count(domain_line) != 1 or flags.count("MSU_MANAGEMENT_PROFILE_DOMAIN_VERIFIED") != 1:
+                raise ValueError("ULTRA_BRIDGE_RUNTIME_DOMAIN_KBUILD")
+            staged_names = [row["staged"] for row in headers]
+            if (prefix + "objsec.h" not in staged_names or len(set(staged_names)) != len(staged_names) or
+                    sorted(staged_names) != sorted(row["staged"] for row in header_inputs)):
+                raise ValueError("ULTRA_BRIDGE_RUNTIME_DOMAIN_HEADERS")
+            for header in headers:
+                staged = header["staged"]
+                name = staged[len(prefix):]
+                relative = "security/selinux/" + ("" if name in ("flask.h", "av_permissions.h") else "include/") + name
+                selected = [row for row in receipt.get("inputs", []) if row.get("staged") == staged]
+                path = source / staged
+                origin = header.get("source", {})
+                if not isinstance(origin, dict):
+                    raise ValueError("ULTRA_BRIDGE_RUNTIME_DOMAIN_HEADER_IDENTITY:" + name)
+                # Origin paths describe the staging host, not the build host.
+                roots = [header.get("kernelSource", "").replace("\\", "/").rstrip("/")]
+                build_root = header.get("kernelBuild", "").replace("\\", "/").rstrip("/")
+                config_path = binding["buildConfig"].get("path", "").replace("\\", "/")
+                config_root = config_path.rsplit("/", 1)[0]
+                if not roots[0] or not build_root or not config_path or config_path.rsplit("/", 1)[-1] != ".config":
+                    raise ValueError("ULTRA_BRIDGE_RUNTIME_DOMAIN_HEADER_IDENTITY:" + name)
+                origin_path = origin.get("path", "").replace("\\", "/")
+                if name in ("flask.h", "av_permissions.h"):
+                    roots.append(build_root)
+                if (not name.endswith(".h") or "/" in name or "\\" in name or len(selected) != 1 or
+                        selected[0].get("selection") != "native-kernel-private-header" or
+                        selected[0].get("repositoryPath") != relative or header.get("repositoryPath") != relative or
+                        selected[0].get("selected") != origin or
+                        origin_path not in [root + "/" + relative for root in roots] or
+                        build_root != config_root or
+                        header.get("config") != binding["buildConfig"] or not path.is_file() or any(
+                            identity(path)[key] != origin.get(key) for key in ("bytes", "sha256"))):
+                    raise ValueError("ULTRA_BRIDGE_RUNTIME_DOMAIN_HEADER_IDENTITY:" + name)
+                domain_inputs.append(path)
+            domain_inputs.append(source / "selected-core.mk")
+        elif "MSU_MANAGEMENT_PROFILE_DOMAIN_VERIFIED" in flags or headers or header_inputs:
+            raise ValueError("ULTRA_BRIDGE_RUNTIME_DOMAIN_KBUILD")
+        return [receipt_path, layout_path, *members.values(), *generation_inputs, *domain_inputs]
     if binding.get("kind") == "maplesu-init-bridge-kmi-target/1":
         spec = importlib.util.spec_from_file_location("bridge_target_kmi", Path(__file__).with_name("target_kmi.py"))
         kmi = importlib.util.module_from_spec(spec)

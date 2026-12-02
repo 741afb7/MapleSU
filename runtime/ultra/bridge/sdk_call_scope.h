@@ -32,6 +32,7 @@ struct SdkCallCompletion {
     int cleanup_error = 0;
     uint64_t owner_generation = 0;
     uint32_t pending_fds = 0;
+    uint32_t pending_processes = 0;
     bool cleanup_pending = false;
     bool cleanup_scheduled = false;
     bool admission_release_pending = false;

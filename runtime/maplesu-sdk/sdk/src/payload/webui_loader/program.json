@@ -5,6 +5,7 @@
   "symbol": "webui_loader_data",
   "origin": "runtime/maplesu-sdk/sdk/src/payload/webui_loader/README.md",
   "language": "c++",
+  "link_sdk": true,
   "sources": [
     "src/main.cpp",
     "src/module_host.cpp",

@@ -8,30 +8,30 @@ import org.junit.Test
 /**
  * 隐藏设置页 UI 状态的三态行为（纯 JVM）：
  *  - 只有**明确 ON** 才让整页消失（[LiteHiddenPageUi.hidden]）；
- *  - UNKNOWN 留页显示"状态未知（读取失败）"，且不允许再点"开启隐藏模式"（避免重复开启）；
- *  - OFF 才允许开启。
+ *  - UNKNOWN 保留实际启用和解除入口；
+ *  - 实际操作结果由后端回执决定。
  */
 class LiteHiddenPageUiStatusTest {
 
     @Test
     fun offAllowsEnable() {
         val ui = LiteHiddenPageUi(status = LiteHiddenStatus.OFF)
-        assertTrue("明确 OFF 才允许开启", ui.enableButtonEnabled)
+        assertTrue("OFF 可开启", ui.enableButtonEnabled)
         assertFalse("OFF 不触发整页消失", ui.hidden)
     }
 
     @Test
-    fun stateRefreshDisablesEnableUntilTheReadCompletes() {
+    fun stateRefreshDoesNotBlockAnExplicitOperation() {
         val ui = LiteHiddenPageUi(status = LiteHiddenStatus.OFF, checkingState = true)
-        assertFalse(ui.enableButtonEnabled)
+        assertTrue(ui.enableButtonEnabled)
         assertTrue(ui.copy(checkingState = false).enableButtonEnabled)
     }
 
     @Test
-    fun unknownKeepsPageOpenAndDisablesEnable() {
+    fun unknownKeepsPageOpenAndAllowsEnable() {
         val ui = LiteHiddenPageUi(status = LiteHiddenStatus.UNKNOWN)
         assertFalse("UNKNOWN 不得让整页消失（否则用户看不到读取失败原因）", ui.hidden)
-        assertFalse("UNKNOWN 不允许重复开启", ui.enableButtonEnabled)
+        assertTrue("未知观察允许实际操作", ui.enableButtonEnabled)
     }
 
     @Test
@@ -48,12 +48,12 @@ class LiteHiddenPageUiStatusTest {
     }
 
     @Test
-    fun deactivateEntryOnlyWhenClearlyNotHidden() {
+    fun deactivateEntryRemainsAvailableWhenObservationIsUnknown() {
         assertTrue(
             LiteHiddenPageUi(status = LiteHiddenStatus.OFF, activeHost = "com.example.host").showDeactivate,
         )
-        assertFalse(
-            "UNKNOWN 下不给解除入口（保守按隐藏中）",
+        assertTrue(
+            "未知观察保留解除入口",
             LiteHiddenPageUi(status = LiteHiddenStatus.UNKNOWN, activeHost = "com.example.host").showDeactivate,
         )
         assertFalse(

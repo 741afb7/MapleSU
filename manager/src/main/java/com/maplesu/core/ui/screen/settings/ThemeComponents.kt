@@ -12,6 +12,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -25,6 +28,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import com.maplesu.core.ui.LocalUiMode
 import com.maplesu.core.ui.UiMode
+import com.maplesu.core.ui.component.OperationErrors
+import dev.maplesu.manager.runtime.ultra.UltraSdkLogging
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import com.maplesu.core.ui.component.material.ExpressiveScaffold
 import com.maplesu.core.ui.component.material.SegmentedListItem
 import com.maplesu.core.ui.component.material.SegmentedSwitchItem
@@ -144,20 +151,60 @@ internal fun ThemeRow(title: String, summary: String = "", icon: ImageVector? = 
 }
 
 @Composable
-internal fun ThemeSwitch(title: String, checked: Boolean, enabled: Boolean = true, summary: String? = null, onChange: (Boolean) -> Unit) {
-    when (LocalUiMode.current) {
-        UiMode.Miuix -> top.yukonga.miuix.kmp.preference.SwitchPreference(title = title, summary = summary, checked = checked, enabled = enabled && !LocalThemeBusy.current, onCheckedChange = onChange)
-        UiMode.Material -> SegmentedSwitchItem(title = title, summary = summary, colors=themeSettingRowColors(),checked = checked, enabled = enabled && !LocalThemeBusy.current, onCheckedChange = onChange)
+internal fun <T> rememberThemeSetting(title: String, source: T, onChange: (T) -> Any?,
+    optimistic: (T) -> Boolean = { true }): Pair<T, (T) -> Unit> {
+    val state = remember(title) { ThemeSettingValue(source) }
+    var displayed by remember(title) { mutableStateOf(source) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(source) { state.observe(source); displayed = state.value }
+    return displayed to { target ->
+        val request = if (optimistic(target)) state.begin(target) else null
+        displayed = state.value
+        try {
+            val result = onChange(target)
+            // Opening a picker does not commit its eventual selection.
+            if (request != null) {
+                if (result is ThemeEditRequest) {
+                    scope.launch {
+                        // Await this edit only. Cancelling the observer never replays or cancels the write.
+                        val completed = result.result.await()
+                        state.complete(request, completed.isSuccess)
+                        displayed = state.value
+                    }
+                } else {
+                    // SharedPreferences.apply() has already updated its in-memory value.
+                    state.complete(request, true)
+                    displayed = state.value
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            request?.let { state.complete(it, false) }
+            displayed = state.value
+            OperationErrors.report(title, UltraSdkLogging.redact(error.toString()))
+        }
     }
 }
 
 @Composable
-internal fun ThemeDropdown(title: String, items: List<String>, selected: Int, onChange: (Int) -> Unit) {
+internal fun ThemeSwitch(title: String, checked: Boolean, enabled: Boolean = true, summary: String? = null, onChange: (Boolean) -> Any?) {
+    val (displayed, change) = rememberThemeSetting(title, checked, onChange)
+    when (LocalUiMode.current) {
+        UiMode.Miuix -> top.yukonga.miuix.kmp.preference.SwitchPreference(title = title, summary = summary, checked = displayed, enabled = enabled && !LocalThemeBusy.current, onCheckedChange = change)
+        UiMode.Material -> SegmentedSwitchItem(title = title, summary = summary, colors=themeSettingRowColors(),checked = displayed, enabled = enabled && !LocalThemeBusy.current, onCheckedChange = change)
+    }
+}
+
+@Composable
+internal fun ThemeDropdown(title: String, items: List<String>, selected: Int,
+    optimisticSelection: (Int) -> Boolean = { true }, onChange: (Int) -> Any?) {
+    val (displayed, change) = rememberThemeSetting(title, selected, onChange, optimisticSelection)
     when (LocalUiMode.current) {
         UiMode.Miuix -> top.yukonga.miuix.kmp.preference.OverlayDropdownPreference(title=title,items=items,
-            selectedIndex=selected,enabled=!LocalThemeBusy.current,onSelectedIndexChange=onChange)
+            selectedIndex=displayed,enabled=!LocalThemeBusy.current,onSelectedIndexChange=change)
         UiMode.Material -> com.maplesu.core.ui.component.material.SegmentedDropdownItem(title=title,items=items,
-            selectedIndex=selected,enabled=!LocalThemeBusy.current,onItemSelected=onChange)
+            selectedIndex=displayed,enabled=!LocalThemeBusy.current,onItemSelected=change)
     }
 }
 
@@ -180,13 +227,18 @@ internal fun ThemeInput(label: String, value: String, onChange: (String) -> Unit
 }
 
 @Composable
-internal fun ThemeSlider(title: String, value: Float, range: ClosedFloatingPointRange<Float> = 0f..1f, enabled: Boolean = true, onChange: (Float) -> Unit) {
-    var current by remember(value, range) { mutableFloatStateOf(value.coerceIn(range.start, range.endInclusive)) }
+internal fun ThemeSlider(title: String, value: Float, range: ClosedFloatingPointRange<Float> = 0f..1f, enabled: Boolean = true, onChange: (Float) -> Any?) {
+    val (displayed, change) = rememberThemeSetting(title, value.coerceIn(range.start, range.endInclusive), onChange)
+    var current by remember(range) { mutableFloatStateOf(displayed) }
+    var dragging by remember { mutableStateOf(false) }
+    LaunchedEffect(displayed, dragging) { if (!dragging) current = displayed }
+    val update: (Float) -> Unit = { dragging = true; current = it }
+    val finish: () -> Unit = { change(current); dragging = false }
     Column(Modifier.padding(16.dp)) {
         ThemeText("$title · ${"%.2f".format(current)}")
         when (LocalUiMode.current) {
-            UiMode.Miuix -> top.yukonga.miuix.kmp.basic.Slider(value = current, onValueChange = { current = it }, enabled = enabled && !LocalThemeBusy.current, valueRange = range, onValueChangeFinished = { onChange(current) })
-            UiMode.Material -> androidx.compose.material3.Slider(value = current, onValueChange = { current = it }, enabled = enabled && !LocalThemeBusy.current, valueRange = range, onValueChangeFinished = { onChange(current) })
+            UiMode.Miuix -> top.yukonga.miuix.kmp.basic.Slider(value = current, onValueChange = update, enabled = enabled && !LocalThemeBusy.current, valueRange = range, onValueChangeFinished = finish)
+            UiMode.Material -> androidx.compose.material3.Slider(value = current, onValueChange = update, enabled = enabled && !LocalThemeBusy.current, valueRange = range, onValueChangeFinished = finish)
         }
     }
 }

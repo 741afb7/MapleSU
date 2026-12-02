@@ -114,6 +114,13 @@ static bool root_eligible(void)
         root_caps_full(MSU_DYN_FIELD(cred, cred, cap_effective)) && root_caps_full(MSU_DYN_FIELD(cred, cred, cap_bset)) &&
         root_caps_full(MSU_DYN_FIELD(cred, cred, cap_ambient));
 }
+#ifdef MSU_BOOT_SDK_NATIVE
+static bool root_avc_eligible(const void *context)
+{
+    return context == &root_native && READ_ONCE(root_native.initialized) &&
+        !READ_ONCE(root_native.closed) && root_eligible();
+}
+#endif
 static int root_precheck(void *context, u32 mode, u32 exploit)
 {
     if (context != &root_native || !READ_ONCE(root_native.initialized) ||
@@ -303,6 +310,15 @@ static int root_patch(void *context, u32 target, const u64 *addresses,
     error = root_names(names, hide_count);
     if (error) goto out;
     if (entry->published) { *value = entry->publication; error = 0; goto out; }
+#ifdef MSU_BOOT_SDK_NATIVE
+    if (target == MSU_EARLY_ROOT_TARGET_AVC) {
+        error = msu_native_root_avc_subscribe(&root_native, root_native.generation,
+            root_avc_eligible, &entry->publication);
+        if (error) entry->error = error;
+        else { entry->published = true; *value = entry->publication; }
+        goto out;
+    }
+#endif
     error = root_publish(entry);
     if (error) {
         entry->error = error;
@@ -326,6 +342,15 @@ static int root_revoke(void *context, u32 *effects)
     if (context != &root_native) return -EINVAL;
     mutex_lock(&root_native_lock);
     WRITE_ONCE(root_native.closed, true);
+#ifdef MSU_BOOT_SDK_NATIVE
+    if (root_native.entries[MSU_EARLY_ROOT_TARGET_AVC - 1U].published) {
+        struct root_native_entry *entry = &root_native.entries[MSU_EARLY_ROOT_TARGET_AVC - 1U];
+        result = msu_native_root_avc_unsubscribe(&root_native, root_native.generation,
+            entry->publication);
+        if (!result) { entry->published = false; entry->publication = 0; }
+        else { error = result; root_native.quarantined = true; }
+    }
+#endif
     for (i = 0; i < ROOT_TARGETS; ++i) {
         struct root_native_entry *entry = &root_native.entries[i];
         if (!entry->service) continue;
@@ -353,6 +378,9 @@ static int root_discarded(void *context)
     if (context != &root_native) return -EINVAL;
     mutex_lock(&root_native_lock);
     if (!root_native.closed || root_native.quarantined) error = -EINPROGRESS;
+#ifdef MSU_BOOT_SDK_NATIVE
+    if (root_native.entries[MSU_EARLY_ROOT_TARGET_AVC - 1U].published) error = -EINPROGRESS;
+#endif
     for (i = 0; i < ROOT_TARGETS; ++i)
         if (root_native.entries[i].service) error = -EINPROGRESS;
     if (!error) {

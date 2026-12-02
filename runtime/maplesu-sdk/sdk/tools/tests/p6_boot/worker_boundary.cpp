@@ -11,6 +11,7 @@
 namespace {
 uint64_t auth_state;
 pid_t session_process, boot_process, rooted_process;
+unsigned close_calls;
 std::string failure;
 maplesu::storage::StorageScope* current_scope;
 }
@@ -18,6 +19,7 @@ namespace boot_fixture {
 void reset(const char* fail) {
     auth_state = 0;
     session_process = boot_process = rooted_process = 0;
+    close_calls = 0;
     current_scope = nullptr;
     failure = fail;
     unlink("/tmp/helper-workers");
@@ -30,6 +32,7 @@ void event(const char* name) {
 bool root_held() {
     return !kernel_module::maplesu_request_helper_mode() || rooted_process == getpid();
 }
+bool session_active() { return session_process == getpid(); }
 bool fail_lock_close() { return failure == "lock-close" && boot_process && boot_process != getpid(); }
 std::string events() {
     std::ifstream stream("/tmp/helper-workers");
@@ -67,6 +70,10 @@ KModErr maplesu_request_owner_close() {
     const bool active = session_process == getpid();
     boot_fixture::event(active ? "close" : "close-idle");
     session_process = 0;
+    if (active && ++close_calls == 3 && failure == "policy-close") {
+        errno = EIO;
+        return KModErr::ERR_MODULE_STORAGE_WRITE;
+    }
     if (active && failure == (boot_process == getpid() ? "boot-close" : "shell-close"))
         return KModErr::ERR_MODULE_PARAM;
     return KModErr::OK;

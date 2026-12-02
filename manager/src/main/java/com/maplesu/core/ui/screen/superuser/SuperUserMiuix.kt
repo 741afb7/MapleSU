@@ -77,7 +77,6 @@ import com.maplesu.core.ui.util.BlurredBar
 import com.maplesu.core.ui.util.miuixBarColor
 import com.maplesu.core.ui.util.ownerNameForUid
 import com.maplesu.core.ui.util.rememberBlurBackdrop
-import com.maplesu.core.ui.util.suStateLabel
 import com.maplesu.core.ui.viewmodel.AppSortType
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
@@ -100,6 +99,7 @@ import top.yukonga.miuix.kmp.icon.extended.MoreCircle
 import top.yukonga.miuix.kmp.icon.extended.Notes
 import top.yukonga.miuix.kmp.icon.extended.Sort
 import top.yukonga.miuix.kmp.overlay.OverlayListPopup
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
@@ -447,31 +447,15 @@ fun SuperUserPagerMiuix(
                         ),
                         overscrollEffect = null,
                     ) {
-                        if (uiState.blockedReason != null) {
-                            item(key = "mode-blocked") {
-                                com.maplesu.core.ui.component.miuix.WarningCard(
-                                    message = uiState.blockedReason,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                        if (uiState.error != null && uiState.blockedReason == null) {
-                            item(key = "load-error") {
-                                com.maplesu.core.ui.component.miuix.WarningCard(
-                                    message = stringResource(R.string.maplesu_superuser_load_failed,
-                                        uiState.error.localizedMessage ?: uiState.error.javaClass.simpleName),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    onClick = actions.onRefresh,
-                                )
-                            }
-                        }
                         if (uiState.suEnabled == false) {
                             item(key = "su-disabled") {
-                                com.maplesu.core.ui.component.miuix.WarningCard(
-                                    message = stringResource(R.string.maplesu_su_disabled_enable),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    onClick = actions.onEnableSu,
-                                )
+                                Card(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                    SwitchPreference(
+                                        title = stringResource(R.string.superuser),
+                                        checked = false,
+                                        onCheckedChange = { if (it) actions.onEnableSu() },
+                                    )
+                                }
                             }
                         }
                         items(uiState.groupedApps, key = { it.uid }, contentType = { "group" }) { group ->
@@ -617,20 +601,7 @@ private fun GroupItem(
                     maxLines = 1,
                     softWrap = false
                 )
-                if (group.anyAllowSu) {
-                    // "ROOT" only says the grant exists. Delivery and PATH wiring are separate
-                    // facts, and the row must not let the grant imply a bare `su` already works.
-                    Text(
-                        text = stringResource(suStateLabel(group.suState)),
-                        modifier = Modifier
-                            .basicMarquee(),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight(550),
-                        color = colorScheme.onSurfaceVariantSummary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+
             }
             if (tags.isNotEmpty()) {
                 Column(

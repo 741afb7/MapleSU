@@ -673,15 +673,16 @@ void (*msu_task_profile_sys_enter_type)(void *, struct pt_regs *, long)
 int msu_task_profile_trace_open(void)
 {
     int error;
-    if (!MSU_TASK_PROFILE_NATIVE || !msu_task_profile_target_ready()) return -EOPNOTSUPP;
+    if (!MSU_TASK_PROFILE_NATIVE) return -EOPNOTSUPP;
     if (!in_task() || in_atomic() || irqs_disabled()) return -EWOULDBLOCK;
     mutex_lock(&msu_task_profile_trace_lock);
+    error = msu_task_profile_trace_bind_error;
+    if (error) goto out;
+    if (!msu_task_profile_target_ready()) { error = -EOPNOTSUPP; goto out; }
     if (msu_task_profile_trace_registered) {
         error = msu_task_profile_trace_ready() ? 0 : -EINPROGRESS;
         goto out;
     }
-    error = msu_task_profile_trace_bind_error;
-    if (error) goto out;
     error = msu_task_profile_marker_open();
     if (error) goto out;
     error = tracepoint_probe_register_prio(msu_task_profile_tracepoint,
@@ -692,6 +693,10 @@ int msu_task_profile_trace_open(void)
     if (msu_task_profile_marker_missed()) { error = -EIO; goto out; }
     smp_store_release(&msu_task_profile_trace_active, true);
 out:
+    if (error)
+        pr_warn("MapleSU TaskProfile trace-open failed: error=%d bind=%d target=%u marker=%u\n",
+            error, msu_task_profile_trace_bind_error,
+            READ_ONCE(msu_task_profile_target.bound), READ_ONCE(msu_task_profile_marker_target.bound));
     mutex_unlock(&msu_task_profile_trace_lock);
     return error;
 }

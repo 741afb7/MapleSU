@@ -42,6 +42,7 @@ extern "C" int64_t maplesu_request_set_operation_deadline_nanos(int64_t value) n
 }
 #else
 #include "maplesu_operation_wait_private.h"
+#include "maplesu_process_cleanup_private.h"
 #endif
 
 // EXACT_ENVIRONMENT_WAIT
@@ -183,7 +184,16 @@ void wait_timeout(bool without_pidfd = false) {
         error == ETIMEDOUT && elapsed < 100000000,
         without_pidfd ? "actual m257 old-kernel fallback shares deadline" :
             "actual m257 wait body shares deadline", elapsed, error);
-    if (result != child) { kill(child, SIGKILL); reap(child); }
+    bool owned_reap = false;
+    for (unsigned attempt = 0; attempt < 1000; ++attempt) {
+        siginfo_t info{};
+        if (waitid(P_PID, child, &info, WEXITED | WNOHANG | WNOWAIT) < 0 && errno == ECHILD) {
+            owned_reap = true; break;
+        }
+        const timespec tick{0, 1000000}; nanosleep(&tick, nullptr);
+    }
+    check(owned_reap, "environment wait owner finally reaps without fixture waitpid");
+    if (!owned_reap) { kill(child, SIGKILL); reap(child); }
 }
 void legacy_and_tls() {
     maplesu_request_set_operation_deadline_nanos(0);

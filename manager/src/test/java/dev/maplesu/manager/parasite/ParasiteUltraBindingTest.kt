@@ -5,8 +5,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import dev.maplesu.manager.runtime.ultra.ParasiteRuntimeAvailability
-import dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe
 
 /** Ultra bridge 回执解析 + UltraLinkedParasiteSdkPort 免 Key 接线。 */
 class ParasiteUltraBindingTest {
@@ -53,10 +51,8 @@ class ParasiteUltraBindingTest {
 
     private fun port(
         native: FakeNative,
-        availability: UltraAvailability = UltraAvailability.RUNNING,
     ) = UltraLinkedParasiteSdkPort(
         api = ParasiteUltraApiAdapter(native),
-        availabilityProvider = { availability },
     )
 
     @Test
@@ -153,7 +149,6 @@ class ParasiteUltraBindingTest {
         val native = FakeNative()
         val blocked = UltraLinkedParasiteSdkPort(
             api = ParasiteUltraApiAdapter(native),
-            availabilityProvider = { UltraAvailability.RUNNING },
             quiescing = { true },
         )
         val results = listOf(
@@ -196,11 +191,11 @@ class ParasiteUltraBindingTest {
     }
 
     @Test
-    fun notRunningShortCircuitsWithUltraNotRunning() {
+    fun actualNativeFailureIsReturnedWithoutAvailabilityGate() {
         val native = FakeNative()
-        val result = port(native, availability = UltraAvailability.NOT_RUNNING).precheck("cmd")
-        assertEquals(ParasiteCodes.ULTRA_NOT_RUNNING, (result as ParasiteSdkResult.Failed).code)
-        assertTrue(native.calls.isEmpty())
+        val result = port(native).precheck("cmd")
+        assertEquals(ParasiteCodes.ULTRA_UNAVAILABLE, (result as ParasiteSdkResult.Failed).code)
+        assertEquals(listOf("precheck"), native.calls)
     }
 
     @Test
@@ -216,17 +211,4 @@ class ParasiteUltraBindingTest {
         assertNull(ParasiteBridgeReceiptParser.parse("{\"operation\":\"x\"}"))
     }
 
-    @Test
-    fun probeStateMapsToPortAvailability() {
-        assertEquals(UltraAvailability.RUNNING,
-            ParasiteRuntimeAvailability.fromUltraState(UltraEnvironmentProbe.State.Running))
-        assertEquals(UltraAvailability.NOT_RUNNING,
-            ParasiteRuntimeAvailability.fromUltraState(UltraEnvironmentProbe.State.NotInstalled))
-        assertEquals(UltraAvailability.NOT_RUNNING,
-            ParasiteRuntimeAvailability.fromUltraState(UltraEnvironmentProbe.State.Fault))
-        assertEquals(UltraAvailability.UNLINKED,
-            ParasiteRuntimeAvailability.fromUltraState(UltraEnvironmentProbe.State.Unknown))
-        assertEquals(UltraAvailability.UNLINKED,
-            ParasiteRuntimeAvailability.fromUltraState(UltraEnvironmentProbe.State.NoKey))
-    }
 }

@@ -17,10 +17,18 @@ FIXTURE = r'''
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 typedef uint32_t u32;
-struct group_info { unsigned refs; };
+typedef uint64_t u64;
+#ifndef ESTALE
+#define ESTALE 116
+#endif
+#ifndef ESHUTDOWN
+#define ESHUTDOWN 108
+#endif
+struct group_info { unsigned refs; unsigned gid[1]; };
 struct cred { unsigned uid, euid; struct group_info *group_info; };
 struct pt_regs { uintptr_t regs[31], sp, pc, pstate; };
 struct kprobe {
@@ -29,12 +37,21 @@ struct kprobe {
     void *addr;
 };
 #define DEFINE_MUTEX(name) int name
+#define __rcu
+#define rcu_dereference(pointer) (pointer)
+#define rcu_access_pointer(pointer) (pointer)
+#define rcu_assign_pointer(pointer, value) ((pointer) = (value))
+static unsigned rcu_depth;
+static void rcu_read_lock(void) { ++rcu_depth; }
+static void rcu_read_unlock(void) { assert(rcu_depth); --rcu_depth; }
+static void synchronize_rcu(void) { assert(!rcu_depth); }
 #define smp_load_acquire(at) (*(at))
 #define smp_store_release(at, value) (*(at) = (value))
 #define MSU_DYN_FIELD(value, type, member) ((value)->member)
 #define GLOBAL_ROOT_UID 0U
+#define GLOBAL_ROOT_GID 0U
 #define uid_eq(a, b) ((a) == (b))
-static struct group_info app_groups = {2}, private_groups = {0}, other_groups = {1};
+static struct group_info app_groups = {.refs = 2}, private_groups = {.refs = 0}, other_groups = {.refs = 1};
 static struct cred parent = {10498, 10498, &app_groups}, prepared = {0, 0, &app_groups};
 static struct cred *active = &parent;
 static unsigned registrations, removals, allocations, changes, locks;

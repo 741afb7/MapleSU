@@ -661,10 +661,16 @@ internal object NativeInstallTransaction {
             .filter { InstallerPending.isPendingInstallState(it.second.optString("state")) }
         if (records.isEmpty()) return
         val currentBootId = bootId()
+        val observations = mutableMapOf<Set<String>, InstallerSnapshot>()
         for ((directory, record) in records) {
             val unwritten = record.optString("state") in setOf("PREPARING", "PREPARED")
-            val observed = if (unwritten) null else InstallerServiceClient.decodeSnapshot(
-                InstallerPartitionReader.observeSigning(signingNames(record.optString("signingMode"))))
+            val observed = if (unwritten) null else {
+                val signing = signingNames(record.optString("signingMode"))
+                observations.getOrPut(signing) {
+                    InstallerServiceClient.decodeSnapshot(
+                        InstallerPartitionReader.observeSigning(signing))
+                }
+            }
             val state = InstallerPending.reconciledInstallState(record, observed, currentBootId,
                 cancelPrepared = cancelPrepared)
                 ?: continue

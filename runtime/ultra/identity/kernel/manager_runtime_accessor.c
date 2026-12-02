@@ -7,6 +7,14 @@
 #include <linux/uaccess.h>
 #include "manager_runtime_accessor.h"
 #include "native_lookup.h"
+#ifdef MODULE
+#include <linux/binfmts.h>
+#include <linux/jump_label.h>
+#include <linux/tracepoint.h>
+#include <asm/ptrace.h>
+#include "manager_dynamic_layout.h"
+#include "manager_su_runtime_target_profile.h"
+#endif
 
 #define MSU_ACCESSOR_WORDS 128U
 struct msu_accessor_value { u32 kind, field, offset; };
@@ -190,10 +198,70 @@ int msu_runtime_accessor_field(const char *owner, const char *member,
     return -ENOENT;
 }
 
+#ifdef MODULE
+/* A native KMI module uses its selected DDK ABI when the kernel has no BTF,
+ * as pinned KernelSU does. These are compiled facts, never invented BTF IDs.
+ * Present BTF continues to own every query, including its actual failures. */
+static int module_compiled_field(const char *owner, const char *member,
+    struct msu_runtime_btf_field *output)
+{
+    extern const char msu_runtime_layout_names[];
+    const char *name = msu_runtime_layout_names;
+    size_t length = strlen(owner);
+    u32 i, kind;
+#define NATIVE_FIELD(type, field, value_kind) do { \
+    if (!strcmp(owner, #type) && !strcmp(member, #field)) { \
+        *output = (struct msu_runtime_btf_field){ \
+            .offset = offsetof(struct type, field), .bytes = sizeof(((struct type *)0)->field), \
+            .owner_bytes = sizeof(struct type), .kind = value_kind }; \
+        return 0; \
+    } \
+} while (0)
+    NATIVE_FIELD(filename, name, 2);
+    NATIVE_FIELD(pt_regs, regs, 3);
+    NATIVE_FIELD(user_arg_ptr, ptr.native, 2);
+#ifdef CONFIG_COMPAT
+    NATIVE_FIELD(user_arg_ptr, is_compat, 1);
+#endif
+#ifdef CONFIG_SECCOMP
+    NATIVE_FIELD(task_struct, seccomp.mode, 1);
+#endif
+    NATIVE_FIELD(task_struct, tasks, 4);
+    NATIVE_FIELD(tracepoint, funcs, 2);
+    NATIVE_FIELD(tracepoint_func, func, 2);
+    NATIVE_FIELD(tracepoint_func, data, 2);
+    NATIVE_FIELD(jump_entry, code, 1);
+    NATIVE_FIELD(jump_entry, target, 1);
+#undef NATIVE_FIELD
+    for (i = 0; i < MSU_RUNTIME_LAYOUT_FIELD_COUNT; ++i) {
+        const char *dot = strchr(name, '.');
+        const struct msu_runtime_layout_field *field = &msu_runtime_layout.values[i];
+        if (dot && (size_t)(dot - name) == length && !memcmp(owner, name, length) &&
+            !strcmp(member, dot + 1)) {
+            if (field->offset == ~0U) return -ENOENT;
+            kind = !strcmp(owner, "thread_info") &&
+                (!strcmp(member, "flags") || !strcmp(member, "syscall_work")) ? 1 :
+                !strcmp(owner, "task_struct") && !strcmp(member, "thread_info") ? 4 :
+                !strcmp(owner, "task_struct") && !strcmp(member, "stack") ? 2 : 0;
+            *output = (struct msu_runtime_btf_field){ .offset = field->offset,
+                .bytes = field->bytes, .owner_bytes = field->owner_bytes, .kind = kind };
+            return 0;
+        }
+        name += strlen(name) + 1;
+    }
+    return -ENOENT;
+}
+#endif
+
 int msu_runtime_facts_field(const char *owner, const char *member,
     struct msu_runtime_btf_field *output)
 {
-    int error = msu_runtime_btf_field(owner, member, output), fallback;
+    int error, fallback;
+    if (!owner || !*owner || !member || !*member || !output) return -EINVAL;
+#ifdef MODULE
+    if (!msu_runtime_btf_available()) return module_compiled_field(owner, member, output);
+#endif
+    error = msu_runtime_btf_field(owner, member, output);
     if (error != -ENOENT) return error;
     if (!strcmp(owner, "filename") && !strcmp(member, "name")) {
         extern int msu_su_runtime_filename_field(struct msu_runtime_btf_field *);
@@ -205,6 +273,14 @@ int msu_runtime_facts_field(const char *owner, const char *member,
 
 int msu_runtime_facts_type_size(const char *owner, u32 *output)
 {
+    if (!owner || !*owner || !output) return -EINVAL;
+#ifdef MODULE
+    if (!msu_runtime_btf_available()) {
+        if (!strcmp(owner, "pt_regs")) { *output = sizeof(struct pt_regs); return 0; }
+        if (!strcmp(owner, "jump_entry")) { *output = sizeof(struct jump_entry); return 0; }
+        return -ENOENT;
+    }
+#endif
     /* Cache allocation extent is not evidence for an exact by-value ABI size. */
     return msu_runtime_btf_type_size(owner, output);
 }

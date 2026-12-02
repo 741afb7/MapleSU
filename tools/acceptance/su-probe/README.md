@@ -27,7 +27,7 @@ adb shell am start -S -W -n dev.maplesu.acceptance.su.arm64/dev.maplesu.acceptan
 adb shell cat /sdcard/Android/data/dev.maplesu.acceptance.su.arm64/files/last-result.json
 ```
 
-每包分开记录实际 fullUID、签名摘要、`process64Bit`、JNI `pointerBits`、调用前后 real/effective/saved UID/GID、SU 退出码和原始输出。通过当前 Manager 授权并完成同 revision 回读后，重新显式启动，改 `case=allow` / `expect=allow`；撤权并回读后，重新启动，改 `case=deny-after` / `expect=deny`。`expectationMet` 还要求普通调用者身份未变、无超时且输出收集完整。探针错误或超时不算拒绝成功。
+每包分开记录实际 fullUID、签名摘要、`process64Bit`、JNI `pointerBits`、调用前后 real/effective/saved UID/GID、SU 退出码和原始输出。通过当前 Manager 授权并完成同 revision 回读后，重新显式启动，改 `case=allow` / `expect=allow`；撤权并回读后，重新启动，改 `case=deny-after` / `expect=deny`。`expectationMet` 要求普通调用者身份未变。已启动的 SU 必须无超时、无输出读取错误且收集完整；非零退出与未观察到 Root 才满足拒绝。固定 `/system/bin/su` 的 `ProcessBuilder.start()` 明确返回 ENOENT 时，另记 `suExecStarted=false`、`suStartErrno=2`、完整异常链和 `denialKind=SU_EXEC_ENOENT`，仅满足 `expect=deny`，不代表 SU 已执行；原始 `probeError` 保留。此语义对应固定 KernelSU `kernel/feature/sucompat.c` 中未获准 UID 直接走原 execve 的行为，须与同一 fullUID 的真实撤权读回配对。其他启动异常、探针错误、身份变化或超时均不算拒绝成功。
 
 对 ARM32 包用同样流程替换包名和 APK。多用户安装时加相应 `--user USER_ID`，以该用户实际 package fullUID 与 JSON fullUID 一致为准；授权只作用于该 fullUID，另一用户维持拒绝。UID 重用/换签名、在途生命周期与重复请求继续使用原始验收清单，不以此一次性探针替代。
 

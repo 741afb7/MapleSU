@@ -146,10 +146,13 @@ class ModuleInstallRouterTest {
     }
 
     @Test
-    fun unresolvedModeNeverDefaultsToLite() {
-        val routing = ModuleInstallRouter.route(null, ModuleType.KERNELSU)
-        assertFalse(routing.ok)
-        assertEquals(ModuleInstallRouter.MODE_UNRESOLVED, routing.code)
+    fun unresolvedModeUsesExistingSdkAndScriptRoutes() {
+        val script = ModuleInstallRouter.route(null, ModuleType.KERNELSU)
+        assertTrue(script.ok)
+        assertEquals(ModuleInstallBackend.LITE_SCRIPT, script.backend)
+        val sdk = ModuleInstallRouter.route(null, ModuleType.MAPLESU)
+        assertTrue(sdk.ok)
+        assertEquals(ModuleInstallBackend.MAPLESU_ULTRA, sdk.backend)
     }
 
     @Test

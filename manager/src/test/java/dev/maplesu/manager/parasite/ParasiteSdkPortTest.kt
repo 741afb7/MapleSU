@@ -47,8 +47,17 @@ class ParasiteSdkPortTest {
 
     private fun runningPort(api: ParasiteUltraApi = this.api) = UltraLinkedParasiteSdkPort(
         api = api,
-        availabilityProvider = { UltraAvailability.RUNNING },
     )
+
+    @Test
+    fun directPortInvokesEveryOperationWithoutAvailabilityObservation() {
+        api.precheckResult = mapOf("/fixture/lib.so" to AppDynlibStatus.NOT_RUNNING)
+        val port = UltraLinkedParasiteSdkPort(api = api)
+        assertTrue(port.precheck("cmd") is ParasiteSdkResult.Ok)
+        assertTrue(port.implantApp("cmd", "/so") is ParasiteSdkResult.Ok)
+        assertTrue(port.implantSuEnv("cmd", "/so", "/su") is ParasiteSdkResult.Ok)
+        assertEquals(listOf("precheck", "implantApp", "implantSuEnv"), api.calls)
+    }
 
     @Test
     fun unavailablePortReturnsDistinctCodes() {
@@ -166,7 +175,6 @@ class ParasiteSdkPortTest {
     fun runningPrecheckNeedsOnlyBusinessArguments() {
         val port = UltraLinkedParasiteSdkPort(
             api = api,
-            availabilityProvider = { UltraAvailability.RUNNING },
         )
         assertEquals(
             ParasiteCodes.NO_ELIGIBLE_DYNLIB,
@@ -175,16 +183,15 @@ class ParasiteSdkPortTest {
     }
 
     @Test
-    fun notRunningShortCircuitsBeforeNative() {
+    fun nativeResultDefinesOutcomeWithoutAvailabilityProvider() {
         val port = UltraLinkedParasiteSdkPort(
             api = api,
-            availabilityProvider = { UltraAvailability.NOT_RUNNING },
         )
         assertEquals(
-            ParasiteCodes.ULTRA_NOT_RUNNING,
+            ParasiteCodes.NO_ELIGIBLE_DYNLIB,
             (port.precheck("cmd") as ParasiteSdkResult.Failed).code,
         )
-        assertTrue(api.calls.isEmpty())
+        assertEquals(listOf("precheck"), api.calls)
     }
 
     @Test

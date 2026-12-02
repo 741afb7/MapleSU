@@ -1,9 +1,11 @@
 #include "runtime.h"
 #include "operations.h"
 #include "../compat/module_runtime_legacy_abi.h"
+#include "../compat/module_legacy_credential.h"
 #include "state.h"
 #include "lifecycle.h"
 #include "process_context.h"
+#include "../../module/idx070/selinux_procattr_util.h"
 #include "maplesu_storage_private.h"
 #include "maplesu_storage_worker_private.h"
 #include "maplesu_module_environment_private.h"
@@ -47,7 +49,7 @@ bool transfer(int fd, void* buffer, size_t length, bool writing) {
     }
     return true;
 }
-void setup(const std::string& directory, const char* id) {
+KModErr setup(const std::string& directory, const char* id) {
     if (setsid() < 0) setpgid(0, 0);
     signal(SIGPIPE, SIG_IGN);
     const int ns = open("/proc/1/ns/mnt", O_RDONLY | O_CLOEXEC);
@@ -58,8 +60,30 @@ void setup(const std::string& directory, const char* id) {
     }
     (void)cg_v2::migrate_self_to_root();
     (void)cg_v1::migrate_self_threads_v1();
-    (void)selinux_procattr::setcon("u:r:shell:s0");
-    (void)selinux_procattr::setexeccon("u:r:shell:s0");
+    const char shell_context[] = "u:r:shell:s0";
+    const bool update_current = maplesu::root_environment::selinux_procattr::getcon() != shell_context;
+    const bool update_exec = maplesu::root_environment::selinux_procattr::getexeccon() != shell_context;
+    if (update_current || update_exec) {
+        bool managed = false;
+        uint64_t capabilities = 0;
+        RETURN_IF_ERROR(kernel_module::maplesu_request_credential_channel(managed, capabilities));
+        if (update_current) {
+            if (managed) {
+                RETURN_IF_ERROR(kernel_module::maplesu_request_owner_procattr(
+                    MAPLESU_PROCATTR_CURRENT, shell_context, sizeof(shell_context)));
+            } else if (selinux_procattr::setcon(shell_context) < 0) {
+                return KModErr::ERR_SET_FILE_SELINUX;
+            }
+        }
+        if (update_exec) {
+            if (managed) {
+                RETURN_IF_ERROR(kernel_module::maplesu_request_owner_procattr(
+                    MAPLESU_PROCATTR_EXEC, shell_context, sizeof(shell_context)));
+            } else if (selinux_procattr::setexeccon(shell_context) < 0) {
+                return KModErr::ERR_SET_FILE_SELINUX;
+            }
+        }
+    }
     prctl(PR_SET_NAME, id, 0, 0, 0);
     std::string component = directory;
     while (component.size() > 1 && component.back() == '/') component.pop_back();
@@ -73,6 +97,7 @@ void setup(const std::string& directory, const char* id) {
         at = end + 1;
     }
     if (!found) setenv("PATH", (component + (path.empty() ? "" : ":" + path)).c_str(), 1);
+    return KModErr::OK;
 }
 Result validate(const module::Descriptor& desc, const module::SdkVersion& current) {
     if (!memchr(desc.id32, 0, sizeof(desc.id32)) || !desc.id32[0])
@@ -191,7 +216,7 @@ Result execute_owned(const module::Descriptor& desc) {
     const std::string override_path = system + "modules_new_state/" + desc.id32;
     if (unlink(override_path.c_str()) != 0 && errno != ENOENT)
         result.loader = KModErr::ERR_MODULE_DEL_FILE;
-    setup(directory, desc.id32);
+    if (is_ok(result.loader)) result.loader = setup(directory, desc.id32);
     if (is_ok(result.loader)) result.loader = environment.apply();
     if (is_ok(result.loader) && chdir(directory.c_str()) != 0)
         result.loader = KModErr::ERR_MODULE_OPEN_DIR;
@@ -205,8 +230,13 @@ Result execute_owned(const module::Descriptor& desc) {
             [image](const char* symbol) { return dlsym(image, symbol); },
             compat::native_module::kModuleEntrySymbol, compat::native_module::kLegacyModuleEntrySymbol);
         if (!entry) result.loader = KModErr::ERR_MODULE_DLSYM;
-        else result.loader = compat::invoke_module_entry(entry, kernel_module::current_module_root_key(),
-                                                        directory.c_str(), result.entry);
+        else {
+            compat::LegacyModuleCredential credential;
+            result.loader = credential.prepare(entry);
+            if (is_ok(result.loader))
+                result.loader = compat::invoke_module_entry(entry, credential.value(),
+                                                            directory.c_str(), result.entry);
+        }
         dlclose(image);
     }
     return result;

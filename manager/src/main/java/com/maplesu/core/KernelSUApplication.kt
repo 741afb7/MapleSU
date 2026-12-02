@@ -408,12 +408,9 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
         val recoveryContext = kotlinx.coroutines.currentCoroutineContext()
         val passStarted = android.os.SystemClock.elapsedRealtime()
         val requestedAt = ultraRecoveryRequestedAt.getAndSet(0L).takeIf { it > 0L } ?: passStarted
-        val remainingMillis = (10_000L - (passStarted - requestedAt).coerceAtLeast(0L)).coerceAtLeast(0L)
-        kotlinx.coroutines.withContext(dev.maplesu.manager.runtime.PageReadDeadline.context(remainingMillis)) {
+        // Recovery can submit installation work; page-read budgets belong to the individual reads.
         fun <T> stage(name: String, action: () -> T): T {
             recoveryContext.ensureActive()
-            if (dev.maplesu.manager.runtime.PageReadDeadline.currentNanos()?.let { System.nanoTime() >= it } == true)
-                throw java.util.concurrent.TimeoutException("ULTRA_STARTUP_DEADLINE_EXCEEDED")
             val started = android.os.SystemClock.elapsedRealtime()
             return try { action() } finally {
                 val now = android.os.SystemClock.elapsedRealtime()
@@ -469,8 +466,6 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
                 switchPending = dev.maplesu.manager.workmode.ui.WorkModeSwitchSession.executing,
                 postBootUltraSwitchRecovery = dev.maplesu.manager.runtime.ultra.UltraEnvironmentAutoSetup
                     .hasPostBootUltraSwitchRecovery(this@KernelSUApplication),
-                verifiedUltraIdentity = dev.maplesu.manager.runtime.ultra.UltraEnvironmentAutoSetup
-                    .hasVerifiedUltraIdentity(this@KernelSUApplication),
                 liveEnvironmentReady = live.rootAvailable &&
                     live.state == dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.State.Running &&
                     dev.maplesu.manager.runtime.ultra.UltraSdkSession.current(this@KernelSUApplication) == null,
@@ -518,6 +513,13 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
                 bootReadiness ?: stage("boot-session") { dev.maplesu.manager.runtime.ultra.UltraSdkSession.current(this@KernelSUApplication)?.let {
                     dev.maplesu.manager.runtime.ultra.UltraSdkSession.ensure(this@KernelSUApplication).ready
                 } }
+            },
+            reconcileInstallation = {
+                ensureActive()
+                stage("installation-reconcile") { runCatching {
+                    dev.maplesu.manager.runtime.ultra.UltraEnvironmentUpgrade
+                        .reconcileStartupFullInstall(this@KernelSUApplication)
+                }.onFailure { failed("Ultra installation verification pending", it) } }
             },
         )
         terminalReason = if (warmup.paired) warmup.reason else managerReason ?: setupReason ?: warmup.reason
@@ -573,7 +575,6 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
             Log.i(TAG, "Ultra startup terminal ready=$startupReady kind=$startupKind reason=$terminalReason " +
                 "passMs=${ended - passStarted} requestElapsedMs=${ended - requestedAt} " +
                 "startupElapsedMs=${ended - ultraStartupTriggeredAt.get()}")
-        }
         }
     }
 

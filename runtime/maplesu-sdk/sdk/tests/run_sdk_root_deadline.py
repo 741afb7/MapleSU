@@ -28,6 +28,7 @@ def main():
               SDK / "include/maplesu_root_command_private.h", SDK / "include/maplesu_request_private.h",
               SDK / "include/maplesu_deadline_private.h", SDK / "include/maplesu_operation_wait_private.h",
               SDK / "include/maplesu_operation_fork_private.h",
+              SDK / "include/maplesu_process_cleanup_private.h",
               SDK / "src/maplesu/compat/fork_legacy_abi.h", SDK / "src/maplesu/compat/fork_exports_legacy_abi.h",
               SDK / "src/maplesu/compat/root_legacy_abi.h", SDK / "src/maplesu_core/fixed_transfer_io.h",
               ROOT / "runtime/maplesu-sdk/include/module_err_def.h",

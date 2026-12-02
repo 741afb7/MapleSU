@@ -16,8 +16,7 @@ static void msu_sdk_store(unsigned char *p, unsigned long long value, unsigned i
     for (n = 0; n < bytes; ++n) p[n] = (unsigned char)(value >> (n * 8));
 }
 /* Decode in a private copy; never modify the syscall's userspace filename. */
-#ifndef MSU_BOOT_SDK_NATIVE
-static int msu_sdk_decode(unsigned char *packet, const char *key)
+static inline int msu_sdk_decode(unsigned char *packet, const char *key)
 {
     unsigned int n, difference = 0;
     for (n = 0; n < MSU_BOOT_SDK_KEY_BYTES; ++n)
@@ -27,6 +26,7 @@ static int msu_sdk_decode(unsigned char *packet, const char *key)
     for (n = 0; n < 18; ++n) packet[66 + n] += packet[48 + n];
     return packet[66] >= 0x30 && packet[66] <= 0x35 ? 1 : -1;
 }
+#ifndef MSU_BOOT_SDK_NATIVE
 static int msu_sdk_bind_key(char *key, long displacement)
 {
     static const char alphabet[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -53,6 +53,38 @@ static int msu_sdk_bind_key(char *key, long displacement)
     return 0;
 }
 #endif
+/* Historical parsers accept zero-padded base62 magnitudes. Keep the installed
+ * namespace unchanged instead of replacing the directory-bearing prefix. */
+static inline int msu_sdk_bind_namespace_key(char *key, const char *name, long displacement)
+{
+    static const char alphabet[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    unsigned int prefix[16], digits[32], count = 0, length, width, seed, sign, n, digit;
+    unsigned long magnitude;
+    if (!key || !name || !displacement || (displacement & 3) ||
+        displacement < -134217728L || displacement > 134217728L) return -1;
+    for (n = 0; n < 16; ++n) {
+        for (digit = 0; digit < 62 && alphabet[digit] != name[n]; ++digit) { }
+        if (digit == 62) return -1;
+        prefix[n] = digit;
+    }
+    length = (prefix[1] + 62 - prefix[0]) % 62;
+    if (length < 3 || length > 34) return -1;
+    width = length - 2;
+    magnitude = displacement < 0 ? (unsigned long)-displacement : (unsigned long)displacement;
+    do { digits[count++] = magnitude % 62; magnitude /= 62; } while (magnitude);
+    if (count > width) return -1;
+    seed = (prefix[15] + 124 - digits[0] - (width - 1)) % 62;
+    sign = (prefix[2] + 124 - seed - width) % 62;
+    if ((displacement > 0 && !sign) || (displacement < 0 && sign)) return -1;
+    for (n = 0; n < 16; ++n) key[n] = name[n];
+    key[50 - length] = alphabet[seed];
+    for (n = 0; n + 1 < width; ++n) {
+        digit = n < width - count ? 0 : digits[width - n - 1];
+        key[51 - length + n] = alphabet[(digit + seed + n) % 62];
+    }
+    key[48] = 0;
+    return 0;
+}
 static int msu_sdk_metadata_offset(unsigned long base, unsigned long metadata,
     unsigned int *offset)
 {

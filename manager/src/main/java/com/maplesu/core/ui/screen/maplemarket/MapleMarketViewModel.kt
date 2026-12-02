@@ -81,7 +81,7 @@ class MapleMarketViewModel(
     }
 
     fun refreshInstalled() {
-        if (installedJob?.isActive == true || ModeRuntime.active != WorkMode.LITE) return
+        if (installedJob?.isActive == true || ModeRuntime.active == WorkMode.KSU) return
         installedJob = viewModelScope.launch {
             try {
                 ModuleRepositoryImpl().getModules().onSuccess { modules ->
@@ -117,7 +117,7 @@ class MapleMarketViewModel(
     fun download(module: MarketModule) {
         if (downloadJob?.isActive == true) return
         val current = state.value.modules.firstOrNull { it.id == module.id && it.sha256 == module.sha256 } ?: return
-        if (!current.installable || ModeRuntime.active != WorkMode.LITE) {
+        if (!current.installable || ModeRuntime.active == WorkMode.KSU) {
             state.update { it.copy(error = ksuApp.getString(R.string.maple_market_runtime_mode_required)) }
             return
         }
@@ -130,7 +130,7 @@ class MapleMarketViewModel(
                     if (currentGeneration == generation && serial == downloadSerial) state.update { it.copy(progress = progress.coerceIn(0f, 1f)) }
                 }
                 if (currentGeneration == generation && serial == downloadSerial) state.update {
-                    if (ModeRuntime.active == WorkMode.LITE) it.copy(downloaded = Uri.fromFile(file))
+                    if (ModeRuntime.active != WorkMode.KSU) it.copy(downloaded = Uri.fromFile(file))
                     else it.copy(error = ksuApp.getString(R.string.maple_market_runtime_mode_required))
                 }
             } catch (cancelled: CancellationException) {

@@ -57,6 +57,7 @@ class UltraCurrentDeliveryAndroidTest {
             .put("boot", boot ?: JSONObject.NULL).put("deadlineNanos", deadline)
         evidence(name, document)
         var observed: UltraRuntimeClient.SuUidProfilesSnapshot? = null
+        var uidReadResult: JSONObject? = null
         var scopeCurrent = false
         try {
             observed = PageReadDeadline.onWorker(deadline) {
@@ -76,6 +77,8 @@ class UltraCurrentDeliveryAndroidTest {
                 .put("contextOwnerFullUid", owner?.fullUid ?: JSONObject.NULL)
                 .put("contextOwnerEpoch", owner?.epoch ?: JSONObject.NULL)
                 .put("ownerMetadataSource", "context_only")
+            uidReadResult = JSONObject(receipt.raw).optJSONObject("data")?.optJSONObject("uidReadResult")
+            document.put("uidReadResult", uidReadResult ?: JSONObject.NULL)
         } catch (failure: Exception) {
             document.put("stage", "exception").put("exception", failure.toString())
         } finally {
@@ -88,8 +91,15 @@ class UltraCurrentDeliveryAndroidTest {
         assertNotNull(message, receipt)
         assertEquals(message, "get_su_uid_profiles", receipt!!.operation)
         assertTrue(message, receipt.succeeded)
-        assertNotNull(message, receipt.authorizationResult)
-        assertEquals(message, 1L, receipt.authorizationResult!!.operation)
+        assertNotNull(message, uidReadResult)
+        val readResult = uidReadResult!!
+        assertEquals(message, 1, readResult.getInt("schemaVersion"))
+        assertTrue(message, readResult.getBoolean("operationResultAvailable"))
+        assertEquals(message, "0", readResult.getString("resultCode"))
+        val management = readResult.getJSONObject("readback").getJSONObject("management")
+        assertTrue(message, management.getBoolean("completed"))
+        assertEquals(message, 23, management.getInt("command"))
+        assertEquals(message, 0, management.getInt("status"))
         assertTrue(message, document.getLong("elapsedNanos") <= TimeUnit.SECONDS.toNanos(10))
     }
 
@@ -275,24 +285,77 @@ class UltraCurrentDeliveryAndroidTest {
             .put("deadlineElapsedRealtimeNanos", deadline)
         evidence(name, document)
         val ready = CompletableFuture<IBinder>()
+        val callbacks = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
+        fun callback(event: String, component: ComponentName?, service: IBinder? = null) {
+            callbacks += JSONObject().put("event", event)
+                .put("component", component?.flattenToString() ?: JSONObject.NULL)
+                .put("elapsedNanos", SystemClock.elapsedRealtimeNanos() - started)
+                .put("binderPresent", service != null).put("binderAlive", service?.isBinderAlive ?: false)
+        }
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                callback("onServiceConnected", name, service)
                 if (service == null) ready.completeExceptionally(IllegalStateException("FIXTURE_BINDER_ABSENT"))
                 else ready.complete(service)
             }
             override fun onServiceDisconnected(name: ComponentName?) {
+                callback("onServiceDisconnected", name)
                 ready.completeExceptionally(IllegalStateException("FIXTURE_DISCONNECTED"))
+            }
+            override fun onNullBinding(name: ComponentName?) {
+                callback("onNullBinding", name)
+                ready.completeExceptionally(IllegalStateException("FIXTURE_NULL_BINDING"))
+            }
+            override fun onBindingDied(name: ComponentName?) {
+                callback("onBindingDied", name)
+                ready.completeExceptionally(IllegalStateException("FIXTURE_BINDING_DIED"))
             }
         }
         val worker = Executors.newSingleThreadExecutor()
+        var inspection: Future<JSONObject>? = null
         var transaction: Future<Bundle>? = null
         var bound = false
         var observed: Bundle? = null
         try {
-            document.put("stage", "binding")
+            val caller = context
+            val component = ComponentName(fixturePackage, IdentityProbeService::class.java.name)
+            val intent = Intent().setComponent(component)
+            document.put("stage", "binding").put("bindIntent", intent.toUri(Intent.URI_INTENT_SCHEME))
+                .put("bindFlags", Context.BIND_AUTO_CREATE)
+            inspection = worker.submit<JSONObject> {
+                fun contextInfo(value: Context) = JSONObject().put("packageName", value.packageName)
+                    .put("opPackageName", value.opPackageName).put("applicationUid", value.applicationInfo.uid)
+                    .put("contextClass", value.javaClass.name)
+                fun serviceInfo(value: android.content.pm.ServiceInfo) = JSONObject()
+                    .put("packageName", value.packageName).put("name", value.name)
+                    .put("uid", value.applicationInfo.uid).put("exported", value.exported)
+                    .put("enabled", value.enabled).put("applicationEnabled", value.applicationInfo.enabled)
+                    .put("permission", value.permission ?: JSONObject.NULL).put("processName", value.processName)
+                fun errorInfo(error: Exception) = JSONObject().put("exception", error.toString())
+                    .put("stackTrace", error.stackTraceToString())
+                remaining(deadline)
+                val facts = JSONObject().put("targetContext", contextInfo(caller))
+                    .put("instrumentationContext", contextInfo(instrumentation.context))
+                    .put("processUid", Process.myUid())
+                remaining(deadline)
+                facts.put("getServiceInfo", try {
+                    JSONObject().put("resolved", true).put("service", serviceInfo(caller.packageManager.getServiceInfo(component, 0)))
+                } catch (error: Exception) { errorInfo(error).put("resolved", false) })
+                remaining(deadline)
+                facts.put("resolveService", try {
+                    val resolved = caller.packageManager.resolveService(intent, 0)
+                    JSONObject().put("resolved", resolved != null)
+                        .put("service", resolved?.serviceInfo?.let(::serviceInfo) ?: JSONObject.NULL)
+                } catch (error: Exception) { errorInfo(error).put("resolved", false) })
+                remaining(deadline)
+                facts
+            }
+            document.put("bindDiagnostics", inspection.get(remaining(deadline), TimeUnit.NANOSECONDS))
             evidence(name, document)
-            bound = context.bindService(Intent().setComponent(ComponentName(fixturePackage,
-                IdentityProbeService::class.java.name)), connection, Context.BIND_AUTO_CREATE)
+            remaining(deadline)
+            document.put("bindAttempted", true)
+            bound = caller.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+            document.put("bindReturned", bound)
             check(bound) { "FIXTURE_BIND_REJECTED" }
             val binder = ready.get(remaining(deadline), TimeUnit.NANOSECONDS)
             document.put("stage", "standard_su")
@@ -322,7 +385,9 @@ class UltraCurrentDeliveryAndroidTest {
             document.put("stage", "read_returned").put("suReceipt", receipt)
         } catch (failure: Exception) {
             document.put("stage", "exception").put("exception", failure.toString())
+                .put("exceptionStackTrace", failure.stackTraceToString())
         } finally {
+            inspection?.cancel(true)
             transaction?.cancel(true)
             worker.shutdownNow()
             if (bound) context.unbindService(connection)
@@ -330,6 +395,7 @@ class UltraCurrentDeliveryAndroidTest {
             document.put("cleanupPending", !worker.isTerminated &&
                 (budget <= 0 || !worker.awaitTermination(budget, TimeUnit.NANOSECONDS)))
             document.put("elapsedNanos", SystemClock.elapsedRealtimeNanos() - started)
+                .put("bindingCallbacks", org.json.JSONArray(callbacks))
             evidence(name, document)
         }
         val message = "Third-party standard su failed; private receipt=$name"
@@ -344,6 +410,58 @@ class UltraCurrentDeliveryAndroidTest {
         assertFalse(message, receipt.getBoolean("cleanupPending"))
         assertFalse(message, document.getBoolean("cleanupPending"))
         assertTrue(message, document.getLong("elapsedNanos") <= TimeUnit.SECONDS.toNanos(10))
+    }
+
+    @Test fun readCurrentSdkBootLogsOnce() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("verifySdkBootLogs") == "true")
+        val started = System.nanoTime()
+        val deadline = started + TimeUnit.SECONDS.toNanos(10)
+        val boot = bootId()
+        val activation = ModeRuntime.activation
+        val name = "sdk-boot-logs-${System.currentTimeMillis()}.json"
+        val command = """
+            printf 'MAPLESU_BOOTLOG_UID\n'
+            /system/bin/id -u
+            printf 'MAPLESU_BOOTLOG_BOOT\n'
+            /system/bin/cat /proc/sys/kernel/random/boot_id
+            printf 'MAPLESU_BOOTLOG_KERNEL\n'
+            /system/bin/dmesg | /system/bin/grep -E -B 12 -A 24 'Modules linked in|MSU-BOOT|MSU_BOOT_ACTION|SDK-INSTALL-FIRST|bootstrap-location' | /system/bin/head -c 60000
+            printf '\nMAPLESU_BOOTLOG_INIT_RC\n'
+            /system/bin/getprop ro.boot.init_rc
+            /system/bin/readlink -f /system/etc/init/hw/init.rc
+            printf 'MAPLESU_BOOTLOG_END\n'
+            exit 0
+        """.trimIndent()
+        val document = JSONObject().put("schema", "maplesu-sdk-boot-logs/1")
+            .put("stage", "started").put("callerUid", Process.myUid())
+            .put("boot", boot ?: JSONObject.NULL).put("deadlineNanos", deadline)
+            .put("readOnlyCommand", command).put("qualification", "bare_sdk_bounded_read_only_logs")
+        evidence(name, document)
+        var observed: NativeReceipt? = null
+        var scopeCurrent = false
+        try {
+            observed = PageReadDeadline.onWorker(deadline) {
+                UltraRuntimeClient().scoped {
+                    ModeRuntime.activation === activation && boot != null && bootId() == boot
+                }.runRootCommand(command)
+            }
+            scopeCurrent = ModeRuntime.activation === activation && boot != null && bootId() == boot
+            document.put("stage", "read_returned").put("scopeCurrent", scopeCurrent)
+                .put("sdkError", observed.sdkError).put("sdkErrorCode", observed.sdkErrorCode)
+                .put("operation", observed.operation).put("readReceiptRaw", observed.raw)
+                .put("decodedResult", java.net.URLDecoder.decode(observed.string("result").orEmpty(), "UTF-8"))
+        } catch (failure: Exception) {
+            document.put("stage", "exception").put("exception", failure.toString())
+        } finally {
+            document.put("bootAfter", bootId() ?: JSONObject.NULL)
+                .put("elapsedNanos", System.nanoTime() - started)
+            evidence(name, document)
+        }
+        val message = "SDK boot-log READ failed; private receipt=$name"
+        assertTrue(message, scopeCurrent)
+        assertTrue(message, observed?.succeeded == true)
+        assertEquals(message, "run_root_cmd", observed?.operation)
+        assertTrue(message, document.optString("decodedResult").contains("MAPLESU_BOOTLOG_END"))
     }
 
     private fun remaining(deadline: Long): Long = (deadline - SystemClock.elapsedRealtimeNanos()).also {

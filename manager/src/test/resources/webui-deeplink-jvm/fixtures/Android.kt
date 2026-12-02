@@ -2,8 +2,13 @@ package android.content
 
 import android.net.Uri
 
+class ContentResolver {
+    fun getType(uri: Uri): String? = null
+}
+
 open class Context {
     val activities = mutableListOf<Intent>()
+    val contentResolver = ContentResolver()
     open fun startActivity(intent: Intent) { activities += intent }
     fun getString(id: Int, vararg args: Any): String = "$id:${args.joinToString()}"
 }

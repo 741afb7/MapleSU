@@ -413,6 +413,7 @@ class ThemePresentationDeviceTest(private val initialSkin: UiMode, private val d
                 compose.onNodeWithTag("home-counter-superuser").assertDoesNotExist()
                 compose.onNodeWithTag("home-counter-module").assertDoesNotExist()
             }
+            assertArtworkAndFooterGeometry(layout)
             capture("home-${layout.value}")
             compose.onNodeWithText("Theme fixture manager").performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("Theme fixture device").performScrollTo().assertIsDisplayed()
@@ -421,6 +422,7 @@ class ThemePresentationDeviceTest(private val initialSkin: UiMode, private val d
             compose.onNodeWithTag(if (layout == ThemeHomeLayout.Three) "home-three" else "home-original-status")
                 .performScrollTo().assertIsDisplayed()
             if (layout == ThemeHomeLayout.Three) assertThreeCardGeometry()
+            assertArtworkAndFooterGeometry(layout)
             capture("home-${layout.value}-switched")
         }
     }
@@ -479,11 +481,42 @@ class ThemePresentationDeviceTest(private val initialSkin: UiMode, private val d
             retry.performScrollTo().assertIsDisplayed()
             val retryBounds = retry.getUnclippedBoundsInRoot()
             assertTrue("Retry touch target must be at least 48dp high", retryBounds.bottom - retryBounds.top >= 48.dp)
+            assertArtworkAndFooterGeometry(layout)
             retry.performClick()
             compose.runOnIdle { org.junit.Assert.assertEquals(layout.ordinal + 1, environmentRetryClicks) }
             capture("home-${layout.value}-320dp-font200-retry")
             compose.onNodeWithText("Theme fixture device").performScrollTo().assertIsDisplayed()
             capture("home-${layout.value}-320dp-font200-information")
+        }
+    }
+
+    private fun assertArtworkAndFooterGeometry(layout: ThemeHomeLayout) {
+        val footer = compose.onNodeWithTag("home-environment-footer")
+        footer.performScrollTo().assertIsDisplayed()
+        val artwork = if (layout == ThemeHomeLayout.Three) {
+            compose.onNodeWithTag("home-three-status", useUnmergedTree = true)
+        } else {
+            compose.onNode(
+                hasClickAction() and hasAnyAncestor(hasTestTag("home-original-status")) and
+                    !hasAnyAncestor(hasTestTag("home-environment-footer")),
+                useUnmergedTree = true,
+            )
+        }
+        val artworkBounds = artwork.getUnclippedBoundsInRoot()
+        val footerBounds = footer.getUnclippedBoundsInRoot()
+        val retryBounds = compose.onNode(
+            hasText(text(R.string.home_environment_check_retry)) and hasClickAction() and
+                hasAnyAncestor(hasTestTag("home-environment-footer")),
+        ).assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("The footer must stay below the artwork: $artworkBounds / $footerBounds",
+            footerBounds.top >= artworkBounds.bottom - 1.dp)
+        assertTrue("Retry must stay inside its footer", retryBounds.left >= footerBounds.left - 1.dp &&
+            retryBounds.right <= footerBounds.right + 1.dp && retryBounds.top >= footerBounds.top - 1.dp &&
+            retryBounds.bottom <= footerBounds.bottom + 1.dp)
+        assertTrue("Retry touch target must be at least 48dp high", retryBounds.bottom - retryBounds.top >= 48.dp)
+        if (layout != ThemeHomeLayout.Small) {
+            assertTrue("Artwork keeps its square minimum and may grow for text: $artworkBounds",
+                artworkBounds.bottom - artworkBounds.top >= artworkBounds.right - artworkBounds.left - 1.dp)
         }
     }
 

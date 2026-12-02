@@ -55,7 +55,7 @@ class UltraStatelessEnvironmentRecoveryTest {
         )
         assertTrue("A current owner/root must recover without a stored helper path", result.paired)
         assertEquals(1, startup.installs)
-        assertTrue(startup.calls.indexOf("kernelRootVerified") < startup.calls.indexOf("install"))
+        assertFalse("Cached Root proof must not gate SDK installation", startup.calls.contains("kernelRootVerified"))
     }
 
     @Test fun unknownStateWithLiveRootInstallsAndKeepsUnknownUntilReadback() {
@@ -108,13 +108,15 @@ class UltraStatelessEnvironmentRecoveryTest {
         assertTrue(detectionQueued)
     }
 
-    @Test fun anUnresponsiveCarrierNeverBecomesAnAutomaticInstallLoop() {
+    @Test fun missingCachedRootProofDoesNotBlockOrReplayTheSdkInstall() {
         val startup = Startup().apply { rootVerified = false }
+        assertTrue(startup.setup().installed)
         repeat(3) {
-            assertEquals("STATE_Unknown", startup.setup().reason)
-            assertFalse(startup.submitted)
+            assertEquals("INSTALL_RECONCILIATION_REQUIRED", startup.setup().reason)
+            assertTrue(startup.submitted)
         }
-        assertEquals(0, startup.installs)
+        assertEquals(1, startup.installs)
+        assertFalse(startup.calls.contains("kernelRootVerified"))
     }
 
     @Test fun aLostInstallReplyRetainsItsRealSubmissionGuard() {
@@ -125,11 +127,11 @@ class UltraStatelessEnvironmentRecoveryTest {
         assertTrue(startup.submitted)
     }
 
-    @Test fun liveRootDoesNotOverrideARealFaultOrRemovalOrScopeChange() {
+    @Test fun faultAndNoKeyObservationsReachTheSdkWhileScopeChangesStillStopIt() {
         for (state in listOf(UltraEnvironmentProbe.State.Fault, UltraEnvironmentProbe.State.NoKey)) {
             val startup = Startup().apply { this.state = state }
-            assertFalse(startup.setup().attempted)
-            assertEquals(0, startup.installs)
+            assertTrue(startup.setup().installed)
+            assertEquals(1, startup.installs)
         }
         val startup = Startup().apply { failAfterProbe = true }
         assertEquals("OWNER_CHANGED", startup.setup().reason)
@@ -152,8 +154,9 @@ class UltraStatelessEnvironmentRecoveryTest {
             val result = UltraAutoSetupAttempt.run(startup.port) {
                 UltraEnvironmentAutoSetup.Result(false, false, "IDLE_HELPER_UNVERIFIED")
             }
-            assertEquals(root, result.installed)
-            assertEquals(if (root) 1 else 0, startup.installs)
+            assertTrue(result.installed)
+            assertEquals(1, startup.installs)
+            assertFalse(startup.calls.contains("kernelRootVerified"))
         }
     }
 
