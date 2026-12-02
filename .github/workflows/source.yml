@@ -68,6 +68,8 @@ jobs:
         run: python tools/check_source_export.py
       - name: Verify native build input identities
         run: python tools/prepare_native_inputs.py --check
+      - name: Test native input restoration
+        run: python -m unittest discover -s tools/tests -p "test_restore_release_inputs.py" -v
       - name: Test native build input contracts
         run: python -m unittest discover -s tools/tests -p "test_native_inputs.py" -v
       - name: Audit release source and input identities
