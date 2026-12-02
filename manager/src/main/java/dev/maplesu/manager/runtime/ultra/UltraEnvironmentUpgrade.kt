@@ -80,7 +80,8 @@ object UltraEnvironmentUpgrade {
         owner?.let { "owner:${it.fullUid}:${it.epoch}:${it.hostInstance}" }
             ?: legacyFingerprint?.let { "legacy:$it" }
 
-    private class CapturedIdentity(val client: UltraRuntimeClient, val current: () -> Boolean)
+    private class CapturedIdentity(val client: UltraRuntimeClient, val current: () -> Boolean,
+                                   val installedVersion: NativeReceipt?)
 
     /** Capture the operation lifecycle; the SDK resolves and checks its calling identity. */
     private fun captureIdentity(context: Context): CapturedIdentity {
@@ -89,7 +90,15 @@ object UltraEnvironmentUpgrade {
             (ModeRuntime.active == WorkMode.LITE || ModeRuntime.active == null) &&
             !LiteImplantQuiesceGate.isBlocked() && !WorkModeSwitchSession.executing &&
             !UltraRootKeyStore.isSuspended(context)
-        return CapturedIdentity(UltraSdkCredentials.client(context, ::current), ::current)
+        val client = UltraSdkCredentials.client(context, ::current)
+        val installed = runCatchingCancellable { client.installedEnvironmentVersion() }.getOrNull()
+        val legacy = if (installed?.sdkError == "ERR_MODULE_NO_BOOT" && installed.sdkErrorCode == -19998)
+            UltraLegacyCredential.read(context) else null
+        if (legacy == null || !current()) return CapturedIdentity(client, ::current, installed)
+        fun legacyCurrent() = current() && legacy.isCurrent(context)
+        val migrationClient = UltraRuntimeClient().withLegacyCredential(legacy).scoped(::legacyCurrent)
+        val legacyVersion = runCatchingCancellable { migrationClient.installedEnvironmentVersion() }.getOrNull()
+        return CapturedIdentity(migrationClient, ::legacyCurrent, legacyVersion)
     }
 
     internal fun invalidateObservation() = installedKernel.invalidate()
@@ -145,6 +154,7 @@ object UltraEnvironmentUpgrade {
         requireBackground()
         if (ModeRuntime.active != WorkMode.LITE) return UltraEnvFacts() to null
         val app = context.applicationContext
+        val versionObservation = UltraSdkUpgradeRequirement.beginObservation()
         runCatchingCancellable { UltraEnvironmentProbe.refresh(app, force = false) }
         val binding = captured ?: captureIdentity(app)
         val scope = observationScope(app)
@@ -157,15 +167,17 @@ object UltraEnvironmentUpgrade {
             "Fault" -> UltraEnvironmentProbe.State.Fault
             else -> UltraEnvironmentProbe.State.Unknown
         }
-        val installedReceipt = runCatchingCancellable { client.installedEnvironmentVersion() }.getOrNull()
+        val installedReceipt = binding.installedVersion
         val installedVersion = versionOf(installedReceipt)
         onInstalledVersion(installedVersion)
+        val bundledReceipt = runCatchingCancellable { client.sdkVersion() }.getOrNull()
+        UltraSdkUpgradeRequirement.observe(versionObservation, installedReceipt, bundledReceipt,
+            current = binding.current)
         // 身份回读失败不是致命错误：Unknown 照样进 facts，由策略判「待确认」，不猜。
         val identity = runCatchingCancellable { UltraInstalledIdentityProbe.read(app, client) }
             .onFailure { Log.w(TAG, "identity read failed ${it.javaClass.simpleName}") }
             .getOrElse { InstalledIdentity.unknown() }
             .takeIf { it.source == Source.Readback }
-        val bundledReceipt = runCatchingCancellable { client.sdkVersion() }.getOrNull()
         val versions = versionFacts(state.name, installedReceipt, bundledReceipt,
             kernelRootVerified = UltraEnvironmentProbe.isKernelRootVerified(app))
         val facts = versions.copy(
@@ -326,12 +338,25 @@ object UltraEnvironmentUpgrade {
         if (!modules.succeeded || modules.array("modules") == null || !current()) return Result.FAILED
         if (UltraSuChannel().rootUid() != 0 || !current()) return Result.FAILED
         if (!UltraInstalledIdentityProbe.persist(context, observation.identity) || !current()) return Result.FAILED
+        publishUpgradedVersion(context, transactionCurrent = ::current)
+        if (!current()) return Result.FAILED
         finishFullInstall(context)
         recordStatus(context, "verified")
         Result.SUBMITTED
     }.getOrElse { error ->
         recordStatus(context, "verify", "SDK_UPGRADE_PENDING:${error.javaClass.simpleName}")
         Result.FAILED
+    }
+
+    private fun publishUpgradedVersion(context: Context, transactionCurrent: () -> Boolean) {
+        if (!transactionCurrent()) return
+        val observation = UltraSdkUpgradeRequirement.beginObservation()
+        val marker = UltraSdkCredentials.captureOwnerMarker(context)
+        fun current() = marker() && transactionCurrent()
+        val client = UltraSdkCredentials.client(context, ::current)
+        val installed = runCatchingCancellable { client.installedEnvironmentVersion() }.getOrNull()
+        val bundled = runCatchingCancellable { client.sdkVersion() }.getOrNull()
+        UltraSdkUpgradeRequirement.observe(observation, installed, bundled, current = ::current)
     }
 
     private fun finishFullInstall(context: Context) {
@@ -471,6 +496,11 @@ object UltraEnvironmentUpgrade {
                 val reason = diagnosticReasonOf(outcome)
                 recordStatus(app, phase, reason)
                 Log.w(TAG, "upgrade failed phase=$phase reason=$reason")
+                return Result.FAILED
+            }
+            publishUpgradedVersion(app, transactionCurrent = binding.current)
+            if (!binding.current()) {
+                recordStatus(app, "verify", "INSTALL_CONTEXT_CHANGED")
                 return Result.FAILED
             }
             // Retire the local legacy secret only after the new installation and grants work.

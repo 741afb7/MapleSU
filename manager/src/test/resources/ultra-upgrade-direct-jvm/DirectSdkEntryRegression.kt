@@ -34,18 +34,21 @@ class DirectSdkEntryRegression {
 
     @Test fun automaticFaultEntersSdkWithoutCachedOwnerOrRootProof() {
         Fixture.probeState = UltraEnvironmentProbe.State.Fault
+        Fixture.state = "Fault"
         assertTrue(auto().installed)
         assertEquals(1, installs())
     }
 
     @Test fun automaticUnknownEntersSdkWithoutCachedOwnerOrRootProof() {
         Fixture.probeState = UltraEnvironmentProbe.State.Unknown
+        Fixture.state = "Unknown"
         assertTrue(auto().installed)
         assertEquals(1, installs())
     }
 
     @Test fun automaticNoKeyEntersSdkAndPreservesTheActualSdkFailure() {
         Fixture.probeState = UltraEnvironmentProbe.State.NoKey
+        Fixture.state = "NoKey"
         Fixture.outcome = UltraEnvironmentInstaller.Outcome(false, "REAL_COMMIT_EACCES", sdkErrorCode = -19933)
         val result = auto()
         assertTrue(result.attempted)
@@ -56,6 +59,7 @@ class DirectSdkEntryRegression {
 
     @Test fun failedObservationDoesNotPreventAutomaticSdkEntry() {
         Fixture.probeFailure = IllegalStateException("OBSERVATION_FAILED")
+        Fixture.onCall = { operation, _ -> if (operation == "state") throw Fixture.probeFailure!! }
         assertTrue(auto().installed)
         assertEquals(1, installs())
     }
@@ -63,19 +67,54 @@ class DirectSdkEntryRegression {
     @Test fun retiredForeignSuObservationDoesNotPreventAutomaticSdkEntry() {
         ModeRuntime.latestDetection = Detection(ModeState.FOREIGN_SU, listOf(Trace("S1", true)))
         Fixture.probeState = UltraEnvironmentProbe.State.NotInstalled
+        Fixture.state = "NotInstalled"
         assertTrue(auto().installed)
         assertEquals(1, installs())
     }
 
     @Test fun automaticRunningReusesTheExistingInstallation() {
         assertEquals("ALREADY_RUNNING", auto().reason)
+        assertEquals(listOf("state"), Fixture.calls)
         assertEquals(0, installs())
     }
 
-    @Test fun explicitRepairRunningStillCallsSdkWithoutObservation() {
+    @Test fun legacyRunningWithMissingCurrentSdkStillSubmitsTheActualInstall() {
+        Fixture.verifiedRecord()
+        Fixture.probeState = UltraEnvironmentProbe.State.Running
+        Fixture.stateOk = false
+        Fixture.outcome = UltraEnvironmentInstaller.Outcome(false, "ERR_MODULE_NO_BOOT", sdkErrorCode = -19998)
+        val result = auto()
+        assertTrue(result.attempted)
+        assertFalse(result.installed)
+        assertEquals("SDK_ERROR_ERR_MODULE_NO_BOOT", result.reason)
+        assertEquals(1, installs())
+        assertFalse(Fixture.calls.contains("refresh"))
+        assertTrue(Fixture.clients.all { it.second.legacyCredentialFingerprint == null })
+    }
+
+    @Test fun retiredRunningSnapshotCannotSuppressCurrentUnknownSdkInstallation() {
+        Fixture.probeState = UltraEnvironmentProbe.State.Running
+        Fixture.state = "Unknown"
+        assertTrue(auto().attempted)
+        assertEquals(1, installs())
+        assertEquals("state", Fixture.calls.first())
+        assertTrue(Fixture.calls.indexOf("install") < Fixture.calls.indexOf("refresh"))
+    }
+
+    @Test fun runningSdkReplyNeedsNoRepeatedRootOrOwnerProof() {
+        Fixture.probeState = UltraEnvironmentProbe.State.Unknown
+        assertEquals("ALREADY_RUNNING", auto().reason)
+        assertEquals(listOf("state"), Fixture.calls)
+        assertEquals(0, installs())
+    }
+
+    @Test fun explicitRepairRunningStillCallsSdkWithoutHealthAdmission() {
         assertEquals(UltraEnvironmentUpgrade.Result.SUBMITTED, UltraEnvironmentUpgrade.repairEnvironment(context))
         assertEquals(1, installs())
-        assertFalse(Fixture.calls.any { it in setOf("owner", "refresh", "state", "helper", "installed-version", "sdk-version") })
+        assertFalse(Fixture.calls.takeWhile { it != "install" }
+            .any { it in setOf("owner", "refresh", "state", "helper", "sdk-version") })
+        assertFalse(Fixture.calls.contains("owner"))
+        assertFalse(Fixture.calls.contains("state"))
     }
 
     @Test fun explicitUpgradeDoesNotRequireCachedOwnerOrHealthObservation() {
@@ -171,6 +210,7 @@ class DirectSdkEntryRegression {
 
     @Test fun automaticUnknownSubmissionIsNeverReplayed() {
         Fixture.probeState = UltraEnvironmentProbe.State.Unknown
+        Fixture.state = "Unknown"
         Fixture.outcome = UltraEnvironmentInstaller.Outcome(false, "REPLY_LOST", submissionUnknown = true)
         assertEquals("INSTALL_RECONCILIATION_REQUIRED", auto().reason)
         assertEquals("INSTALL_RECONCILIATION_REQUIRED", auto().reason)
@@ -201,6 +241,7 @@ class DirectSdkEntryRegression {
     @Test fun automaticCallerCancellationRemainsTheSameObjectAndDoesNotInstall() {
         val cancelled = CancellationException("CALLER_CANCELLED")
         Fixture.probeFailure = cancelled
+        Fixture.onCall = { operation, _ -> if (operation == "state") throw cancelled }
         try { auto(); fail("cancellation must propagate") }
         catch (caught: CancellationException) { assertSame(cancelled, caught) }
         assertEquals(0, installs())

@@ -92,6 +92,7 @@ import com.maplesu.core.ui.navigation3.LocalNavigator
 import com.maplesu.core.ui.navigation3.Navigator
 import com.maplesu.core.ui.navigation3.Route
 import com.maplesu.core.ui.navigation3.rememberNavigator
+import dev.maplesu.manager.runtime.ultra.UltraSdkUpgradeRequirement
 import com.maplesu.core.ui.screen.about.AboutScreen
 import com.maplesu.core.ui.screen.appprofile.AppProfileScreen
 import com.maplesu.core.ui.screen.colorpalette.ColorPaletteScreen
@@ -342,6 +343,7 @@ class MainActivity : ComponentActivity() {
             }
 
             val navigator = rememberNavigator(Route.Main)
+            val sdkUpgradeObservation by UltraSdkUpgradeRequirement.state.collectAsStateWithLifecycle()
             val context = LocalContext.current
             val uriHandler = LocalUriHandler.current
             val systemDensity = LocalDensity.current
@@ -440,6 +442,17 @@ class MainActivity : ComponentActivity() {
                     var migrationBackEnabled by remember(migrationRoute) { mutableStateOf(false) }
                     val recoveryRoute = navigator.current() as? Route.Recovery
                     var recoveryBackEnabled by remember(recoveryRoute) { mutableStateOf(false) }
+                    LaunchedEffect(sdkUpgradeObservation, navigator.current(), flashBackEnabled,
+                        modeSwitchBackEnabled, migrationBackEnabled, recoveryBackEnabled) {
+                        val taskInProgress = when (navigator.current()) {
+                            is Route.Flash -> !flashBackEnabled
+                            is Route.ModeSwitch -> !modeSwitchBackEnabled
+                            is Route.Migration -> !migrationBackEnabled
+                            is Route.Recovery -> !recoveryBackEnabled
+                            else -> false
+                        }
+                        if (!taskInProgress) navigator.enforceSdkUpgrade()
+                    }
                     val mainScreenEntry = @Composable {
                         MainScreen(
                             homeViewModel = homeViewModel,
@@ -858,6 +871,7 @@ fun MainScreen(
     // a persisted Ultra installation remain distinct from a settled "not installed" result.
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
     val homeEntryFacts by homeViewModel.entryFacts.collectAsStateWithLifecycle()
+    val sdkUpgradeObservation by UltraSdkUpgradeRequirement.state.collectAsStateWithLifecycle()
     val homeOnly = MainNavigationPolicy.isHomeOnly(
         hasInstalledVersion = homeUiState.showInstalledStatus,
         liteInstalled = homeUiState.liteInstalled,
@@ -865,6 +879,7 @@ fun MainScreen(
         litePending = homeUiState.litePending,
         hiddenMasking = homeEntryFacts.hidden.masking,
         hiddenConfirming = homeUiState.hiddenConfirming || homeEntryFacts.hidden.confirming,
+        sdkUpgradeRequired = sdkUpgradeObservation != null && UltraSdkUpgradeRequirement.current() != null,
     )
     val pageCount = if (homeOnly) 1 else MainPagerConfig.PAGE_COUNT
     val pagerState = rememberPagerState(

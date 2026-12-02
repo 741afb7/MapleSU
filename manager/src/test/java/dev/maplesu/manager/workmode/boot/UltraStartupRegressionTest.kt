@@ -4,7 +4,6 @@ import dev.maplesu.manager.workmode.ActivationSource
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.workmode.detect.*
 import dev.maplesu.manager.installer.*
-import dev.maplesu.manager.runtime.ultra.UltraEnvFacts
 import dev.maplesu.manager.runtime.ultra.UltraAutoPair
 import dev.maplesu.manager.runtime.ultra.UltraEnvironmentInstaller
 import dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe
@@ -215,14 +214,10 @@ class UltraStartupRegressionTest {
         assertFalse(EnvironmentHomeProjection.decide(
             EnvironmentHomeProjection.Facts(f.store.snapshot(), BOOT),
         ).confirmedNotInstalled)
-        val action = UltraDirectInstallPolicy.dispatch(
-            UltraDirectInstallRequest(f.active, InstallTargetMode.ULTRA, InstallSourceKind.CURRENT_PARTITION, "boot"),
-            facts = { UltraEnvFacts(running = false, installedVersion = "5.1.0",
-                installedHelperSha256 = "a".repeat(64)) },
-            upgrade = { "CHECKED_ENVIRONMENT_REPAIR" }, unavailable = { "NOT_READY" },
-            patchBoot = { error("INSTALLER_MODE_SWITCH_PENDING: must not patch an already active Ultra kernel") },
-        )
-        assertEquals("CHECKED_ENVIRONMENT_REPAIR", action)
+        val action = InstallTargetDispatch.decide(InstallTargetRequest(
+            InstallTargetMode.ULTRA, InstallSourceKind.CURRENT_PARTITION, "boot"))
+        assertTrue(action is InstallTargetDecision.Ready)
+        assertEquals(InstallPatchPath.ULTRA_ULTRA_KERNEL, (action as InstallTargetDecision.Ready).path)
     }
 
     /** Redmagic NP06J, 2026-11-11: live SDK uid 0, NotInstalled helper, backend preparation failed. */

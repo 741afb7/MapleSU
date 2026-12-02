@@ -76,9 +76,9 @@ static u32 authenticate(u32 prefix)
     default: return 0;
     }
 }
-int msu_su_gate_build(u32 *output, u32 capacity, u64 base,
+static int build(u32 *output, u32 capacity, u64 base,
     const maplesu_publication_control_v3 *control, u32 instruction,
-    u32 prefix, u32 *written)
+    u32 prefix, int path_register, u32 *written)
 {
     struct msu_su_encoder e = { output, capacity / 4, 0, 0 };
     u32 denied, early, normal, exit, word, auth;
@@ -92,6 +92,22 @@ int msu_su_gate_build(u32 *output, u32 capacity, u64 base,
         control->entry_address > ~0ULL - 4 || control->resume_address != control->entry_address + 4 ||
         !msu_su_gate_instruction(instruction)) return -EOPNOTSUPP;
     memset(output, 0, capacity);
+    if (path_register >= 0) {
+        u32 pending, ordinary;
+        /* The syscall wrapper owns x0 (pt_regs). A NULL pathname cannot
+         * discover SU, so keep the original syscall's result without entering
+         * publication/authority. Do not read user memory or change NZCV. */
+        emit(&e, 0xa9bf2be9U); /* stp x9,x10,[sp,#-16]! */
+        emit(&e, 0xf9400009U | ((u32)path_register << 10)); /* ldr x9,[x0,#path] */
+        pending = e.count; emit(&e, 0); /* cbnz x9,ordinary */
+        emit(&e, 0xa8c12be9U); /* ldp x9,x10,[sp],#16 */
+        emit(&e, instruction);
+        if (!branch(base + (u64)e.count * 4, control->resume_address, &word)) return -ERANGE;
+        emit(&e, word);
+        ordinary = e.count;
+        emit(&e, 0xa8c12be9U);
+        output[pending] = 0xb5000009U | ((ordinary - pending) << 5);
+    }
     save(&e);
     address(&e, 0, control->publication_id);
     address(&e, 16, control->enter_function);
@@ -120,6 +136,19 @@ int msu_su_gate_build(u32 *output, u32 capacity, u64 base,
     output[early] = 0xb5000013U | ((exit - early) << 5);
     *written = e.count * 4;
     return 0;
+}
+int msu_su_gate_build(u32 *output, u32 capacity, u64 base,
+    const maplesu_publication_control_v3 *control, u32 instruction,
+    u32 prefix, u32 *written)
+{
+    return build(output, capacity, base, control, instruction, prefix, -1, written);
+}
+int msu_su_syscall_gate_build(u32 *output, u32 capacity, u64 base,
+    const maplesu_publication_control_v3 *control, u32 instruction,
+    u32 prefix, u32 path_register, u32 *written)
+{
+    if (path_register > 7) { if (written) *written = 0; return -EINVAL; }
+    return build(output, capacity, base, control, instruction, prefix, path_register, written);
 }
 int msu_su_payload_build(u32 *output, u32 capacity, u64 callback, u64 context)
 {

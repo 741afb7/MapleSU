@@ -24,15 +24,27 @@ import com.maplesu.core.ui.component.material.WarningCard as MaterialWarningCard
 import com.maplesu.core.ui.component.miuix.WarningCard as MiuixWarningCard
 import com.maplesu.core.ui.screen.settings.UltraEnvironmentInstallPanel
 import com.maplesu.core.ui.screen.settings.UltraEnvironmentUpdatePanel
-import com.maplesu.core.ui.screen.settings.rememberUltraEnvironmentUpdateClick
+import com.maplesu.core.ui.screen.settings.ultraUpdateConfirmMessage
 import dev.maplesu.manager.runtime.ultra.EnvVersion
 import dev.maplesu.manager.runtime.ultra.UltraEnvUpgrade
+import dev.maplesu.manager.runtime.ultra.UltraSdkUpgradeRequirement
 
 @Immutable
-data class HomeSdkNoticeState(val message: String, val enabled: Boolean, val onClick: () -> Unit)
+data class HomeSdkNoticeState(
+    val message: String,
+    val enabled: Boolean,
+    val onClick: () -> Unit,
+    val requiresUpgrade: Boolean = false,
+    val rebootPending: Boolean = false,
+)
 
 /** Unknown identity, a changed build label, and an ongoing write are not version updates. */
-internal fun homeSdkVersionUpdate(upgrade: UltraEnvUpgrade): UltraEnvUpgrade.Available? {
+internal fun homeSdkVersionUpdate(
+    upgrade: UltraEnvUpgrade,
+    required: UltraSdkUpgradeRequirement.Requirement? = null,
+): UltraEnvUpgrade.Available? {
+    if (upgrade is UltraEnvUpgrade.Rebooting) return null
+    if (required != null) return UltraEnvUpgrade.Available(required.installedVersion, required.targetVersion)
     val available = upgrade as? UltraEnvUpgrade.Available ?: return null
     val installed = EnvVersion.parse(available.from) ?: return null
     val bundled = EnvVersion.parse(available.to) ?: return null
@@ -44,19 +56,39 @@ internal fun rememberHomeSdkNotice(
     panel: UltraEnvironmentUpdatePanel,
     installation: UltraEnvironmentInstallPanel,
     visible: Boolean,
+    required: UltraSdkUpgradeRequirement.Requirement? = null,
 ): HomeSdkNoticeState? {
-    val onUpgrade = rememberUltraEnvironmentUpdateClick(panel)
+    val available = homeSdkVersionUpdate(panel.upgrade, required)
+    val upgradeDialog = rememberConfirmDialog(onConfirm = panel::startUpgrade)
+    val upgradeTitle = stringResource(R.string.ultra_env_update_confirm_title)
+    val upgradeMessage = ultraUpdateConfirmMessage(available)
+    val upgradeAction = stringResource(R.string.ultra_env_update_confirm)
     val installDialog = rememberConfirmDialog(onConfirm = installation::install)
     val installTitle = stringResource(R.string.home_sdk_install_confirm_title)
     val installMessage = stringResource(R.string.home_sdk_install_confirm_message)
     val installAction = stringResource(R.string.home_sdk_install_confirm_action)
-    if (!visible) return null
-    val available = homeSdkVersionUpdate(panel.upgrade)
+    if (!visible && required == null) return null
+    val rebooting = panel.upgrade as? UltraEnvUpgrade.Rebooting
+    if (required != null && rebooting != null) {
+        return HomeSdkNoticeState(
+            stringResource(R.string.ultra_env_update_rebooting, rebooting.to),
+            enabled = false,
+            onClick = {},
+            requiresUpgrade = true,
+            rebootPending = true,
+        )
+    }
     if (available != null) {
         return HomeSdkNoticeState(
-            stringResource(R.string.home_sdk_update_notice, available.from, available.to),
+            stringResource(if (required != null) R.string.home_sdk_upgrade_required
+                else R.string.home_sdk_update_notice, available.from, available.to),
             enabled = !panel.busy && !installation.busy,
-            onClick = onUpgrade,
+            onClick = {
+                if (upgradeMessage != null) upgradeDialog.showConfirm(
+                    title = upgradeTitle, content = upgradeMessage, confirm = upgradeAction,
+                )
+            },
+            requiresUpgrade = required != null,
         )
     }
     val bundled = panel.bundledVersion?.takeIf(String::isNotBlank)

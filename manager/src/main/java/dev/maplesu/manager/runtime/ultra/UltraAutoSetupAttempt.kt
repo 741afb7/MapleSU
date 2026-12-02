@@ -6,6 +6,7 @@ import java.util.concurrent.CancellationException
 internal object UltraAutoSetupAttempt {
     interface Port {
         fun blockedReason(): String?
+        /** The current installation client's actual SDK reply. */
         fun state(): UltraEnvironmentProbe.State
         fun kernelRootVerified(): Boolean = false
         fun recordAttempt()

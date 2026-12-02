@@ -50,8 +50,8 @@ internal class InstallerFlashViewModel : ViewModel() {
                     else com.maplesu.core.ui.util.FlashOutcome.FAILED),
                 canRestore = false, canQuery = transactional, querying = false,
                 canReturnToPreparation = !transactional,
-                recoveryMessage = context.getString(if (transactional) com.maplesu.core.R.string.installer_recovery_unknown
-                    else com.maplesu.core.R.string.installer_recovery_retry_hint),
+                recoveryMessage = if (transactional) context.getString(com.maplesu.core.R.string.installer_recovery_unknown)
+                    else null,
             )
             if (cancelled is InterruptedException) throw kotlinx.coroutines.CancellationException("INSTALLER_CANCELLED")
                 .apply { initCause(cancelled) }
@@ -103,7 +103,8 @@ internal class InstallerFlashViewModel : ViewModel() {
             result.copy(outcome = com.maplesu.core.ui.util.FlashOutcome.FAILED, showReboot = false) else result
         mutable.value = mutable.value.copy(result = resolved, canRestore = canRestore, canQuery = false,
             querying = false, canReturnToPreparation = true,
-            recoveryMessage = if (result.code != 0) context.getString(com.maplesu.core.R.string.installer_recovery_retry_hint) else null)
+            recoveryMessage = if (transactional && result.code != 0 && result.installationSubmitted != false)
+                context.getString(com.maplesu.core.R.string.installer_recovery_retry_hint) else null)
     }
 
     fun attach(context: Context, taskId: String, resume: Boolean, restore: Boolean, transactional: Boolean,

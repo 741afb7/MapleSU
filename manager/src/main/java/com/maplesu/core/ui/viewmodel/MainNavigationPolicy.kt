@@ -9,7 +9,9 @@ internal object MainNavigationPolicy {
         litePending: Boolean,
         hiddenMasking: Boolean,
         hiddenConfirming: Boolean,
+        sdkUpgradeRequired: Boolean = false,
     ): Boolean = when {
+        sdkUpgradeRequired -> true
         hiddenConfirming -> false
         hiddenMasking -> isGkiKernel
         hasInstalledVersion || liteInstalled || litePending -> false

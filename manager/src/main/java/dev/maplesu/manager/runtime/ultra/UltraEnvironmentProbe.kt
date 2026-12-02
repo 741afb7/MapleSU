@@ -153,7 +153,7 @@ object UltraEnvironmentProbe {
             UltraEnvironmentAutoSetup.currentBootId() == boot && removalCurrent()
         return observeFreshIdentity(::current, { UltraRuntimeClient().queryManagerOwnerIdentity() }, activation,
             installationKnown = { UltraEnvironmentUpgrade.installedKernelKnown(app) ||
-                UltraEnvironmentUpgrade.inProgress || UltraLegacyCredential.read(app) != null })
+                UltraEnvironmentUpgrade.inProgress })
             .copy(observedBootId = boot)
     }
 

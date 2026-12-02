@@ -18,7 +18,7 @@ import java.io.File
  * Startup re-identifies the current signed installation before entering this setup.
  * The SDK performs installation after the existing durable submission guard.
  * Only a confirmed pre-submission failure permits retry in the same boot.
- * Running is reused by automatic startup; other observations do not gate the SDK call.
+ * The current SDK Running reply is reused; other observations do not gate the SDK call.
  */
 object UltraEnvironmentAutoSetup {
 
@@ -148,7 +148,15 @@ object UltraEnvironmentAutoSetup {
                 currentBootId() != bootId -> "BOOT_CHANGED"
                 else -> UltraEnvironmentAutoSetup.blockedReason(appContext)
             }
-            override fun state() = UltraEnvironmentProbe.refresh(appContext)
+            override fun state(): UltraEnvironmentProbe.State {
+                val receipt = client.environmentState()
+                return when (receipt.takeIf { it.succeeded }?.string("state")) {
+                    "Running" -> UltraEnvironmentProbe.State.Running
+                    "NotInstalled" -> UltraEnvironmentProbe.State.NotInstalled
+                    "Fault" -> UltraEnvironmentProbe.State.Fault
+                    else -> UltraEnvironmentProbe.State.Unknown
+                }
+            }
             override fun recordAttempt() {
                 if (current()) prefs.edit().putString(KEY_LAST_BOOT, bootId).apply()
             }

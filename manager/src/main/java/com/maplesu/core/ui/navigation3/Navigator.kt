@@ -2,6 +2,7 @@ package com.maplesu.core.ui.navigation3
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
+import dev.maplesu.manager.runtime.ultra.UltraSdkUpgradeRequirement
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -26,6 +27,7 @@ class Navigator(
      * Routes needing multiple live instances carry unique values instead.
      */
     fun push(key: NavKey) {
+        if (!permits(key)) return
         if (key !in backStack) {
             backStack.add(key)
         }
@@ -35,6 +37,7 @@ class Navigator(
      * Replace the top key, or push if the stack is empty.
      */
     fun replace(key: NavKey) {
+        if (!permits(key)) return
         if (backStack.isNotEmpty()) {
             backStack[backStack.lastIndex] = key
         } else {
@@ -49,6 +52,7 @@ class Navigator(
         if (keys.isEmpty()) {
             return
         }
+        if (keys.any { !permits(it) }) return
         if (backStack.isNotEmpty()) {
             backStack.clear()
             backStack.addAll(keys)
@@ -63,6 +67,7 @@ class Navigator(
         if (backStack.size > 1) {
             backStack.removeLastOrNull()
         }
+        enforceSdkUpgrade()
     }
 
     /**
@@ -72,6 +77,7 @@ class Navigator(
         while (backStack.size > 1 && !predicate(backStack.last())) {
             backStack.removeAt(backStack.lastIndex)
         }
+        enforceSdkUpgrade()
     }
 
     /**
@@ -115,6 +121,23 @@ class Navigator(
      * Get current size of back stack.
      */
     fun backStackSize() = backStack.size
+
+    fun returnToSdkUpgrade() {
+        backStack.clear()
+        backStack.add(Route.Main)
+    }
+
+    fun enforceSdkUpgrade() {
+        if (UltraSdkUpgradeRequirement.current() != null && !SdkUpgradeNavigationPolicy.allows(current())) {
+            returnToSdkUpgrade()
+        }
+    }
+
+    private fun permits(key: NavKey): Boolean {
+        if (UltraSdkUpgradeRequirement.current() == null || SdkUpgradeNavigationPolicy.allows(key)) return true
+        returnToSdkUpgrade()
+        return false
+    }
 
     private fun ensureChannel(key: String): MutableSharedFlow<Any> {
         return resultBus.getOrPut(key) { MutableSharedFlow(replay = 1, extraBufferCapacity = 0) }

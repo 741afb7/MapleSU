@@ -4997,7 +4997,7 @@ HOST_RUNTIME_EXTRA_FUNCTIONS = {"manager_installation_state": (
         "msu_su_runtime_close", "msu_su_runtime_discarded", "msu_su_runtime_status_get",
         "msu_su_runtime_sync", "msu_su_runtime_sync_held", "msu_su_runtime_readback_acquire",
         "msu_su_runtime_readback_record", "msu_su_runtime_readback_put"),
-    "manager_su_gate": ("msu_su_gate_build", "msu_su_payload_build", "msu_su_gate_instruction"),
+    "manager_su_gate": ("msu_su_gate_build", "msu_su_syscall_gate_build", "msu_su_payload_build", "msu_su_gate_instruction"),
     "manager_su_runtime_target": ("msu_su_runtime_target_hooks",),
     "su_observed_install_source": ("msu_su_observed_create", "msu_su_observed_start",
         "msu_su_observed_refresh", "msu_su_observed_close", "msu_su_observed_match_saved_member",

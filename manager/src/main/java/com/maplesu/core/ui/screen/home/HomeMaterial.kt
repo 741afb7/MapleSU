@@ -132,7 +132,8 @@ fun HomePagerMaterial(
             TopBar(
                 scrollBehavior = scrollBehavior,
                 ultra = ultra,
-                showReboot = com.maplesu.core.ui.util.RebootDispatcher.showMenu(
+                showReboot = sdkNotice?.rebootPending == true || sdkNotice?.requiresUpgrade != true &&
+                    com.maplesu.core.ui.util.RebootDispatcher.showMenu(
                     state.liteInstalled || state.isManager && state.ksuVersion != null,
                     state.showLiteChecking,
                 ),
@@ -299,21 +300,21 @@ internal fun MaterialStatusCard(
     val decoration = com.maplesu.core.ui.util.rememberStatusDecoration(targetWidth)
     Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
         val ksuActive = state.showInstalledStatus
-        val notInstalled = !ksuActive && state.kernelVersion.isGKI()
+        val notInstalled = !ksuActive && (state.environmentUnknown || state.kernelVersion.isGKI())
         val artwork = decoration.takeIf { ksuActive && themeArt.file == null }
 
         // 2026-10-14 用户定：撤掉「内核未就绪」弹窗与状态文案。
         // 没认主/没 root 时一律回落到原版「未安装 / 点击安装」——点了直接进安装页，
         // 否则没 root 的用户连修补 init_boot 的入口都摸不到。
 
-        val containerColor = if (state.environmentUnknown || state.showInstalledUnready) {
+        val containerColor = if (state.showEnvironmentUnknown || state.showInstalledUnready) {
             MaterialTheme.colorScheme.secondaryContainer
         } else if (ksuActive) {
             homeStatusContainerColor()
         } else {
             MaterialTheme.colorScheme.errorContainer
         }
-        val contentColor = if (state.environmentUnknown || state.showInstalledUnready) {
+        val contentColor = if (state.showEnvironmentUnknown || state.showInstalledUnready) {
             MaterialTheme.colorScheme.onSecondaryContainer
         } else if (ksuActive && themeArt.file != null) {
             themeArt.foreground
@@ -326,7 +327,7 @@ internal fun MaterialStatusCard(
         }
 
         val statusIcon = when {
-            state.environmentUnknown -> Icons.Rounded.Info
+            state.showEnvironmentUnknown -> Icons.Rounded.Info
             state.showEnvironmentReady -> Icons.Rounded.CheckCircle
             ksuActive -> Icons.Rounded.Info
             notInstalled -> Icons.Rounded.Warning
@@ -334,7 +335,7 @@ internal fun MaterialStatusCard(
         }
         // 状态卡文字固定,不再提供自定义
         val statusTitle = when {
-            state.environmentUnknown -> stringResource(R.string.home_environment_unknown_title)
+            state.showEnvironmentUnknown -> stringResource(R.string.home_environment_unknown_title)
             ksuActive -> homeInstalledStatusTitle(state)
             // 有 root 但还没认主 → 这是「从别的管理器转过来」的人,该去安装
             notInstalled && state.managerNotRecognized && state.isRootAvailable ->
@@ -343,7 +344,7 @@ internal fun MaterialStatusCard(
             else -> stringResource(R.string.home_unsupported)
         }
         val statusSummary = when {
-            state.environmentUnknown -> stringResource(R.string.home_environment_unknown_summary)
+            state.showEnvironmentUnknown -> stringResource(R.string.home_environment_unknown_summary)
             ksuActive -> homeInstalledStatusSummary(state, ultraVersionLabel)
             // 有 root 但没有认主 → 直达安装
             notInstalled && state.managerNotRecognized && state.isRootAvailable ->
@@ -369,7 +370,7 @@ internal fun MaterialStatusCard(
                     backgroundColor = MaterialTheme.colorScheme.primary
                 )
             }
-        } else if (notInstalled && !state.environmentUnknown && !state.isLateLoadMode) {
+        } else if (notInstalled && !state.showEnvironmentUnknown && !state.isLateLoadMode) {
             {
                 Button(
                     onClick = actions.onJailbreakClick,
@@ -387,7 +388,6 @@ internal fun MaterialStatusCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .combinedClickable(
-                    enabled = !state.environmentUnknown,
                     // 2026-09-16 修两轮:
                     //   ① 以前 onClick「什么都不做」,而 combinedClickable 照样消费点击、
                     //      照样画水波纹 → 用户看到有反馈却什么都没发生 = 「点了没反应」。
@@ -405,8 +405,7 @@ internal fun MaterialStatusCard(
                     //    唯一保留的隐身差异:右边的「越狱」按钮不画(见上面的 statusTrailing)。
                     onClick = {
                         when {
-                            state.isSafeMode -> actions.onManageModules()
-                            state.isLateLoadMode -> Unit
+                            state.isSafeMode && state.showInstalledStatus -> actions.onManageModules()
                             else -> actions.onInstallClick()
                         }
                     },

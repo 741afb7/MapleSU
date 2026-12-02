@@ -6,7 +6,8 @@ import java.security.MessageDigest
 object LiteWebProxyBase {
     var url: String? = null
     var calls = 0
-    fun current(context: Context): String? { calls++; return url }
+    var afterRead: (() -> Unit)? = null
+    fun current(context: Context): String? { calls++; afterRead?.invoke(); return url }
 }
 object LiteWebToken {
     fun isValid(token: String?): Boolean = token != null && token.matches(Regex("[0-9a-f]{64}"))

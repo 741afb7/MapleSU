@@ -32,7 +32,7 @@ def main():
     tests = ROOT / "manager/src/test/resources/ultra-upgrade-direct-jvm/DirectSdkEntryRegression.kt"
     names = ["UltraEnvironmentAutoSetup.kt", "UltraAutoSetupAttempt.kt", "UltraEnvironmentUpgrade.kt"]
     source_files = [args.before / ("before-" + n) if args.before else base / n for n in names]
-    source_files += [base / n for n in ["UltraKnownUnsubmittedGuard.kt", "UltraEnvironmentUpgradePolicy.kt", "UltraLegacyCredential.kt"]]
+    source_files += [base / n for n in ["UltraKnownUnsubmittedGuard.kt", "UltraEnvironmentUpgradePolicy.kt", "UltraLegacyCredential.kt", "UltraSdkUpgradeRequirement.kt"]]
     fixture_files = [p for p in sorted(fixtures.glob("*.kt")) if p.name != "LegacyUpgradeRegression.kt"]
     ksu = ROOT / "manager/src/main/java/com/maplesu/core/ui/util/KsuCli.kt"
     idle = base / "UltraIdleEnvironmentRecovery.kt"
@@ -64,6 +64,11 @@ def main():
         if path.name == "Fixtures.kt":
             text = replace_once(text, "package dev.maplesu.manager.runtime.ultra", "package dev.maplesu.manager.runtime.ultra\nimport dev.maplesu.manager.compat.ultraPreferences")
             text = replace_once(text, "var verify = true", "var probeFailure: Exception? = null\n    var verify = true")
+            text = replace_once(text, """    fun client(context: Context): UltraRuntimeClient {
+        val current = captureOwnerMarker(context)
+        val record = if (Fixture.snapshotOwner == null) UltraLegacyCredential.read(context) else null
+        return (if (record == null) UltraRuntimeClient() else UltraRuntimeClient().withLegacyCredential(record)).scoped(current)
+    }""", "    fun client(context: Context): UltraRuntimeClient = UltraRuntimeClient()")
             text = replace_once(text, "val succeeded get() =", "val pendingApply get() = false\n    val succeeded get() =")
             text = replace_once(text, "enum class State { Unknown, Running, Fault, NotInstalled }", "enum class State { Unknown, Running, Fault, NotInstalled, NoKey }")
             text = replace_once(text, "data class Snapshot(val managerOwnerIdentity: UltraRuntimeClient.ManagerOwnerIdentity?)", "data class Snapshot(val managerOwnerIdentity: UltraRuntimeClient.ManagerOwnerIdentity?, val legacyCredentialFingerprint: String? = null)")
@@ -79,7 +84,7 @@ def main():
         elif path.name == "Action.kt":
             text = replace_once(text, "object UltraAuthorization { class Scope(val client: UltraRuntimeClient, val current: () -> Boolean, val cacheCurrent: () -> Boolean) }", "object UltraAuthorization {\n class Scope(val client: UltraRuntimeClient, val current: () -> Boolean, val cacheCurrent: () -> Boolean)\n fun captureScope(context: Context, session: String, current: () -> Boolean): Scope? = Scope(UltraRuntimeClient(), current, current)\n}")
             text = text[:text.index("object UltraSdkSession {")] + """object UltraSdkSession {
-    data class Result(val submitted: Boolean = false, val bound: Boolean = true, val ready: Boolean = true, val reason: String = "READY")
+    data class Result(val submitted: Boolean = false, val bound: Boolean = true, val ready: Boolean = true, val reason: String = "READY", val receipts: List<NativeReceipt> = emptyList())
     fun bootstrap(context: Context, boot: String, current: () -> Boolean = { true }) = Result()
     fun current(context: Context): String? = null
     fun ensure(context: Context, session: String, current: () -> Boolean) = Result()
@@ -88,7 +93,9 @@ object UltraInstallTransactions { fun fingerprint(context: Context): String? = n
 object UltraStartupWarmup { fun matchesPostBootSwitch(id: String, executing: Boolean, pending: Boolean, switchId: String?) = false }
 """
         elif path.name == "Authorization.kt":
-            text = replace_once(text, "object SuperuserControl {", "object SuperuserControl {\n fun reconcilePending(context: Context, scope: UltraAuthorization.Scope, force: Boolean) = true")
+            text = replace_once(text, "object SuperuserControl {", "object SuperuserControl {\n data class Result(val ok: Boolean = true, val pendingApply: Boolean = false) { val succeeded get() = ok && !pendingApply }\n fun reconcilePending(context: Context, scope: UltraAuthorization.Scope, force: Boolean) = true")
+            text = replace_once(text, 'fun migrate(context: Context, scope: UltraAuthorization.Scope) = NativeReceipt("migrate")',
+                                'fun migrate(context: Context, scope: UltraAuthorization.Scope) = Result()')
         elif path.name == "Mode.kt":
             text = replace_once(text, "sealed interface ModeActivation {", "sealed interface ModeActivation { data object Unresolved : ModeActivation;")
             text = replace_once(text, "object ModeRuntime {", "enum class ModeState { FOREIGN_SU }\ndata class Trace(val id: String, val ok: Boolean)\ndata class Detection(val state: ModeState, val trace: List<Trace> = emptyList())\nobject ModeRuntime {\n var latestDetection: Detection? = null")

@@ -77,7 +77,7 @@ internal data class InstallUiState(
             if (!installMethodOptions.any { it.javaClass == installMethod?.javaClass }) return false
             return when (val method = installMethod) {
                 is InstallMethod.SelectFile -> method.uri != null
-                InstallMethod.DirectInstall -> directAccessReady && !sourceLoading
+                InstallMethod.DirectInstall -> directAccessReady
                 else -> false
             }
         }

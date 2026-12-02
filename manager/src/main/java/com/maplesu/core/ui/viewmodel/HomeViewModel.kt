@@ -681,9 +681,11 @@ class HomeViewModel(
         if (remaining == 0L) return@withContext null
         val activation = ModeRuntime.activation
         val revision = ModeRuntime.detectionRevision.value
+        // Count actual checks across both continuation layers: one read plus three retries.
+        var attempts = 0
         val retryIf: (EnvironmentCheckOutcome?) -> Boolean = {
             val detail = it?.detail.orEmpty()
-            activation === ModeRuntime.activation && revision == ModeRuntime.detectionRevision.value &&
+            attempts < 4 && activation === ModeRuntime.activation && revision == ModeRuntime.detectionRevision.value &&
                 listOf("SCOPE_CHANGED", "IDENTITY_CHANGED", "OWNER_CHANGED", "SESSION_CLOSED",
                     "QUARANTINED", "INTERRUPTED", "CANCEL").none { stopped -> detail.contains(stopped) } &&
                 (it == null || it.verdict == EnvironmentVerdict.UNKNOWN ||
@@ -696,7 +698,8 @@ class HomeViewModel(
                 result = environmentPresenceReads.read(activation to revision, retryIf = retryIf) {
                     val budget = remainingEnvironmentTime(deadline)
                     if (activation !== ModeRuntime.activation || revision != ModeRuntime.detectionRevision.value ||
-                        budget == 0L) return@read null
+                        budget == 0L || attempts >= 4) return@read null
+                    attempts++
                     withTimeoutOrNull(budget) { EnvironmentCheckProduction.freshRunner(ksuApp).check(budget) }
                 }
                 if (!retryIf(result)) break

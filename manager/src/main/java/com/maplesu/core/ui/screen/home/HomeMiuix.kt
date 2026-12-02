@@ -157,7 +157,8 @@ fun HomePagerMiuix(
                 backdrop = backdrop,
                 barColor = barColor,
                 ultra = ultra,
-                showReboot = com.maplesu.core.ui.util.RebootDispatcher.showMenu(
+                showReboot = sdkNotice?.rebootPending == true || sdkNotice?.requiresUpgrade != true &&
+                    com.maplesu.core.ui.util.RebootDispatcher.showMenu(
                     state.liteInstalled || state.isManager && state.ksuVersion != null,
                     state.showLiteChecking,
                 ),
@@ -641,14 +642,10 @@ internal fun StatusCard(
                     //    原始说明,正是一个**没有 root 的用户**点进来会看到的东西,
                     //    所以隐身时必须弹它(而不是弹一句"什么都不漏"的自造提示)。
                     onClick = {
-                        when {
-                            state.environmentUnknown -> Unit
-                            state.isLateLoadMode -> Unit
-                            else -> actions.onInstallClick()
-                        }
+                        actions.onInstallClick()
                     },
                     // 有按压反馈才像个能点的东西(以前这里也是 false,点了彻底没动静)
-                    showIndication = !state.environmentUnknown && !state.isLateLoadMode,
+                    showIndication = true,
                     pressFeedbackType = PressFeedbackType.Tilt,
                     colors = if (flat) CardDefaults.defaultColors(color = Color.Transparent)
                              else CardDefaults.defaultColors(),
@@ -657,14 +654,14 @@ internal fun StatusCard(
                     BasicComponent(
                         // 标题不再是「未安装」:装好了却写"没装"是误导。
                         // 有 root 时直接说「可以安装了」——把下一步摆在脸上。
-                        title = if (state.environmentUnknown) {
+                        title = if (state.showEnvironmentUnknown) {
                             stringResource(R.string.home_environment_unknown_title)
                         } else if (state.managerNotRecognized && state.isRootAvailable) {
                             stringResource(R.string.home_can_install)
                         } else {
                             stringResource(R.string.home_not_installed)
                         },
-                        summary = if (state.environmentUnknown) {
+                        summary = if (state.showEnvironmentUnknown) {
                             stringResource(R.string.home_environment_unknown_summary)
                         } else if (state.managerNotRecognized && state.isRootAvailable) {
                             stringResource(R.string.home_can_install_summary)
@@ -673,9 +670,9 @@ internal fun StatusCard(
                         },
                         startAction = {
                             Icon(
-                                if (state.environmentUnknown) Icons.Rounded.Info else Icons.Rounded.ErrorOutline,
+                                if (state.showEnvironmentUnknown) Icons.Rounded.Info else Icons.Rounded.ErrorOutline,
                                 stringResource(when {
-                                    state.environmentUnknown -> R.string.home_environment_unknown_title
+                                    state.showEnvironmentUnknown -> R.string.home_environment_unknown_title
                                     else -> R.string.home_not_installed
                                 }),
                                 modifier = Modifier.padding(end = 6.dp),
@@ -683,7 +680,7 @@ internal fun StatusCard(
                             )
                         },
                         endActions = {
-                            if (!state.environmentUnknown && !state.isLateLoadMode) {
+                            if (!state.showEnvironmentUnknown && !state.isLateLoadMode) {
                                 TextButton(
                                     text = stringResource(R.string.home_jailbreak),
                                     onClick = actions.onJailbreakClick,

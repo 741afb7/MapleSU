@@ -1,5 +1,8 @@
 package com.maplesu.core.ui.webui
 
+import com.maplesu.core.ui.navigation3.observeSdkUpgradeRequirement
+import com.maplesu.core.ui.navigation3.redirectToSdkUpgrade
+
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.SharedPreferences
@@ -56,6 +59,7 @@ class WebUIActivity : ComponentActivity() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
 
         super.onCreate(savedInstanceState)
+        if (observeSdkUpgradeRequirement()) return
         t3.attach(t3Owner)
         lifecycleScope.launch {
             t3.secondsRemaining.collect { seconds ->
@@ -109,6 +113,7 @@ class WebUIActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (redirectToSdkUpgrade()) return
         pageState.dispose(this)
         setIntent(intent)
         pageState = WebUIState()

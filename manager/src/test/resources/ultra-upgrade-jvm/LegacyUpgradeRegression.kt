@@ -15,6 +15,7 @@ class LegacyUpgradeRegression {
     private val upgradePrefs get() = context.getSharedPreferences("ultra-env-upgrade", 0)
     private fun owner() = UltraRuntimeClient.ManagerOwnerIdentity(10123, 7, "fixture-host")
     private fun setOwner() { Fixture.owner = owner(); Fixture.snapshotOwner = Fixture.owner }
+    private fun useLegacyVersion() { Fixture.modernVersionMissing = true }
     private fun assertInvalid(facts: UltraEnvFacts) {
         assertTrue(facts.readUnknown); assertTrue(facts.quiescing); assertNull(facts.observationScope)
     }
@@ -33,6 +34,7 @@ class LegacyUpgradeRegression {
         assertNull(UltraEnvironmentUpgrade.observationScope(context))
     }
     @Test fun legacyReadUsesAuthenticatedStateAndKeepsMissingHelperUnverified() {
+        useLegacyVersion()
         val facts = UltraEnvironmentUpgrade.readFacts(context)
         assertTrue(facts.running); assertFalse(facts.quiescing); assertFalse(facts.readUnknown)
         assertNotNull(facts.observationScope); assertNull(facts.installedHelperSha256)
@@ -60,24 +62,29 @@ class LegacyUpgradeRegression {
         assertTrue(Fixture.clients.isNotEmpty())
         assertTrue(Fixture.clients.all { it.second.legacyCredentialFingerprint == null })
     }
-    @Test fun knownOwnerQueryFailureDoesNotDowngrade() {
+    @Test fun cachedOwnerWithoutAQueryReplyDoesNotBlockTheActualSdkRequest() {
         Fixture.snapshotOwner = owner()
-        assertInvalid(UltraEnvironmentUpgrade.readFacts(context))
-        assertEquals(UltraEnvironmentUpgrade.Result.REFUSED, UltraEnvironmentUpgrade.upgrade(context))
-        assertTrue(UltraEnvironmentUpgrade.lastFailureReason!!.contains("ERR_MODULE_TEST_CHANNEL:-19999"))
-        assertFalse(Fixture.calls.contains("install"))
+        val facts = UltraEnvironmentUpgrade.readFacts(context)
+        assertTrue(facts.running); assertFalse(facts.readUnknown)
+        assertEquals(UltraEnvironmentUpgrade.Result.SUBMITTED, UltraEnvironmentUpgrade.upgrade(context))
+        assertEquals(1, Fixture.calls.count { it == "install" })
+        assertFalse(Fixture.calls.contains("owner"))
         assertTrue(Fixture.clients.all { it.second.legacyCredentialFingerprint == null })
     }
     @Test fun liveOwnerWithoutSnapshotNeverUsesLegacyClient() {
         Fixture.owner = owner()
-        assertInvalid(UltraEnvironmentUpgrade.readFacts(context))
+        val facts = UltraEnvironmentUpgrade.readFacts(context)
+        assertTrue(facts.running); assertFalse(facts.readUnknown)
+        assertFalse(Fixture.calls.contains("owner"))
         assertTrue(Fixture.clients.all { it.second.legacyCredentialFingerprint == null })
     }
-    @Test fun staleOwnerSnapshotNeverUsesLegacyOrPublishesFacts() {
+    @Test fun staleOwnerSnapshotDoesNotReplaceTheActualModernSdkReceipt() {
         setOwner(); Fixture.owner = owner().copy(epoch = 8)
-        assertInvalid(UltraEnvironmentUpgrade.readFacts(context))
-        assertEquals(UltraEnvironmentUpgrade.Result.REFUSED, UltraEnvironmentUpgrade.upgrade(context))
-        assertFalse(Fixture.calls.contains("install"))
+        val facts = UltraEnvironmentUpgrade.readFacts(context)
+        assertTrue(facts.running); assertFalse(facts.readUnknown)
+        assertEquals(UltraEnvironmentUpgrade.Result.SUBMITTED, UltraEnvironmentUpgrade.upgrade(context))
+        assertEquals(1, Fixture.calls.count { it == "install" })
+        assertFalse(Fixture.calls.contains("owner"))
         assertTrue(Fixture.clients.all { it.second.legacyCredentialFingerprint == null })
     }
     @Test fun replacedVerifiedLegacyRecordChangesObservationScope() {
@@ -86,18 +93,24 @@ class LegacyUpgradeRegression {
         val replacement = UltraEnvironmentUpgrade.observationScope(context)
         assertNotNull(original); assertNotNull(replacement); assertNotEquals(original, replacement)
     }
-    @Test fun ownerAppearingDuringLegacyReadInvalidatesObservation() {
+    @Test fun unqueriedOwnerAppearanceDoesNotReplaceBoundLegacyReceipts() {
+        useLegacyVersion()
         Fixture.onCall = { op, _ -> if (op == "helper") Fixture.owner = owner() }
-        assertInvalid(UltraEnvironmentUpgrade.readFacts(context))
+        val facts = UltraEnvironmentUpgrade.readFacts(context)
+        assertTrue(facts.running); assertFalse(facts.readUnknown)
+        assertFalse(Fixture.calls.contains("owner"))
+        assertNotNull(Fixture.clients.single { it.first == "state" }.second.legacyCredentialFingerprint)
     }
-    @Test fun ownerChangingDuringReadInvalidatesObservation() {
+    @Test fun unqueriedOwnerChangeDoesNotReplaceBoundModernReceipts() {
         setOwner()
         Fixture.onCall = { op, _ -> if (op == "helper") Fixture.owner = owner().copy(epoch = 8) }
-        assertInvalid(UltraEnvironmentUpgrade.readFacts(context))
+        val facts = UltraEnvironmentUpgrade.readFacts(context)
+        assertTrue(facts.running); assertFalse(facts.readUnknown)
+        assertFalse(Fixture.calls.contains("owner"))
+        assertTrue(Fixture.clients.all { it.second.legacyCredentialFingerprint == null })
     }
-    @Test fun quiesceStartingAtFinalOwnerRecheckInvalidatesFacts() {
-        var ownerReads = 0
-        Fixture.onCall = { op, _ -> if (op == "owner" && ++ownerReads == 2)
+    @Test fun quiesceStartingDuringTheActualReadInvalidatesFacts() {
+        Fixture.onCall = { op, _ -> if (op == "helper")
             dev.maplesu.manager.workmode.superuser.LiteImplantQuiesceGate.blocked = true }
         assertInvalid(UltraEnvironmentUpgrade.readFacts(context))
     }
@@ -119,41 +132,52 @@ class LegacyUpgradeRegression {
             assertInvalid(UltraEnvironmentUpgrade.readFacts(context))
         }
     }
-    @Test fun legacySubmitReusesOneClientForFactsAndInstaller() {
+    @Test fun explicitLegacyMigrationReusesItsVersionClientForTheSingleSubmission() {
+        useLegacyVersion()
         assertEquals(UltraEnvironmentUpgrade.Result.SUBMITTED, UltraEnvironmentUpgrade.upgrade(context))
-        val used = Fixture.clients.filter { it.first in setOf("state", "installed-version", "sdk-version", "helper", "install") }
-        assertEquals(setOf("state", "installed-version", "sdk-version", "helper", "install"), used.map { it.first }.toSet())
-        assertTrue(used.all { it.second === used.first().second })
-        assertTrue(used.all { it.second.legacyCredentialFingerprint != null })
+        val submitted = Fixture.clients.single { it.first == "install" }.second
+        val selectedVersion = Fixture.clients.first { it.first == "installed-version" && it.second.legacyCredentialFingerprint != null }.second
+        assertSame(selectedVersion, submitted); assertNotNull(submitted.legacyCredentialFingerprint)
+        assertNull(Fixture.clients.first { it.first == "installed-version" }.second.legacyCredentialFingerprint)
+        assertFalse(Fixture.calls.takeWhile { it != "install" }.any { it in setOf("state", "helper", "owner", "refresh") })
+        assertEquals(1, Fixture.calls.count { it == "install" })
         assertEquals("boot-1", marker())
     }
-    @Test fun ownerSubmitReusesOneClient() {
+    @Test fun modernSubmissionUsesItsCapturedClientAndPublishesThroughModernReadback() {
         setOwner()
         assertEquals(UltraEnvironmentUpgrade.Result.SUBMITTED, UltraEnvironmentUpgrade.upgrade(context))
-        val used = Fixture.clients
-        assertTrue(used.all { it.second === used.first().second })
-        assertTrue(used.all { it.second.legacyCredentialFingerprint == null })
+        val submitted = Fixture.clients.single { it.first == "install" }.second
+        assertSame(Fixture.clients.first { it.first == "installed-version" }.second, submitted)
+        assertTrue(Fixture.clients.all { it.second.legacyCredentialFingerprint == null })
+        assertTrue(Fixture.calls.lastIndexOf("installed-version") > Fixture.calls.indexOf("install"))
+        assertEquals(1, Fixture.calls.count { it == "install" })
     }
-    @Test fun explicitLegacyFaultRepairReusesTheSameCapturedClient() {
+    @Test fun explicitLegacyFaultRepairSubmitsWithoutAHealthAdmissionRead() {
+        useLegacyVersion()
         Fixture.state = "Fault"; Fixture.probeState = UltraEnvironmentProbe.State.Fault
         assertEquals(UltraEnvironmentUpgrade.Result.SUBMITTED, UltraEnvironmentUpgrade.repairEnvironment(context))
-        val used = Fixture.clients
-        assertTrue(used.any { it.first == "state" }); assertTrue(used.any { it.first == "install" })
-        assertTrue(used.all { it.second === used.first().second })
+        val submitted = Fixture.clients.single { it.first == "install" }.second
+        assertNotNull(submitted.legacyCredentialFingerprint)
+        assertSame(Fixture.clients.first { it.first == "installed-version" && it.second.legacyCredentialFingerprint != null }.second, submitted)
+        assertFalse(Fixture.calls.takeWhile { it != "install" }.any { it in setOf("state", "helper", "owner", "refresh") })
     }
     @Test fun changedIdentityBeforeSubmitNeverWritesOrMarks() {
-        Fixture.onCall = { op, _ -> if (op == "helper") prefs.edit().putBoolean("keyVerified", false).commit() }
+        useLegacyVersion()
+        Fixture.onCall = { op, client -> if (op == "installed-version" && client.legacyCredentialFingerprint != null)
+            prefs.edit().putBoolean("keyVerified", false).commit() }
         assertEquals(UltraEnvironmentUpgrade.Result.REFUSED, UltraEnvironmentUpgrade.upgrade(context))
         assertFalse(Fixture.calls.contains("install")); assertNull(marker())
     }
-    @Test fun ownerAppearingBeforeSubmitNeverWrites() {
-        Fixture.onCall = { op, _ -> if (op == "helper") Fixture.owner = owner() }
-        assertEquals(UltraEnvironmentUpgrade.Result.REFUSED, UltraEnvironmentUpgrade.upgrade(context))
-        assertFalse(Fixture.calls.contains("install")); assertNull(marker())
+    @Test fun cachedOwnerAppearanceBeforeSubmitDoesNotBlockTheActualSdkRequest() {
+        Fixture.onCall = { op, _ -> if (op == "installed-version") setOwner() }
+        assertEquals(UltraEnvironmentUpgrade.Result.SUBMITTED, UltraEnvironmentUpgrade.upgrade(context))
+        assertEquals(1, Fixture.calls.count { it == "install" }); assertEquals("boot-1", marker())
+        assertFalse(Fixture.calls.contains("owner"))
+        assertTrue(Fixture.clients.all { it.second.legacyCredentialFingerprint == null })
     }
     @Test fun changedActivationBeforeSubmitNeverWrites() {
         setOwner()
-        Fixture.onCall = { op, _ -> if (op == "helper") ModeRuntime.activation = ModeActivation.Active(WorkMode.LITE) }
+        Fixture.onCall = { op, _ -> if (op == "installed-version") ModeRuntime.activation = ModeActivation.Active(WorkMode.LITE) }
         assertEquals(UltraEnvironmentUpgrade.Result.REFUSED, UltraEnvironmentUpgrade.upgrade(context))
         assertFalse(Fixture.calls.contains("install")); assertNull(marker())
     }

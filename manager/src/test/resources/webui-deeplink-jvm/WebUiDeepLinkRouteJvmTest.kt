@@ -20,6 +20,7 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.util.Properties
+import dev.maplesu.manager.runtime.ultra.UltraSdkUpgradeRequirement
 
 /** Runs the complete production dispatcher; Android, Compose and the SDK boundary are fixtures. */
 class WebUiDeepLinkRouteJvmTest {
@@ -39,6 +40,8 @@ class WebUiDeepLinkRouteJvmTest {
         Toast.messages.clear()
         LiteWebProxyBase.url = null
         LiteWebProxyBase.calls = 0
+        LiteWebProxyBase.afterRead = null
+        UltraSdkUpgradeRequirement.required = false
     }
 
     private fun dispatch(id: String, token: String? = "fixture-token", scheme: String = "ksu") {
@@ -63,6 +66,34 @@ class WebUiDeepLinkRouteJvmTest {
     private fun dispatchBrowserLink(name: String) {
         val intent = Intent.parseUri(browserLink(name), Intent.URI_INTENT_SCHEME)
         dispatchUri(requireNotNull(intent.data))
+    }
+
+    @Test fun confirmedOldSdkReturnsInteractiveDeepLinksToTheUpgradeHome() {
+        UltraSdkUpgradeRequirement.required = true
+        dispatch(nativeId)
+        assertTrue(ModuleWebUiLauncher.calls.isEmpty())
+        assertTrue(context.activities.isEmpty())
+        assertEquals(listOf(Route.Main), LocalNavigator.current.backStack)
+    }
+
+    @Test fun anOldSdkIntentIsConsumedAndNeverReplayedAfterUpgrade() {
+        UltraSdkUpgradeRequirement.required = true
+        dispatch(nativeId)
+        UltraSdkUpgradeRequirement.required = false
+        val empty = Channel<Intent>(1).also { it.close() }
+        IntentDispatcher(empty)
+        assertTrue(ModuleWebUiLauncher.calls.isEmpty())
+        assertTrue(context.activities.isEmpty())
+    }
+
+    @Test fun legacyDetectionDuringTokenReadPreventsWebUiDispatch() {
+        LiteWebProxyBase.url = "http://127.0.0.1:18427/x7k9f/${"a".repeat(64)}/"
+        LiteWebProxyBase.afterRead = { UltraSdkUpgradeRequirement.required = true }
+        dispatchBrowserLink("native")
+        assertEquals(1, LiteWebProxyBase.calls)
+        assertTrue(ModuleWebUiLauncher.calls.isEmpty())
+        assertTrue(context.activities.isEmpty())
+        assertEquals(listOf(Route.Main), LocalNavigator.current.backStack)
     }
 
     @Test fun realLiteWebLinksTargetOnlyTheManagerPackage() {

@@ -1,5 +1,8 @@
 package com.maplesu.core.ui.webui
 
+import com.maplesu.core.ui.navigation3.observeSdkUpgradeRequirement
+import com.maplesu.core.ui.navigation3.redirectToSdkUpgrade
+
 import android.annotation.SuppressLint
 import android.animation.ValueAnimator
 import android.content.Intent
@@ -145,6 +148,7 @@ class ModuleWebUIActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (observeSdkUpgradeRequirement()) return
         t3.attach(t3Owner)
         lifecycleScope.launch {
             t3.secondsRemaining.collect { seconds ->
@@ -165,6 +169,7 @@ class ModuleWebUIActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (redirectToSdkUpgrade()) return
         webView?.let(::releaseWebView) ?: pageState.dispose(this)
         backCallback?.remove()
         backCallback = null

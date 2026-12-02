@@ -3,6 +3,7 @@ package dev.maplesu.manager.runtime.ultra
 import dev.maplesu.manager.workmode.*
 import dev.maplesu.manager.workmode.detect.*
 import dev.maplesu.manager.runtime.PageReadDeadline
+import com.maplesu.core.ui.viewmodel.HomeRefreshSingleFlight
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -15,12 +16,22 @@ class HomePresenceSessionTest {
     private fun outcome(verdict: EnvironmentVerdict = EnvironmentVerdict.UNKNOWN, detail: String = "PROBE_FAILED:CHANNEL_REPLY_UNKNOWN") =
         EnvironmentCheckOutcome(verdict, null, null, EnvironmentCheckTrigger.NO_STATE, detail, "boot-current", 1)
 
-    @Test fun oneAutomaticSessionContinuesPastThreeUnknownsAndSettlesAtTheFifthRead() = runBlocking {
+    @Test fun oneAutomaticSessionStopsAfterTheInitialReadAndThreeSilentRetries() = runBlocking {
         var reads = 0
         val absent = outcome(EnvironmentVerdict.NOT_INSTALLED, "KSU_PROBE_NEGATIVE")
         val session = HomePresenceSessionHarness { if (++reads <= 4) outcome() else absent }
         val result = session.readWithinDeadline(2_000)
-        assertEquals(5, reads)
+        assertEquals(4, reads)
+        assertEquals(EnvironmentVerdict.UNKNOWN, result?.verdict)
+        assertEquals("PROBE_FAILED:CHANNEL_REPLY_UNKNOWN", result?.detail)
+    }
+
+    @Test fun aDecisiveThirdRetryIsStillReturnedWithoutAnotherRead() = runBlocking {
+        var reads = 0
+        val absent = outcome(EnvironmentVerdict.NOT_INSTALLED, "KSU_PROBE_NEGATIVE")
+        val session = HomePresenceSessionHarness { if (++reads <= 3) outcome() else absent }
+        val result = session.readWithinDeadline(2_000)
+        assertEquals(4, reads)
         assertSame(absent, result)
     }
 
@@ -97,30 +108,32 @@ class HomePresenceSessionTest {
         } finally { revision.value = previous }
     }
 
-    @Test fun simultaneousReadersShareTheCompletePresenceFlightWithoutOverlap() = runBlocking {
+    @Test fun repeatedRefreshesShareTheCompleteUnknownSessionWithoutOverlap() = runBlocking {
         val entered = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)
         val reads = AtomicInteger()
         val active = AtomicInteger()
         val maximum = AtomicInteger()
-        val absent = outcome(EnvironmentVerdict.NOT_INSTALLED)
+        val unknown = outcome()
         val session = HomePresenceSessionHarness {
             val now = active.incrementAndGet()
             maximum.updateAndGet { old -> maxOf(old, now) }
             try {
-                val number = reads.incrementAndGet()
-                if (number == 1) { entered.complete(Unit); check(release.await(1, TimeUnit.SECONDS)) }
-                if (number <= 4) outcome() else absent
+                if (reads.incrementAndGet() == 1) { entered.complete(Unit); check(release.await(1, TimeUnit.SECONDS)) }
+                unknown
             } finally { active.decrementAndGet() }
         }
-        val first = async(Dispatchers.Default) { session.readWithinDeadline(2_000) }
+        val flight = HomeRefreshSingleFlight()
+        val result = CompletableDeferred<EnvironmentCheckOutcome?>()
+        val first = flight.launch(this) { result.complete(session.readWithinDeadline(2_000)) }!!
         entered.await()
-        val second = async(Dispatchers.Default) { session.readWithinDeadline(2_000) }
-        delay(25)
+        repeat(8) {
+            assertNull(flight.launch(this) { session.readWithinDeadline(2_000) })
+        }
         release.countDown()
-        assertSame(absent, first.await())
-        assertSame(absent, second.await())
-        assertEquals(5, reads.get())
+        first.join()
+        assertSame(unknown, result.await())
+        assertEquals(4, reads.get())
         assertEquals(1, maximum.get())
     }
 

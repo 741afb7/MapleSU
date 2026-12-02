@@ -150,7 +150,7 @@ fun InstallScreen(
     val selectionsLocked = !InstallTargetModePolicy.selectable(
         installRunning = installInFlight,
         switchRunning = WorkModeSwitchSession.executing,
-    ) || moduleChoice.show || moduleChoice.busy || carrierLoading
+    ) || moduleChoice.show || moduleChoice.busy
 
     // 设备当前运行内核：步骤 ③ 的"当前 boot"来源直接用它的 release（不开 root）。
     var deviceKernelRelease by remember { mutableStateOf<String?>(null) }
@@ -311,7 +311,7 @@ fun InstallScreen(
 
     val onInstall = onInstall@{
         // UI 尚未重组时也拦住连点，以及其他入口刚发起的切换。
-        if (!pageResumed || installInFlight || carrierLoading || WorkModeSwitchSession.executing) return@onInstall
+        if (!pageResumed || installInFlight || WorkModeSwitchSession.executing) return@onInstall
         if (moduleChoice.show || moduleChoice.busy) return@onInstall
         val method = installMethod ?: return@onInstall
         if (method == InstallMethod.DirectInstall && directInstallSuppressed) return@onInstall

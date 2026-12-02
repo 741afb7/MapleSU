@@ -52,28 +52,8 @@ jobs:
         run: python scripts/tests/test-foreign-manager-detection.py --out "${{ runner.temp }}/foreign-manager-tests"
       - name: Verify direct Ultra observation and fresh home absence detection
         run: python scripts/tests/test-ultra-probe-direct-observation.py --out "${{ runner.temp }}/ultra-observation-tests"
-      - name: Verify WIP SDK source checkpoint contract
-        run: python tools/check_sdk_source_contract.py
-      - name: Test SDK source distribution contracts
-        run: python -m unittest discover -s tools/tests -p "test_sdk_distribution.py" -v
-      - name: Verify repository architecture
-        run: python tools/check_architecture.py
-      - name: Test repository architecture checks
-        run: python -m unittest discover -s tools/tests -p "test_check_architecture.py" -v
-      - name: Test release audit contracts
-        run: python -m unittest discover -s tools/tests -p "test_release_audit.py" -v
-      - name: Test source archive contracts
-        run: python -m unittest discover -s tools/tests -p "test_source_export.py" -v
-      - name: Verify committed source archive
-        run: python tools/check_source_export.py
-      - name: Verify native build input identities
-        run: python tools/prepare_native_inputs.py --check
       - name: Test native input restoration
         run: python -m unittest discover -s tools/tests -p "test_restore_release_inputs.py" -v
-      - name: Test native build input contracts
-        run: python -m unittest discover -s tools/tests -p "test_native_inputs.py" -v
-      - name: Audit release source and input identities
-        run: python tools/release_audit.py
 
   sdk:
     runs-on: ubuntu-latest

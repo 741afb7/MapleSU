@@ -29,6 +29,7 @@ import com.maplesu.core.ui.navigation3.Route
 import com.maplesu.core.ui.viewmodel.HomeViewModel
 import dev.maplesu.manager.jailbreak.JailbreakSelectionDialog
 import dev.maplesu.manager.workmode.ui.WorkModeSwitchSheet
+import dev.maplesu.manager.runtime.ultra.UltraSdkUpgradeRequirement
 
 @Composable
 fun HomePager(
@@ -40,6 +41,8 @@ fun HomePager(
     moduleEnabledCount: Int? = null,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val sdkUpgradeState by UltraSdkUpgradeRequirement.state.collectAsStateWithLifecycle()
+    val requiredSdkUpgrade = sdkUpgradeState?.takeIf { it === UltraSdkUpgradeRequirement.current() }
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
     val latestIsCurrentPage by rememberUpdatedState(isCurrentPage)
@@ -81,12 +84,12 @@ fun HomePager(
 
     // 隐藏生效/隐藏确认窗口内：**任何**管理器专属入口都不许出现（不只是状态卡）。
     val suppressEntries = entryFacts.hidden.suppressEntries
-    val workModeEntry = if (suppressEntries) {
+    val workModeEntry = if (suppressEntries || requiredSdkUpgrade != null) {
         dev.maplesu.manager.workmode.ui.WorkModeEntryPolicy.NONE
     } else {
         entryFacts.workModeEntry
     }
-    val workModeSwitch = if (suppressEntries) {
+    val workModeSwitch = if (suppressEntries || requiredSdkUpgrade != null) {
         HomeWorkModeSwitchState.HIDDEN
     } else {
         entryFacts.workModeSwitch
@@ -121,7 +124,9 @@ fun HomePager(
         panel = ultraEnvironment,
         installation = sdkInstallation,
         visible = !suppressEntries && displayState.environmentMode != dev.maplesu.manager.workmode.WorkMode.KSU,
+        required = requiredSdkUpgrade,
     )
+    val onRequiredSdkUpgrade: () -> Unit = { sdkNotice?.takeIf { it.enabled }?.onClick?.invoke() }
     val ultra = rememberUltraWordmarkState(
         visible = ultraVisible,
         foreground = isCurrentPage && navigator.current() in listOf(Route.Main, Route.Home),
@@ -130,17 +135,25 @@ fun HomePager(
     val actions = HomeActions(
         onInstallClick = { navigator.push(Route.Install) },
         onOpenUrl = uriHandler::openUri,
-        onJailbreakClick = { showJailbreakSelection = true },
+        onJailbreakClick = {
+            if (UltraSdkUpgradeRequirement.current() != null) onRequiredSdkUpgrade()
+            else showJailbreakSelection = true
+        },
         onEnvironmentRetry = {
             viewModel.refresh()
             ultraEnvironment.refresh()
         },
         onOpenEnvironmentSettings = {
-            UltraComponentDiagnosticRequests.open(displayState.ultraComponentDiagnostic)
-            if (Route.Settings in navigator.backStack) navigator.popUntil { it == Route.Settings }
-            else navigator.push(Route.Settings)
+            if (UltraSdkUpgradeRequirement.current() != null) onRequiredSdkUpgrade() else {
+                UltraComponentDiagnosticRequests.open(displayState.ultraComponentDiagnostic)
+                if (Route.Settings in navigator.backStack) navigator.popUntil { it == Route.Settings }
+                else navigator.push(Route.Settings)
+            }
         },
-        onManageModules = { navigator.push(Route.Module) },
+        onManageModules = {
+            if (UltraSdkUpgradeRequirement.current() != null) onRequiredSdkUpgrade()
+            else navigator.push(Route.Module)
+        },
         onFeedbackClick = { openFeedbackInBrowser(context) },
     )
     // 唯一落点：工作模式选择框（WorkModeNavigation.Destination.SWITCH_SHEET）。
@@ -149,7 +162,9 @@ fun HomePager(
     val jailbreakModeTitle = stringResource(R.string.work_mode_switch_button)
     val jailbreakModeMessage = stringResource(R.string.work_mode_jailbreak_blocked)
     val onOpenWorkMode: () -> Unit = {
-        if (workModeSwitch.blocked == HomeWorkModeSwitchBlock.JAILBREAK_ACTIVE) {
+        if (UltraSdkUpgradeRequirement.current() != null) {
+            onRequiredSdkUpgrade()
+        } else if (workModeSwitch.blocked == HomeWorkModeSwitchBlock.JAILBREAK_ACTIVE) {
             jailbreakModeDialog.show(jailbreakModeTitle, jailbreakModeMessage)
         } else if (workModeSwitch.enabled) {
             showWorkModeSheet = true
@@ -159,7 +174,7 @@ fun HomePager(
     // W20/W21 外部 Root 迁移入口：有 root、未识别本机模式且非安全模式时显示；
     // 隐身时 HomeUiState 已被 asStealthKernelNotReady 归一化 ⇒ 条件自然为 false（00 §3.8 隐身互斥）。
 
-    if (showJailbreakSelection) {
+    if (showJailbreakSelection && requiredSdkUpgrade == null) {
         JailbreakSelectionDialog(onDismiss = { showJailbreakSelection = false },
             onActivated = viewModel::refreshAfterJailbreak)
     }

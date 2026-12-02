@@ -38,13 +38,25 @@ def main():
     upgrade = base / "dev/maplesu/manager/runtime/ultra"
     settings = base / "com/maplesu/core/ui/screen/settings/UltraEnvironmentSettings.kt"
     ksu = base / "com/maplesu/core/ui/util/KsuCli.kt"
-    source_files = [upgrade / n for n in ("UltraEnvironmentUpgrade.kt", "UltraEnvironmentUpgradePolicy.kt", "UltraLegacyCredential.kt")]
+    sdk_session = upgrade / "UltraSdkSession.kt"
+    source_files = [upgrade / n for n in ("UltraEnvironmentUpgrade.kt", "UltraEnvironmentUpgradePolicy.kt", "UltraLegacyCredential.kt", "UltraSdkUpgradeRequirement.kt")]
     source_files += [p for p in sorted(fixtures.glob("*.kt")) if p.name != "LegacyUpgradeRegression.kt"]
     tests = ROOT / "manager/src/test/resources/ultra-restore-jvm/UltraRestoreFullInstallTest.kt"
     wiring = ROOT / "manager/src/test/java/com/maplesu/core/ui/screen/settings/UltraFreshKernelRepairUiWiringTest.kt"
     source_files += [tests, wiring]
-    inputs = source_files + [settings, ksu, Path(__file__)]
+    inputs = source_files + [settings, ksu, sdk_session, Path(__file__)]
     digests = {str(p.relative_to(ROOT)).replace("\\", "/"): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
+    fixture_source = fixtures / "Fixtures.kt"
+    fixture_text = fixture_source.read_text(encoding="utf-8-sig")
+    fixture_text = fixture_text.replace(
+        function(fixture_text, "object UltraSdkCredentials"),
+        function(sdk_session.read_text(encoding="utf-8-sig"), "internal object UltraSdkCredentials"),
+    )
+    fixture_text = fixture_text.replace("package dev.maplesu.manager.runtime.ultra",
+        "package dev.maplesu.manager.runtime.ultra\nimport dev.maplesu.manager.runtime.HookRootExecutor", 1)
+    current_fixture = out / "Fixtures.kt"
+    current_fixture.write_text(fixture_text, encoding="utf-8")
+    compiled_source_files = [current_fixture if path == fixture_source else path for path in source_files]
     entry = ksu.read_text(encoding="utf-8-sig")
     entry = entry[entry.index("internal fun installUltraKernelUpdate("):entry.index("/** A builder can stop before any write")]
     generated = out / "KernelUpgradeEntry.kt"
@@ -71,11 +83,12 @@ private var pendingConfirmation: (() -> Unit)? = null
 class Dialog(private val onConfirm: () -> Unit) { fun showConfirm(title: String, content: String, confirm: String) { pendingConfirmation = onConfirm } }
 fun rememberConfirmDialog(onConfirm: () -> Unit) = Dialog(onConfirm)
 fun environmentRepairActionFailure(error: Exception, completed: Boolean) = error.toString()
+object OperationErrors { fun report(location: String, message: String) {} }
 class UltraEnvironmentPanel(val context: Context, var recoveryAction: UltraEnvironmentRecoveryAction) {
  var busy = false
  var diagnosticsOnly = false
  var actionFailureDetail: String? = null
- fun runAction(block: suspend () -> String) { runBlocking { block() } }
+ fun runAction(location: String, block: suspend () -> String) { runBlocking { block() } }
  fun readFacts() = Unit
  fun applyFacts(facts: Unit) {}
 ''' + panel_method + "\n}\n" + confirm + '''
@@ -94,7 +107,7 @@ fun confirmRecovery(panel: UltraEnvironmentPanel) { openRecovery(panel); confirm
     cp = os.pathsep.join(map(str, [classes, *deps]))
     commands = [("compile", [str(java), "-Xmx256m", "-cp", os.pathsep.join(map(str, [compiler, *deps])),
         "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-nowarn", "-jvm-target", "21",
-        "-classpath", cp, "-d", str(classes), *map(str, [*source_files, generated, ui])]),
+        "-classpath", cp, "-d", str(classes), *map(str, [*compiled_source_files, generated, ui])]),
         ("test", [str(java), "-Xmx128m", "-cp", cp, "org.junit.runner.JUnitCore",
             "dev.maplesu.manager.runtime.ultra.UltraRestoreFullInstallTest",
             "com.maplesu.core.ui.screen.settings.UltraFreshKernelRepairUiWiringTest"])]
@@ -113,7 +126,7 @@ fun confirmRecovery(panel: UltraEnvironmentPanel) { openRecovery(panel); confirm
     passed = len(steps) == 2 and all(s["exitCode"] == 0 for s in steps) and stable
     receipt = dict(passed=passed, utc=datetime.now(timezone.utc).isoformat(), sourceSha256=digests,
         inputsUnchanged=stable, tests=int(count[1]) if count else None, commands=steps,
-        scope="Complete production Upgrade; exact production Settings repair method and confirmation function; Android/SDK/readback boundaries are fixtures. No device acceptance.")
+        scope="Complete production Upgrade; exact production SDK credential lifecycle, Settings repair method and confirmation function; Android/SDK/readback boundaries are fixtures. No device acceptance.")
     (out / "RESULT.json").write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return 0 if passed else 1
 

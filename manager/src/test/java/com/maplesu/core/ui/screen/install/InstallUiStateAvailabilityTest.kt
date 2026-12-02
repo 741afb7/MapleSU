@@ -116,8 +116,17 @@ class InstallUiStateAvailabilityTest {
     fun currentPartitionRespectsThePageLifecycleAndSourceSelection() {
         assertFalse(state(directAccessReady = false).hasInstallSource)
         assertFalse(state(directAccessReady = false).canInstall)
-        assertFalse(state(sourceLoading = true).hasInstallSource)
-        assertFalse(state(sourceLoading = true).canInstall)
+    }
+
+    @Test
+    fun carrierObservationDoesNotBlockAnExplicitInstall() {
+        for (mode in InstallTargetMode.entries) {
+            val selected = state(mode = mode, sourceLoading = true)
+            assertTrue(selected.hasInstallSource)
+            assertTrue(selected.canInstall)
+            assertFalse(selected.copy(targetSelectable = false).canInstall)
+            assertFalse(selected.copy(directAccessReady = false).canInstall)
+        }
     }
 
     @Test

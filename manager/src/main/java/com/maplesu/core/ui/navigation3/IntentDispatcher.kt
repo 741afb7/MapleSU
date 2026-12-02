@@ -32,6 +32,7 @@ import com.maplesu.core.ui.webui.WebUIActivity
 import dev.maplesu.manager.modules.ModuleWebUiLauncher
 import dev.maplesu.manager.liteweb.LiteWebProxyBase
 import dev.maplesu.manager.liteweb.LiteWebToken
+import dev.maplesu.manager.runtime.ultra.UltraSdkUpgradeRequirement
 
 private const val SCHEME_KSU = "ksu"
 private const val HOST_ACTION = "action"
@@ -190,6 +191,10 @@ fun IntentDispatcher(intentChannel: ReceiveChannel<Intent>) {
     //   (模块快捷方式不受影响:它们用的是显式 Intent(Intent(context, MainActivity::class.java)),
     //    不经过清单过滤器。)
     CollectIntentChannel(intentChannel) { intent ->
+        if (UltraSdkUpgradeRequirement.current() != null) {
+            navigator.returnToSdkUpgrade()
+            return@CollectIntentChannel
+        }
         val themeUris = when (intent.action) {
             Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
             Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
@@ -253,6 +258,10 @@ fun IntentDispatcher(intentChannel: ReceiveChannel<Intent>) {
                 val approved = pendingWebUiOpen.consume() ?: return@CollectIntentChannel
                 if (!WebUiOpenPolicy.mayNavigate(approved)) return@CollectIntentChannel
                 val moduleId = approved.moduleId.orEmpty()
+                if (UltraSdkUpgradeRequirement.current() != null) {
+                    navigator.returnToSdkUpgrade()
+                    return@CollectIntentChannel
+                }
                 if (ModuleWebUiLauncher.isUltraModuleId(moduleId)) {
                     val failure = ModuleWebUiLauncher.openDetailed(context, moduleId, WebUiOpenOrigin.DEEP_LINK)
                     if (failure != null) {

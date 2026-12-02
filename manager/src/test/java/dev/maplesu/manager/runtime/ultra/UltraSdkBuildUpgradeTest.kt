@@ -2,11 +2,6 @@
 package dev.maplesu.manager.runtime.ultra
 
 import java.io.File
-import dev.maplesu.manager.installer.InstallSourceKind
-import dev.maplesu.manager.installer.InstallTargetMode
-import dev.maplesu.manager.installer.UltraDirectInstallPolicy
-import dev.maplesu.manager.installer.UltraDirectInstallRequest
-import dev.maplesu.manager.workmode.WorkMode
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -48,23 +43,14 @@ class UltraSdkBuildUpgradeTest {
 
     private fun decide(facts: UltraEnvFacts) = UltraEnvUpgradePolicy.decide(facts)
 
-    @Test fun directInstallBuildUpdateUsesActualInstallerAndRequiresIdentityReadback() {
+    @Test fun explicitSdkBuildUpdateUsesActualInstallerAndRequiresIdentityReadback() {
         for (verified in listOf(true, false)) {
             val port = FakePort()
             val persisted = mutableListOf<InstalledIdentity>()
-            val result = UltraDirectInstallPolicy.dispatch(
-                UltraDirectInstallRequest(WorkMode.LITE, InstallTargetMode.ULTRA,
-                    InstallSourceKind.CURRENT_PARTITION, "boot"),
-                facts = { sameUpstreamNewBuild },
-                upgrade = {
-                    UltraEnvironmentUpgrade.resultOf(UltraEnvironmentInstaller.install(port,
-                        UltraEnvironmentInstaller.Intent.UpgradeToBundledBuild,
-                        attachments(verification = IdentityVerification(verified,
-                            if (verified) null else "HELPER_MISMATCH", newBuild), persisted = persisted)))
-                },
-                unavailable = { error("unexpected pending update") },
-                patchBoot = { error("ULTRA_KERNEL_GENERATE_SITE:HOOK_ENTRY_UNSUPPORTED:do_execveat_common") },
-            )
+            val result = UltraEnvironmentUpgrade.resultOf(UltraEnvironmentInstaller.install(port,
+                UltraEnvironmentInstaller.Intent.UpgradeToBundledBuild,
+                attachments(verification = IdentityVerification(verified,
+                    if (verified) null else "HELPER_MISMATCH", newBuild), persisted = persisted)))
             assertEquals(if (verified) UltraEnvironmentUpgrade.Result.SUBMITTED else UltraEnvironmentUpgrade.Result.FAILED, result)
             assertEquals(1, port.installEnvironmentCalls)
             assertEquals(if (verified) 1 else 0, persisted.size)

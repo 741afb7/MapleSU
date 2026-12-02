@@ -174,15 +174,19 @@ object UltraEnvironmentInstaller {
             else -> null
         }
         val scopedClient = client.scoped { checkScope() == null }
+        val legacyUpgrade = intent == Intent.UpgradeToBundledBuild && client.legacyCredentialFingerprint != null
+        val readbackClient = if (legacyUpgrade) UltraSdkCredentials.client(context).scoped { checkScope() == null }
+            else scopedClient
         return install(
             port = portOf(scopedClient, intent),
             intent = intent,
             attachments = Attachments(
-                whitelist = { UltraSelfWhitelist.onEnvironmentInstalled(context, scopedClient) { checkScope() == null } },
+                whitelist = { UltraSelfWhitelist.onEnvironmentInstalled(context, readbackClient) { checkScope() == null } },
                 verify = {
+                    if (legacyUpgrade) UltraEnvironmentProbe.observeFresh(context)
                     UltraInstalledIdentityProbe.readAndVerify(
                         context,
-                        scopedClient,
+                        readbackClient,
                     )
                 },
                 persist = { identity ->
@@ -197,7 +201,7 @@ object UltraEnvironmentInstaller {
                 scopeFailure = ::checkScope,
                 initializeAuthority = {
                     val current = { checkScope() == null }
-                    val scope = UltraAuthorization.Scope(scopedClient, current, current)
+                    val scope = UltraAuthorization.Scope(readbackClient, current, current)
                     val initialized = dev.maplesu.manager.runtime.authorization.SuperuserControl
                         .initializeForInstallationIfAbsent(context, scope)
                     val migrated = if (initialized.succeeded && current())

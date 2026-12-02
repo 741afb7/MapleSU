@@ -92,7 +92,7 @@ class InstallScreenLoadingContractTest {
     fun pageResumeDoesNotPreparePartitionsAndPauseCancelsItsOwnReads() {
         val source = screen()
         val effect = source.substringAfter("LifecycleResumeEffect(context, detectionRevision, hiddenRevision) {")
-            .substringBefore("val selectFileTip")
+            .substringBefore("LaunchedEffect(context, pageResumed, installMethod, sourceRequest, installInFlight, targetMode)")
         assertFalse(effect.contains("StockInstallPreflight"))
         assertFalse(effect.contains("observeBootChain"))
         assertFalse(effect.contains("installedCarrierPartition"))
@@ -110,6 +110,8 @@ class InstallScreenLoadingContractTest {
     @Test
     fun actionGuardsRecheckPendingBeforeStartingTheTransaction() {
         val source = screen()
+        val selections = source.substringAfter("val selectionsLocked =").substringBefore("var deviceKernelRelease")
+        assertFalse("载体观察只作提示，不锁住已选操作", selections.contains("|| carrierLoading"))
         val action = source.substringAfter("val onInstall = onInstall@{").substringBefore("val selectImageLauncher")
         assertTrue(action.contains("if (!pageResumed || installInFlight || WorkModeSwitchSession.executing) return@onInstall"))
         assertTrue(action.contains("installMethodOptions.none { it::class == method::class }"))

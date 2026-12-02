@@ -22,6 +22,14 @@ class MainNavigationPolicyTest {
         hiddenConfirming = confirming,
     )
 
+    @Test fun aConfirmedOlderSdkAlwaysKeepsBusinessPagesLockedToHome() {
+        assertTrue(MainNavigationPolicy.isHomeOnly(
+            hasInstalledVersion = true, liteInstalled = true, isGkiKernel = false,
+            litePending = true, hiddenMasking = false, hiddenConfirming = true,
+            sdkUpgradeRequired = true,
+        ))
+    }
+
     @Test fun settledUninstalledKernelShowsOnlyHome() {
         assertTrue(homeOnly())
     }

@@ -118,6 +118,10 @@ data class HomeUiState(
     val environmentUnknown: Boolean
         get() = displayEnvironmentMode == null && !environmentConfirmedAbsent
 
+    /** A finished silent session offers installation without changing its Unknown receipt. */
+    val showEnvironmentUnknown: Boolean
+        get() = environmentUnknown && (environmentChecking || litePending)
+
     val environmentNeedsConfirmation: Boolean
         get() = environmentUnknown && !environmentChecking && !litePending
 

@@ -94,15 +94,21 @@ class UltraRestoreFullInstallTest {
         assertEquals("boot-1", saved("fullInstallCarrierBoot")); assertHistory()
     }
 
-    @Test fun confirmationStopsWhenThePanelBecomesBusyOrDiagnostic() {
-        for (diagnostic in listOf(false, true)) {
-            Fixture.reset()
-            val panel = UltraEnvironmentPanel(context, UltraEnvironmentRecoveryAction.RESTORE)
-            openRecovery(panel)
-            if (diagnostic) panel.diagnosticsOnly = true else panel.busy = true
-            confirmPendingRecovery()
-            assertTrue(Fixture.calls.isEmpty())
-        }
+    @Test fun confirmationStopsWhenThePanelBecomesBusy() {
+        val panel = UltraEnvironmentPanel(context, UltraEnvironmentRecoveryAction.RESTORE)
+        openRecovery(panel)
+        panel.busy = true
+        confirmPendingRecovery()
+        assertTrue(Fixture.calls.isEmpty())
+    }
+
+    @Test fun diagnosticFactsDoNotBlockTheSelectedRecovery() {
+        val panel = UltraEnvironmentPanel(context, UltraEnvironmentRecoveryAction.RESTORE)
+        openRecovery(panel)
+        panel.diagnosticsOnly = true
+        confirmPendingRecovery()
+        assertEquals(1, Fixture.calls.count { it == "install" })
+        assertFalse(Fixture.calls.contains("kernel-install"))
     }
 
     @Test fun restoreWithOldUnknownAndWrittenCarrierResumesSdkInsteadOfFailedOldVerify() {
@@ -124,16 +130,19 @@ class UltraRestoreFullInstallTest {
         assertEquals("boot-2", saved("fullInstallEnvironmentBoot")); assertNoReplay()
     }
 
-    @Test fun repairRetainsItsOriginalKernelOnlyBehaviorAndOldMarkers() {
+    @Test fun repairUpdatesTheCarrierAndResumesTheSelectedFullInstall() {
         oldMarkers(); Fixture.kernelRequired = true
         confirm(UltraEnvironmentRecoveryAction.REPAIR)
         assertEquals(1, Fixture.calls.count { it == "kernel-install" })
         assertEquals("kernel_verified", saved("lastPhase"))
-        assertEquals("historic-carrier", saved("fullInstallCarrierBoot")); assertHistory()
-        assertNull(saved("fullInstallStage"))
-        nextBoot(); Fixture.verify = false
-        assertEquals(UltraEnvironmentUpgrade.Result.FAILED, UltraEnvironmentUpgrade.resumeFullInstall(context))
-        assertTrue(Fixture.calls.contains("verify")); assertNoReplay()
+        assertEquals("boot-1", saved("fullInstallCarrierBoot")); assertHistory()
+        assertEquals("INSTALL", saved("fullInstallStage"))
+        assertNull(UltraEnvironmentUpgrade.resumeFullInstall(context))
+        nextBoot()
+        assertEquals(UltraEnvironmentUpgrade.Result.SUBMITTED, UltraEnvironmentUpgrade.resumeFullInstall(context))
+        assertEquals(1, Fixture.calls.count { it == "install" })
+        assertFalse(Fixture.calls.contains("kernel-install"))
+        assertNull(saved("fullInstallCarrierBoot")); assertNull(saved("fullInstallEnvironmentBoot")); assertNull(saved("fullInstallStage"))
     }
 
     @Test fun historyWithoutANewSelectionOnlyVerifiesAndPreservesFailure() {
@@ -160,7 +169,7 @@ class UltraRestoreFullInstallTest {
     }
 
     @Test fun unknownCarrierReplyOnlyVerifiesOnAnotherBoot() {
-        oldMarkers(); Fixture.onKernelInstall = { error("CARRIER_REPLY_LOST") }
+        oldMarkers(); Fixture.kernelRequired = true; Fixture.onKernelInstall = { error("CARRIER_REPLY_LOST") }
         assertEquals(UltraEnvironmentUpgrade.Result.FAILED, UltraEnvironmentUpgrade.installBundled(context))
         assertEquals("boot-1", saved("submittedBootId")); assertHistory()
         nextBoot(); Fixture.verify = false
@@ -169,7 +178,7 @@ class UltraRestoreFullInstallTest {
     }
 
     @Test fun knownSdkFailureAfterCarrierDoesNotAutomaticallyRetryOrEraseOldUnknown() {
-        oldMarkers()
+        oldMarkers(); Fixture.kernelRequired = true
         assertEquals(UltraEnvironmentUpgrade.Result.SUBMITTED, UltraEnvironmentUpgrade.installBundled(context))
         nextBoot(); Fixture.outcome = UltraEnvironmentInstaller.Outcome(false, "ORIGINAL_SDK_FAILURE")
         assertEquals(UltraEnvironmentUpgrade.Result.FAILED, UltraEnvironmentUpgrade.resumeFullInstall(context))
@@ -201,7 +210,7 @@ class UltraRestoreFullInstallTest {
     }
 
     @Test fun successfulResumedSdkInstallConsumesAllCurrentIntent() {
-        oldMarkers()
+        oldMarkers(); Fixture.kernelRequired = true
         assertEquals(UltraEnvironmentUpgrade.Result.SUBMITTED, UltraEnvironmentUpgrade.installBundled(context))
         nextBoot()
         assertEquals(UltraEnvironmentUpgrade.Result.SUBMITTED, UltraEnvironmentUpgrade.resumeFullInstall(context))

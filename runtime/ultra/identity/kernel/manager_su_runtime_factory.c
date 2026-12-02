@@ -787,8 +787,13 @@ static int upload_entries(void)
                 sizeof(control))) return -EFAULT;
         if (control.entry_address != entry->target.entry || control.payload_entry != entry->payload)
             return -ESTALE;
-        error = msu_su_gate_build(gate, sizeof(gate), entry->gate, &control,
-            entry->original, entry->prefix, &written);
+        if (entry->target.syscall_frame &&
+            (entry->target.kind == MSU_SU_ACCESS || entry->target.kind == MSU_SU_STAT))
+            error = msu_su_syscall_gate_build(gate, sizeof(gate), entry->gate, &control,
+                entry->original, entry->prefix, entry->target.argument_register, &written);
+        else
+            error = msu_su_gate_build(gate, sizeof(gate), entry->gate, &control,
+                entry->original, entry->prefix, &written);
         runtime.last_operation = response;
         if (error) return error;
         error = msu_su_payload_build(payload, sizeof(payload), (unsigned long)msu_su_runtime_before,

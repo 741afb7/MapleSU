@@ -6,13 +6,19 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from native_toolchain import jdk_tool
 sys.path.insert(0, str(ROOT / "tools/specgen"))
 from specgen.product import cached_jar
+
+
+def replace_once(text, old, new):
+    assert text.count(old) == 1, old
+    return text.replace(old, new)
 
 
 def main():
@@ -24,8 +30,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     base = ROOT / "manager/src/main/java/dev/maplesu/manager/runtime/ultra"
     fixture = ROOT / "manager/src/test/resources/ultra-upgrade-jvm"
-    sources = [base / name for name in ("UltraEnvironmentUpgrade.kt", "UltraEnvironmentUpgradePolicy.kt", "UltraLegacyCredential.kt")]
-    sources += sorted(fixture.glob("*.kt"))
+    sources = [base / name for name in ("UltraEnvironmentUpgrade.kt", "UltraEnvironmentUpgradePolicy.kt", "UltraLegacyCredential.kt", "UltraSdkUpgradeRequirement.kt")]
+    sources += [path for path in sorted(fixture.glob("*.kt")) if path.name != "Fixtures.kt"]
     suites = ["dev.maplesu.manager.runtime.ultra.LegacyUpgradeRegression"]
     if args.recovery_verify:
         sources += [base / "UltraStartupWarmup.kt",
@@ -43,8 +49,35 @@ def main():
         "import dev.maplesu.manager.installer.InstallTargetMode\n" +
         "import java.io.File\n" +
         "import android.util.Log\nprivate const val TAG = \"fixture\"\n" + entry_source, encoding="utf-8")
-    inputs = sources + [Path(__file__), kernel_entry]
-    sources += [generated_entry]
+    fixture_path = fixture / "Fixtures.kt"
+    fixture_text = fixture_path.read_text(encoding="utf-8-sig")
+    fixture_text = replace_once(fixture_text, "    var stateOk = true", "    var stateOk = true\n    var modernVersionMissing = false")
+    fixture_text = replace_once(fixture_text, "        verify = true; moduleListOk", "        modernVersionMissing = false; verify = true; moduleListOk")
+    fixture_text = replace_once(fixture_text,
+        '    fun installedEnvironmentVersion() = invoke("installed-version", mapOf("version" to "5.2.1"))',
+        '''    fun installedEnvironmentVersion(): NativeReceipt {
+        val receipt = invoke("installed-version", mapOf("version" to "5.2.1"))
+        return if (Fixture.modernVersionMissing && legacyCredentialFingerprint == null && receipt.succeeded)
+            NativeReceipt("get_installed_maplesu_environment_version", false, "ERR_MODULE_NO_BOOT", -19998)
+        else receipt.copy(operation = "get_installed_maplesu_environment_version")
+    }''')
+    fixture_text = replace_once(fixture_text,
+        '    fun sdkVersion() = invoke("sdk-version", mapOf("version" to "5.2.1"))',
+        '    fun sdkVersion() = invoke("sdk-version", mapOf("version" to "5.2.1")).copy(operation = "get_sdk_version")')
+    fixture_text = replace_once(fixture_text,
+        "        val boot = Fixture.boot; val activation = ModeRuntime.activation; val owner = Fixture.snapshotOwner",
+        "        val boot = Fixture.boot; val activation = ModeRuntime.activation")
+    fixture_text = replace_once(fixture_text, "activation === ModeRuntime.activation && marker() && owner == Fixture.snapshotOwner",
+        "activation === ModeRuntime.activation && marker()")
+    fixture_text = replace_once(fixture_text, '''    fun client(context: Context): UltraRuntimeClient {
+        val current = captureOwnerMarker(context)
+        val record = if (Fixture.snapshotOwner == null) UltraLegacyCredential.read(context) else null
+        return (if (record == null) UltraRuntimeClient() else UltraRuntimeClient().withLegacyCredential(record)).scoped(current)
+    }''', "    fun client(context: Context): UltraRuntimeClient = UltraRuntimeClient()")
+    generated_fixture = out / "Fixtures.kt"
+    generated_fixture.write_text(fixture_text, encoding="utf-8")
+    inputs = sources + [fixture_path, Path(__file__), kernel_entry]
+    sources += [generated_entry, generated_fixture]
     initial = {str(path.relative_to(ROOT)).replace("\\", "/"): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}
     dependencies = [cached_jar(*coordinate) for coordinate in [
         ("org.jetbrains.kotlin", "kotlin-stdlib", "2.4.20"),
@@ -53,9 +86,7 @@ def main():
         ("junit", "junit", "4.13.2"), ("org.hamcrest", "hamcrest-core", "1.3"),
     ]]
     compiler = cached_jar("org.jetbrains.kotlin", "kotlin-compiler-embeddable", "2.4.20")
-    java = shutil.which("java")
-    if java is None:
-        raise RuntimeError("JAVA_REQUIRED")
+    java = str(jdk_tool("java"))
     classes = out / "classes"
     classes.mkdir(exist_ok=True)
     cp = os.pathsep.join(map(str, [classes, *dependencies]))

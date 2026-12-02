@@ -34,9 +34,6 @@ import dev.maplesu.manager.installer.InstallCommitOutcome
 import dev.maplesu.manager.installer.InstallerServiceClient
 import dev.maplesu.manager.installer.ImageRestorationKind
 import dev.maplesu.manager.installer.StockInstallFlow
-import dev.maplesu.manager.installer.UltraDirectEnvironmentUpgrade
-import dev.maplesu.manager.installer.UltraDirectInstallPolicy
-import dev.maplesu.manager.installer.UltraDirectInstallRequest
 import dev.maplesu.manager.installer.installerTaskResult
 import dev.maplesu.manager.workmode.ModeRuntime
 import dev.maplesu.manager.workmode.service.ModeSwitchRuntime
@@ -919,63 +916,6 @@ fun installBoot(
         dev.maplesu.manager.workmode.switch.ModeSwitchKmi.parse(release))
     val resolvedPartition = (partitionResolution as? dev.maplesu.manager.installer.InstallPartitionResolution.Ready)
         ?.partition?.wire ?: imageCarrier?.wire ?: partition
-    // This is an optional shortcut, never an installation precondition. Read the protected
-    // receipt first; only a same-target completed install needs a live digest observation.
-    val installedCarrier = if (bootUri == null && requestedTarget == InstallTargetMode.ULTRA &&
-        ModeRuntime.active == dev.maplesu.manager.workmode.WorkMode.LITE && !forceRepatch) {
-        try {
-            InstallerServiceClient.withService(ksuApp, persistent = true, rootTarget = requestedTarget) { service ->
-                val receipt = service.getBootInstall("")
-                if (receipt.getString("targetMode") != "LITE" || receipt.getString("operation") != "INSTALL" ||
-                    receipt.getString("partition") != resolvedPartition || receipt.getBoolean("operationActive") ||
-                    receipt.getString("state") !in setOf("REBOOT_REQUIRED", "REBOOT_REQUESTED", "BOOT_IMAGE_VERIFIED", "VERIFIED", "BOOT_VERIFIED")) null
-                else {
-                    val observed = InstallerServiceClient.decodeSnapshot(service.observeBootChain())
-                    resolvedPartition?.takeIf {
-                        val current = observed.partitions[it]
-                        current != null && receipt.getString("slotSuffix") == observed.slotSuffix &&
-                            receipt.getString("partitionSha256") == current.sha256
-                    }
-                }
-            }
-        } catch (error: Exception) {
-            dev.maplesu.manager.installer.rethrowInstallerCancellation(error)
-            Log.w(TAG, "Optional environment carrier verification failed; preparing installation", error)
-            null
-        }
-    } else null
-    val changesUltraCarrier = requestedTarget == InstallTargetMode.ULTRA &&
-        source == InstallSourceKind.CURRENT_PARTITION && resolvedPartition != null &&
-        installedCarrier != resolvedPartition
-    var directRequest = UltraDirectInstallRequest(
-        activeMode = ModeRuntime.active, target = requestedTarget, source = source, partition = resolvedPartition,
-        signing = lenovoSigning.enabled,
-        environmentWasRunning = source == InstallSourceKind.CURRENT_PARTITION &&
-            dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.isRunning(),
-        bootOptions = ota || lkm !is LkmSelection.KmiNone || allowShell || enableAdb ||
-            forceBackup || blockModules.isNotBlank(),
-        forceRepatch = forceRepatch || changesUltraCarrier,
-    )
-    if (variantId != null && UltraDirectInstallPolicy.eligible(directRequest)) {
-        directRequest = directRequest.copy(defaultKernel = variantId == "generated" ||
-            variantId == dev.maplesu.manager.ultrakernel.UltraKernelSpecGenerator().recipeId)
-    }
-    // Run before any native PRE, original-image recovery, or boot candidate generation.
-    val environmentResult = UltraDirectInstallPolicy.dispatch<FlashResult?>(
-        directRequest,
-        facts = { dev.maplesu.manager.runtime.ultra.UltraEnvironmentUpgrade.readFacts(ksuApp) },
-        upgrade = {
-            onStage(InstallStage.UPGRADING_ENVIRONMENT)
-            onStdout(ksuApp.getString(R.string.ultra_env_update_running))
-            UltraDirectEnvironmentUpgrade.install(ksuApp, installationTaskId)
-        },
-        unavailable = { decision ->
-            onStage(InstallStage.UPGRADING_ENVIRONMENT)
-            UltraDirectEnvironmentUpgrade.unavailable(ksuApp, installationTaskId, decision)
-        },
-        patchBoot = { null },
-    )
-    if (environmentResult != null) return environmentResult
     // 只有"安装页显式选了目标"或 Normal 路径才播报目标行：旧调用点（无 targetMode）的
     // Ultra 输出保持逐字节不变（既有 instrumentation 测试断言了 output 的首行/为空）。
     val announceTarget = targetMode != null || requestedTarget == InstallTargetMode.NORMAL
@@ -1001,7 +941,7 @@ fun installBoot(
                 "${targetDecision.code} ${targetDecision.detail}",
             )
             onStderr(message)
-            return FlashResult(78, message, false)
+            return FlashResult(78, message, false, installationSubmitted = false)
         }
 
         is InstallTargetDecision.Ready -> {
@@ -1033,7 +973,7 @@ fun installBoot(
                     if (policy !is dev.maplesu.manager.ksu.KsuInstallDecision.Allowed) {
                         val message = ksuApp.getString(R.string.install_image_required)
                         onStderr(message)
-                        return FlashResult(78, message, false, FlashOutcome.FAILED)
+                        return FlashResult(78, message, false, FlashOutcome.FAILED, installationSubmitted = false)
                     }
                     return installStockTarget(
                         requestedTarget, requireNotNull(targetDecision.partition), bootUri,
@@ -1055,7 +995,7 @@ fun installBoot(
         Log.w(TAG, "MAPLESU_INSTALL_REQUEST_UNSUPPORTED")
         val message = ksuApp.getString(R.string.install_image_required)
         onStderr(message)
-        return FlashResult(78, message, false)
+        return FlashResult(78, message, false, installationSubmitted = false)
     }
     // ══════════════════════════════════════════════════════════════════════
     // Ultra 只使用 Ultra 内核候选；用户选文件只导出，直接安装才进入写入事务。

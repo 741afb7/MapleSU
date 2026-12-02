@@ -1,32 +1,37 @@
 package dev.maplesu.manager.runtime.ultra
 
-import dev.maplesu.manager.installer.*
-import dev.maplesu.manager.workmode.WorkMode
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class UltraSdkFullUpgradeTest {
-    private val request = UltraDirectInstallRequest(WorkMode.LITE, InstallTargetMode.ULTRA,
-        InstallSourceKind.CURRENT_PARTITION, "boot", environmentWasRunning = true)
-
-    @Test fun explicitInstallDoesNotRequireOldVersionOrHelperRecords() {
-        for (facts in listOf(UltraEnvFacts(), UltraEnvFacts(readUnknown = true),
-            UltraEnvFacts(running = true, installedVersion = "5.2.1", bundledVersion = "5.2.1"))) {
-            var calls = 0
-            val result = UltraDirectInstallPolicy.dispatch(request, { facts },
-                { calls++; "INSTALL" }, { "UNAVAILABLE" }, { "PATCH" })
-            assertEquals("Explicit installation must reach the installer", "INSTALL", result)
-            assertEquals(1, calls)
+    @Test fun explicitSdkInstallDoesNotReadHistoricalEnvironmentState() {
+        for (intent in listOf(UltraEnvironmentInstaller.Intent.InstallToBundledBuild,
+            UltraEnvironmentInstaller.Intent.UpgradeToBundledBuild)) {
+            val order = mutableListOf<String>()
+            val result = UltraEnvironmentInstaller.install(port(order), intent,
+                UltraEnvironmentInstaller.Attachments(whitelist = { grant(true) }))
+            assertTrue(result.verified)
+            assertEquals(listOf("install"), order)
         }
     }
 
-    @Test fun readFailureDoesNotBlockAnExplicitInstallation() {
+    @Test fun sdkWriteFailureIsPreservedWithoutStartingASecondOperation() {
         var calls = 0
-        val result = UltraDirectInstallPolicy.dispatch(request,
-            { error("OLD_INSTALL_RECORD_UNREADABLE") }, { calls++; "INSTALL" },
-            { "UNAVAILABLE" }, { "PATCH" })
-        assertEquals("INSTALL", result)
+        val port = object : UltraEnvironmentInstaller.InstallPort {
+            override fun environmentState(): NativeReceipt = error("Explicit installation does not read old state")
+            override fun submitInstall(): NativeReceipt {
+                calls++
+                return NativeReceipt(1, "maplesu_ultra", 1, "install_maplesu_environment", false,
+                    "ERR_WRITE", 5, "original SDK failure", JSONObject(), "{}")
+            }
+        }
+        val result = UltraEnvironmentInstaller.install(port, UltraEnvironmentInstaller.Intent.InstallToBundledBuild,
+            UltraEnvironmentInstaller.Attachments(whitelist = { error("Failed install does not grant") }))
+        assertFalse(result.ok)
+        assertEquals("ERR_WRITE", result.sdkError)
+        assertEquals(5, result.sdkErrorCode)
+        assertEquals("original SDK failure", result.reason)
         assertEquals(1, calls)
     }
 
@@ -62,11 +67,15 @@ class UltraSdkFullUpgradeTest {
         assertEquals(0, grantCalls)
     }
 
-    @Test fun aConfirmedConcurrentChangeStillStopsInstallation() {
-        for (facts in listOf(UltraEnvFacts(quiescing = true), UltraEnvFacts(suspended = true),
-            UltraEnvFacts(submittedThisBoot = true, bundledVersion = "5.2.1"))) {
-            assertEquals("WAIT", UltraDirectInstallPolicy.dispatch(request, { facts },
-                { error("unexpected write") }, { "WAIT" }, { error("unexpected patch") }))
+    @Test fun aConfirmedOperationScopeChangeStillStopsSdkInstallation() {
+        for (failure in listOf("INSTALL_SWITCH_PENDING", "INSTALL_SUSPENDED", "INSTALL_IDENTITY_CHANGED")) {
+            val order = mutableListOf<String>()
+            val result = UltraEnvironmentInstaller.install(port(order),
+                UltraEnvironmentInstaller.Intent.InstallToBundledBuild,
+                UltraEnvironmentInstaller.Attachments(whitelist = { grant(true) }, scopeFailure = { failure }))
+            assertFalse(result.ok)
+            assertEquals(failure, result.reason)
+            assertTrue(order.isEmpty())
         }
     }
 

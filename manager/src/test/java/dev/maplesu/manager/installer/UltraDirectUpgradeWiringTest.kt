@@ -45,15 +45,18 @@ class UltraDirectUpgradeWiringTest {
         assertTrue(cli.contains("lenovoSigning = signingOptions"))
     }
 
-    @Test fun sdkRouteReturnsBeforeAnyBootTransactionAndDoesNotClaimWrittenBoot() {
+    @Test fun directInstallKeepsTheBootTransactionAndSdkUpgradeKeepsItsOwnEntry() {
         val cli = source("com/maplesu/core/ui/util/KsuCli.kt").substringAfter("fun installBoot(")
-        assertTrue("Ultra direct install must select the SDK route before patching the current boot",
-            cli.contains("UltraDirectInstallPolicy.dispatch"))
-        assertTrue(cli.indexOf("UltraDirectInstallPolicy.dispatch") < cli.indexOf("val targetDecision = InstallTargetDispatch.decide("))
-        assertTrue(cli.indexOf("if (environmentResult != null) return environmentResult") < cli.indexOf("return installStockTarget("))
+            .substringBefore("internal fun installUltraKernelUpdate(")
+        assertTrue(cli.contains("return installStockTarget("))
+        assertFalse(cli.contains("UltraDirectInstallPolicy.dispatch"))
+        assertFalse(cli.contains("UltraDirectEnvironmentUpgrade.install"))
+        assertFalse(cli.contains("UltraEnvironmentUpgrade.readFacts"))
+        assertFalse(cli.contains("UltraEnvironmentProbe.isRunning"))
+        assertFalse(cli.contains("getBootInstall(\"\")"))
         val task = source("dev/maplesu/manager/installer/UltraDirectEnvironmentUpgrade.kt")
-        assertTrue(task.contains("UltraEnvironmentUpgrade.upgrade(context)"))
-        assertTrue(task.indexOf("record(context, taskId, \"STARTED\")") < task.indexOf("UltraEnvironmentUpgrade.upgrade(context)"))
+        assertTrue(task.contains("UltraEnvironmentUpgrade.installBundled(context)"))
+        assertTrue(task.indexOf("record(context, taskId, \"STARTED\")") < task.indexOf("UltraEnvironmentUpgrade.installBundled(context)"))
         assertTrue(task.contains("FlashOutcome.ENVIRONMENT_UPDATED"))
         assertFalse(task.contains("FlashOutcome.WRITTEN"))
         assertFalse(task.contains("InstallerServiceClient"))

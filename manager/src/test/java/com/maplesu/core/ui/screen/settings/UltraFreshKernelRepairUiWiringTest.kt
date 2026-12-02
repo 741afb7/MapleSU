@@ -55,11 +55,20 @@ class UltraFreshKernelRepairUiWiringTest {
         assertFalse(screen.contains("UltraComponentDiagnosticRequests.clear()"))
     }
 
-    @Test fun unknownCarrierAndExplicitRepatchStillReachTheImagePath() {
+    @Test fun ultraPatchingAndRepairUseTheSharedImageProducer() {
         val caller = source("com/maplesu/core/ui/util/KsuCli.kt")
-        val condition = caller.substringAfter("val changesUltraCarrier =").substringBefore("var directRequest =")
-        assertTrue(condition.contains("installedCarrier != resolvedPartition"))
-        assertFalse(condition.contains("installedCarrier != null"))
-        assertTrue(caller.contains("forceRepatch = forceRepatch || changesUltraCarrier"))
+        val patching = caller.substringBefore("/** Explicit environment repair")
+            .substringAfterLast("return installStockTarget(")
+        assertTrue(patching.contains("selectedImageOnly = !downloaded"))
+        val repair = caller.substringAfter("internal fun installUltraKernelUpdate(")
+            .substringBefore("/** A builder can stop before any write")
+        assertTrue(repair.contains("= installStockTarget("))
+        assertTrue(repair.contains("target = InstallTargetMode.ULTRA, partition = selected, bootUri = null"))
+        assertTrue(repair.contains("selectedImageOnly = false"))
+        val shared = caller.substringAfter("private fun installStockTarget(")
+        assertTrue(shared.contains("dev.maplesu.manager.exportSelectedImage("))
+        assertTrue(shared.contains("FlashOutcome.SAVED_ONLY, outputPath = saved"))
+        assertTrue(shared.contains("StockInstallFlow.install("))
+        assertTrue(shared.contains("produce = ::buildPatched"))
     }
 }
