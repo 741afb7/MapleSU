@@ -91,6 +91,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/restore_release_inputs.py --archive (Join-Path $env:RUNNER_TEMP $locked.asset) --github-env $env:GITHUB_ENV
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          gh release download $locked.tag --repo $env:GITHUB_REPOSITORY --pattern $locked.claim.asset --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/restore_release_inputs.py --archive (Join-Path $env:RUNNER_TEMP $locked.claim.asset) --lock-entry claim --github-env $env:GITHUB_ENV
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify retained native inputs
         run: |
           if (Test-Path .handoff/source-files.json) {
@@ -117,7 +121,7 @@ jobs:
         if: inputs.variant != 'release'
         env:
           MINGW_ROOT: ${{ steps.msys2.outputs.msys2-location }}
-        run: ./gradlew.bat :manager:assembleDebug "-PmaplesuNormalPayloadDirectory=$env:MAPLESU_RELEASE_NORMAL_PAYLOAD" "-PmaplesuInitBridge.component-catalog-plan=$env:MAPLESU_RELEASE_COMPONENT_PLAN" --no-daemon --no-build-cache --no-configuration-cache --max-workers=2 '-PmaplesuRustToolchain=1.99.1-x86_64-pc-windows-gnu' "-PmaplesuMingwBin=$env:MINGW_ROOT/ucrt64/bin"
+        run: ./gradlew.bat :manager:assembleDebug "-PmaplesuNormalPayloadDirectory=$env:MAPLESU_RELEASE_NORMAL_PAYLOAD" "-PmaplesuUltraClaimDirectory=$env:MAPLESU_RELEASE_CLAIM" "-PmaplesuInitBridge.component-catalog-plan=$env:MAPLESU_RELEASE_COMPONENT_PLAN" --no-daemon --no-build-cache --no-configuration-cache --max-workers=2 '-PmaplesuRustToolchain=1.99.1-x86_64-pc-windows-gnu' "-PmaplesuMingwBin=$env:MINGW_ROOT/ucrt64/bin"
       - name: Build signed Manager
         if: github.event_name == 'workflow_dispatch' && inputs.variant == 'release'
         env:
@@ -133,7 +137,7 @@ jobs:
           $env:MAPLE_RELEASE_STORE_FILE = Join-Path $env:RUNNER_TEMP 'maplesu-release.jks'
           try {
             [IO.File]::WriteAllBytes($env:MAPLE_RELEASE_STORE_FILE, [Convert]::FromBase64String($env:KEYSTORE))
-            ./gradlew.bat :manager:assembleRelease "-PmaplesuNormalPayloadDirectory=$env:MAPLESU_RELEASE_NORMAL_PAYLOAD" "-PmaplesuInitBridge.component-catalog-plan=$env:MAPLESU_RELEASE_COMPONENT_PLAN" --no-daemon --no-build-cache --no-configuration-cache --max-workers=2 '-PmaplesuRustToolchain=1.99.1-x86_64-pc-windows-gnu' "-PmaplesuMingwBin=$env:MINGW_ROOT/ucrt64/bin"
+            ./gradlew.bat :manager:assembleRelease "-PmaplesuNormalPayloadDirectory=$env:MAPLESU_RELEASE_NORMAL_PAYLOAD" "-PmaplesuUltraClaimDirectory=$env:MAPLESU_RELEASE_CLAIM" "-PmaplesuInitBridge.component-catalog-plan=$env:MAPLESU_RELEASE_COMPONENT_PLAN" --no-daemon --no-build-cache --no-configuration-cache --max-workers=2 '-PmaplesuRustToolchain=1.99.1-x86_64-pc-windows-gnu' "-PmaplesuMingwBin=$env:MINGW_ROOT/ucrt64/bin"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           } finally {
             Remove-Item -LiteralPath $env:MAPLE_RELEASE_STORE_FILE -Force -ErrorAction SilentlyContinue

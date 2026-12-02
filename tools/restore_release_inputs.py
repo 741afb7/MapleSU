@@ -85,15 +85,19 @@ def main():
     parser.add_argument('--archive', type=Path, required=True)
     parser.add_argument('--lock', type=Path, default=Path('.github/release-inputs.json'))
     parser.add_argument('--repository', type=Path, default=Path.cwd())
+    parser.add_argument('--lock-entry', choices=('claim',))
     parser.add_argument('--github-env', type=Path)
     args = parser.parse_args()
-    metadata = restore(args.archive, json.loads(args.lock.read_text(encoding='utf-8-sig')), args.repository)
+    lock = json.loads(args.lock.read_text(encoding='utf-8-sig'))
+    metadata = restore(args.archive, lock[args.lock_entry] if args.lock_entry else lock, args.repository)
     values = {
         'MAPLESU_RELEASE_SDK': str(Path(metadata['sdkDirectory']).resolve()),
         'MAPLESU_RELEASE_COMPONENT_PLAN': str(Path(metadata['componentPlan']).resolve()),
         'MAPLESU_RELEASE_NORMAL_PAYLOAD': str(Path(metadata['normalPayloadDirectory']).resolve()),
         'ORG_GRADLE_PROJECT_maplesuUltraSdkDirectory': str(Path(metadata['sdkDirectory']).resolve()),
     }
+    if 'claimDirectory' in metadata:
+        values['MAPLESU_RELEASE_CLAIM'] = str(Path(metadata['claimDirectory']).resolve())
     if args.github_env:
         with args.github_env.open('a', encoding='utf-8') as output:
             for name, value in values.items():
