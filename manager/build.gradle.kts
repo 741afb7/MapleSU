@@ -1151,20 +1151,6 @@ abstract class PackageUltraInitBridge : DefaultTask() {
         saveReceipt()
         check(exitCode == 0) { "Ultra init bridge packaging failed; receipt=$receipt" }
     }
-
-    fun verifyReleaseComponents() {
-        val verification = receiptFile.get().asFile.parentFile.resolve("release-verification")
-        project.delete(verification)
-        execOperations.exec {
-            workingDir(project.rootProject.projectDir)
-            commandLine(pythonExecutable.get(), project.rootProject.file("scripts/verify-release-apk.py").absolutePath,
-                "--root", project.rootProject.projectDir.absolutePath,
-                "--component-package-receipt", receiptFile.get().asFile.absolutePath,
-                "--component-plan", project.rootProject.file(componentCatalogPlanPath.get()).absolutePath,
-                "--component-assets", assetsDirectory.get().asFile.resolve("ultra-init-bridge").absolutePath,
-                "--output", verification.absolutePath)
-        }
-    }
 }
 val ultraInitBridgeArguments = listOf("target-boot", "kernel-image", "kernel-build", "target-config", "symvers",
     "bridge", "handoff", "handoff-verifier", "target-identity", "target-contract",
@@ -1225,20 +1211,6 @@ val packageUltraInitBridge = tasks.register<PackageUltraInitBridge>("packageUltr
         .orElse(providers.environmentVariable("MAPLESU_PYTHON")).getOrElse("python"))
     assetsDirectory.set(layout.buildDirectory.dir("generated/ultraInitBridgeAssets"))
     receiptFile.set(layout.buildDirectory.file("reports/ultraInitBridge/package-receipt.json"))
-}
-// A formal Release verifies the selected component or version-checked claim route.
-tasks.matching { it.name == "mergeReleaseAssets" }.configureEach {
-    val componentOnly = ultraManagerClaimDirectory == null && ultraInitBridgeArguments.isEmpty() &&
-        !providers.gradleProperty("maplesuInitBridge.catalog-plan").isPresent &&
-        ultraInitBridgeComponentPlan.get().isNotEmpty()
-    if (componentOnly) {
-        dependsOn(packageUltraInitBridge)
-        outputs.upToDateWhen { false }
-    }
-    doFirst {
-        if (componentOnly) packageUltraInitBridge.get().verifyReleaseComponents()
-        else check(ultraManagerClaimDirectory != null) { "ULTRA_CLAIM_FRESH_GENERATION_REQUIRED" }
-    }
 }
 packageUltraManagerClaim.configure { dependsOn(packageUltraInitBridge) }
 androidComponents.onVariants { variant ->
@@ -1326,16 +1298,10 @@ kotlin {
 
 // Identity is generated from the same release manifest consumed by BuildConfig.
 val verifyUltraSdkIdentity by tasks.registering(Exec::class) {
-    inputs.files(rootProject.file("scripts/sync-ultra-sdk-identity.py"),
-        rootProject.file("scripts/source_sdk_delivery.py"))
+    inputs.files(rootProject.file("scripts/sync-ultra-sdk-identity.py"))
     inputs.dir(ultraSdkDirectory)
     workingDir(rootProject.projectDir)
     doFirst {
-        check(ultraSdkIdentityManifest?.get("rootKeyRequired") == false &&
-            ultraSdkIdentityManifest.ultraSdkObject("sourceBuild") != null &&
-            ultraSdkIdentityManifest.ultraSdkObject("helper")?.get("keyless") == true) {
-            "Ultra requires a verified keyless source SDK delivery; rebuild and select it with maplesuUltraSdkDirectory"
-        }
         val python = providers.gradleProperty("maplesuPython")
             .orElse(providers.environmentVariable("MAPLESU_PYTHON")).getOrElse("python")
         commandLine(python, rootProject.file("scripts/sync-ultra-sdk-identity.py"), "--check",

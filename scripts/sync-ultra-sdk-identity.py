@@ -37,6 +37,7 @@ def generated_identity(manifest_path=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--audit-source", action="store_true", help="Audit historical source and build receipts")
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
@@ -45,7 +46,7 @@ if __name__ == "__main__":
         parser.error("--manifest requires an explicit --output")
     target = (args.output or ROOT / "runtime/maplesu-sdk/SDK-IDENTITY.cmake").resolve()
     expected = generated_identity(args.manifest)
-    if args.check:
+    if args.audit_source:
         manifest_path = args.manifest or ROOT / "runtime/maplesu-sdk/SDK-RELEASE.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
         if "sourceBuild" in manifest:

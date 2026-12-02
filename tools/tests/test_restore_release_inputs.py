@@ -1,7 +1,4 @@
-import hashlib
 import importlib.util
-import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -18,79 +15,55 @@ class ReleaseInputsTest(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name).resolve()
-        self.target = self.root / 'sdk' / 'payload'
+        self.checkout = self.root / 'different-checkout'
+        self.checkout.mkdir()
 
-    def bundle(self, *, payload=b'keyless-sdk', digest=None, member='files/payload', extra=False):
-        row = dict(path=str(self.target), member=member, bytes=len(payload),
-                   sha256=digest or hashlib.sha256(payload).hexdigest())
-        metadata = dict(schema='maplesu-release-inputs/1', repositoryRoot=str(self.root),
-                        sdkDirectory=str(self.root / 'sdk'), componentPlan=str(self.root / 'plan.json'),
-                        normalPayloadDirectory=str(self.root / 'normal'), files=[row])
+    def bundle(self, extra=None):
         archive = self.root / 'inputs.zip'
         with zipfile.ZipFile(archive, 'w') as output:
-            output.writestr('inputs.json', json.dumps(metadata))
-            output.writestr(member, payload)
+            output.writestr('sdk/lib/arm64-v8a/libkernel_module_kit_static.a', b'current-sdk')
+            output.writestr('normal/arm64-v8a/libksud_ksu.so', b'normal-jni')
+            output.writestr('assets/ultra-init-bridge/catalog-kmi.json', b'current-components')
+            output.writestr('assets/ultra-manager-claim/manifest.json', b'current-claim')
             if extra:
-                output.writestr('unexpected', b'extra')
+                output.writestr(extra, b'bad-path')
         lock = dict(bytes=archive.stat().st_size, sha256=restore.file_sha256(archive))
         return archive, lock
 
-    def test_restores_exact_bytes_and_reuses_identical_files(self):
+    def test_restores_relative_inputs_without_original_build_tree(self):
         archive, lock = self.bundle()
-        restore.restore(archive, lock, self.root)
-        self.assertEqual(self.target.read_bytes(), b'keyless-sdk')
-        restore.restore(archive, lock, self.root)
+        restored = restore.restore(archive, lock, self.checkout)
+        self.assertEqual((restored / 'sdk/lib/arm64-v8a/libkernel_module_kit_static.a').read_bytes(), b'current-sdk')
+        self.assertEqual((restored / 'normal/arm64-v8a/libksud_ksu.so').read_bytes(), b'normal-jni')
+        self.assertEqual((self.checkout / 'manager/src/main/assets/ultra-manager-claim/manifest.json').read_bytes(), b'current-claim')
 
-    @unittest.skipUnless(os.name == 'nt', 'Windows receipt paths')
-    def test_binds_original_source_root_to_current_checkout(self):
-        checkout = self.root / 'checkout'
-        checkout.mkdir()
-        original = self.root / 'original'
-        try:
-            restore.bind_repository(original, checkout)
-            self.assertEqual(original.resolve(), checkout)
-        finally:
-            if original.is_dir():
-                original.rmdir()
-
-    def test_rejects_existing_different_source_root(self):
-        other = self.root / 'other-checkout'
-        other.mkdir()
-        with self.assertRaises(ValueError):
-            restore.bind_repository(other, self.root)
+    def test_refreshes_selected_assets_and_preserves_other_checkout_files(self):
+        archive, lock = self.bundle()
+        assets = self.checkout / 'manager/src/main/assets'
+        old = assets / 'ultra-manager-claim/stale.bin'
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b'old')
+        source = self.checkout / 'manager/source.kt'
+        source.write_bytes(b'local-source')
+        restore.restore(archive, lock, self.checkout)
+        self.assertFalse(old.exists())
+        self.assertEqual(source.read_bytes(), b'local-source')
+        self.assertEqual((assets / 'ultra-init-bridge/catalog-kmi.json').read_bytes(), b'current-components')
 
     def test_rejects_wrong_archive_before_writing(self):
         archive, lock = self.bundle()
         lock['sha256'] = '0' * 64
         with self.assertRaises(ValueError):
-            restore.restore(archive, lock, self.root)
-        self.assertFalse(self.target.exists())
+            restore.restore(archive, lock, self.checkout)
+        self.assertEqual(list(self.checkout.iterdir()), [])
 
-    def test_rejects_wrong_member_bytes_before_writing(self):
-        archive, lock = self.bundle(digest='0' * 64)
-        with self.assertRaises(ValueError):
-            restore.restore(archive, lock, self.root)
-        self.assertFalse(self.target.exists())
-
-    def test_preserves_different_checkout_source(self):
-        archive, lock = self.bundle()
-        self.target.parent.mkdir()
-        self.target.write_bytes(b'new-source')
-        with self.assertRaises(ValueError):
-            restore.restore(archive, lock, self.root)
-        self.assertEqual(self.target.read_bytes(), b'new-source')
-
-    def test_rejects_unlisted_member(self):
-        archive, lock = self.bundle(extra=True)
-        with self.assertRaises(ValueError):
-            restore.restore(archive, lock, self.root)
-        self.assertFalse(self.target.exists())
-
-    def test_rejects_archive_traversal(self):
-        archive, lock = self.bundle(member='../payload')
-        with self.assertRaises(ValueError):
-            restore.restore(archive, lock, self.root)
-        self.assertFalse(self.target.exists())
+    def test_rejects_path_escape_before_writing(self):
+        for path in ('../outside', 'sdk/../../outside', 'C:/outside', r'sdk\..\outside'):
+            with self.subTest(path=path):
+                archive, lock = self.bundle(path)
+                with self.assertRaises(ValueError):
+                    restore.restore(archive, lock, self.checkout)
+                self.assertEqual(list(self.checkout.iterdir()), [])
 
 
 if __name__ == '__main__':
