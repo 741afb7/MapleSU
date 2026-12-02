@@ -75,13 +75,22 @@ class UltraProbeDirectObservationTest {
  @Test fun freshHomeReadSettlesRetainedLegacyNoBootAsNotInstalled() {
   noBoot(true)
   assertNull(FreshIdentityBoundary(context).observe().fingerprint)
-  assertEquals(listOf("owner", "owner", "environment", "legacy-root"), Fixture.calls)
+  assertEquals(listOf("owner"), Fixture.calls)
  }
- @Test fun freshHomeReadStillRecognizesAWorkingLegacyKernel() {
+ @Test fun freshIdentityDoesNotLetAHistoricalKeyOverrideTheCurrentNoBootReply() {
+  noBoot(true)
+  val observed = UltraEnvironmentProbe.observeFreshIdentity(context)
+  assertEquals(UltraEnvironmentProbe.State.NotInstalled, observed.state)
+  assertTrue(observed.kernelChannelAbsent)
+  assertTrue(observed.detail.orEmpty().contains("ERR_MODULE_NO_BOOT;sdkErrorCode=-19998"))
+  assertFalse(observed.sdkChannelAvailable)
+  assertEquals(listOf("owner"), Fixture.calls)
+ }
+ @Test fun freshHomeReadKeepsLegacyHealthSeparateFromTheCurrentNoBootReply() {
   noBoot(true); Fixture.environmentError = "OK"; Fixture.environmentCode = 0
   Fixture.rootError = "OK"; Fixture.rootCode = 0
-  assertEquals("ultra:running", FreshIdentityBoundary(context).observe().fingerprint)
-  assertEquals(listOf("owner", "owner", "environment", "legacy-root"), Fixture.calls)
+  assertNull(FreshIdentityBoundary(context).observe().fingerprint)
+  assertEquals(listOf("owner"), Fixture.calls)
  }
  @Test fun freshHomeReadKeepsKnownCarrierAndInstallInFlightUnresolved() {
   for (inFlight in listOf(false, true)) {
@@ -93,7 +102,7 @@ class UltraProbeDirectObservationTest {
   }
  }
  @Test fun freshHomeReadKeepsSingleNoBootAndTransportFailureUnresolved() {
-  noBoot(true); Fixture.rootError = "ERR_ACCESS_DENIED"; Fixture.rootCode = -13
+  noBoot(true); Fixture.installedCarrier = true; Fixture.rootError = "ERR_ACCESS_DENIED"; Fixture.rootCode = -13
   val error = runCatching { FreshIdentityBoundary(context).observe() }.exceptionOrNull()
   assertTrue(error?.message.orEmpty(), error?.message?.startsWith("ULTRA_RECOVERY_PROBE_UNKNOWN") == true)
   assertEquals(listOf("owner", "owner", "environment", "legacy-root"), Fixture.calls)
@@ -106,7 +115,7 @@ class UltraProbeDirectObservationTest {
  }
  @Test fun freshHomeReadStopsReconciliationWhenItsScopeChanges() {
   for (kind in listOf("boot", "activation", "removal")) {
-   reset(); noBoot(true); Fixture.afterOwner = { count -> if (count == 2) change(kind) }
+   reset(); noBoot(true); Fixture.installedCarrier = true; Fixture.afterOwner = { count -> if (count == 2) change(kind) }
    val error = runCatching { FreshIdentityBoundary(context).observe() }.exceptionOrNull()
    assertEquals("ULTRA_PROBE_SCOPE_CHANGED", error?.message)
    assertEquals(listOf("owner", "owner"), Fixture.calls)
