@@ -80,6 +80,8 @@ internal class ProjectionHarness(initial: SuperUserUiState,
     private val _uiState = MutableStateFlow(initial)
     private val refreshMutex = Mutex()
     val state get() = _uiState.value
+    private fun suEnablePending() = false
+    fun readFailure() = deliveryFailure(pageDeliveryRead)
     suspend fun search(text: String) {
         _uiState.update { it.copy(searchStatus = it.searchStatus.copy(searchText = text)) }
         applySearchText(text)
@@ -160,7 +162,8 @@ class SnapshotLifetimeTest {
         val deadline = System.nanoTime() + 300_000_000L
         val read = PageReadDeadline.onWorker(deadline) { read() }
         assertTrue(read.isCurrent())
-        assertEquals(true, read.entryConfirmed)
+        assertNull(read.entryConfirmed)
+        assertNull(read.entryCode)
         return read to deadline
     }
     private fun harness(read: ManagerAuthorizations.CurrentDeliveryRead): ProjectionHarness {
@@ -170,10 +173,10 @@ class SnapshotLifetimeTest {
             groupedApps = listOf(row), recentlyInstalledResults = listOf(row),
             searchStatus = SearchStatus("", searchText = "Fixture"), searchResults = listOf(row)), read)
     }
-    private fun wired(ui: SuperUserUiState) {
-        assertEquals(State.WIRED, ui.groupedApps.single().suState)
-        assertEquals(State.WIRED, ui.recentlyInstalledResults.single().suState)
-        if (ui.searchResults.isNotEmpty()) assertEquals(State.WIRED, ui.searchResults.single().suState)
+    private fun retainedRead(ui: SuperUserUiState) {
+        assertEquals(State.ENTRY_UNAVAILABLE, ui.groupedApps.single().suState)
+        assertEquals(State.ENTRY_UNAVAILABLE, ui.recentlyInstalledResults.single().suState)
+        if (ui.searchResults.isNotEmpty()) assertEquals(State.ENTRY_UNAVAILABLE, ui.searchResults.single().suState)
         assertEquals(true, ui.suEnabled)
         assertFalse(ui.authorizationReadFailed)
         assertNull(ui.error)
@@ -193,18 +196,18 @@ class SnapshotLifetimeTest {
         val page = harness(read)
         past(deadline)
         page.search("Fixture")
-        wired(page.state)
+        retainedRead(page.state)
         page.search("")
-        wired(page.state)
-        assertEquals(1, EntryFixture.calls)
+        retainedRead(page.state)
+        assertEquals(0, EntryFixture.calls)
     }
     @Test fun completedProofSurvivesQueryDeadlineDuringSort() = runBlocking {
         val (read, deadline) = completed()
         val page = harness(read)
         past(deadline)
         page.sort()
-        wired(page.state)
-        assertEquals(1, EntryFixture.calls)
+        retainedRead(page.state)
+        assertEquals(0, EntryFixture.calls)
     }
     @Test fun completedProofRetainsFullUidPackageAndDecisionAfterBudgetExpires() {
         val (read, deadline) = completed()
@@ -213,7 +216,7 @@ class SnapshotLifetimeTest {
         assertFalse(read.confirms(10472, "fixture.su", true))
         assertFalse(read.confirms(110472, "fixture.other", true))
         assertFalse(read.confirms(110472, "fixture.su", false))
-        assertEquals(1, EntryFixture.calls)
+        assertEquals(0, EntryFixture.calls)
     }
     @Test fun realScopeChangeStillWithdrawsDuringSearch() = runBlocking {
         val (read, _) = completed()
@@ -222,7 +225,7 @@ class SnapshotLifetimeTest {
         page.search("Fixture")
         withdrawn(page.state)
         assertFalse(read.confirms(110472, "fixture.su", true))
-        assertEquals(1, EntryFixture.calls)
+        assertEquals(0, EntryFixture.calls)
     }
     @Test fun realScopeChangeStillWithdrawsDuringSort() = runBlocking {
         val (read, _) = completed()
@@ -230,7 +233,7 @@ class SnapshotLifetimeTest {
         identity = false
         page.sort()
         withdrawn(page.state)
-        assertEquals(1, EntryFixture.calls)
+        assertEquals(0, EntryFixture.calls)
     }
     @Test fun expiredBeforeEntryDoesNotDispatchOrBecomeCurrentLater() {
         val result = PageReadDeadline.onWorker(System.nanoTime() - 1L) { read() }
@@ -247,22 +250,26 @@ class SnapshotLifetimeTest {
         assertFalse(result.isCurrent())
         assertNotEquals(true, result.entryConfirmed)
     }
-    @Test fun entryFinishingAfterDeadlineNeverPublishesPositive() {
-        val deadline = System.nanoTime() + 40_000_000L
-        EntryFixture.query = { past(deadline); 0 }
-        val result = PageReadDeadline.onWorker(deadline) { read() }
-        assertEquals(1, EntryFixture.calls)
-        assertFalse(result.isCurrent())
-        assertEquals(false, result.entryConfirmed)
-        assertFalse(result.confirms(110472, "fixture.su", true))
+    @Test fun successfulUidReadDoesNotDispatchAnExternalEntryProbe() {
+        EntryFixture.failure = "START_FAILED:IOException:errno=2"
+        EntryFixture.query = { null }
+        val original = snapshot()
+        val result = ManagerAuthorizations.currentDeliveryRead(scope, original)
+        assertEquals(0, EntryFixture.calls)
+        assertSame(original, result.uidProfiles)
+        assertEquals("original-native-receipt", result.detail)
+        assertTrue(result.isCurrent())
+        assertTrue(result.confirms(110472, "fixture.su", true))
+        assertNull(result.code)
+        assertNull(result.entryConfirmed)
+        assertNull(result.entryCode)
     }
-    @Test fun identityChangedDuringEntryNeverBecomesCurrentAgain() {
-        EntryFixture.query = { identity = false; 0 }
-        val result = read()
-        identity = true
-        assertFalse(result.isCurrent())
-        assertEquals(false, result.entryConfirmed)
-        assertFalse(result.confirms(110472, "fixture.su", true))
+    @Test fun successfulUidReadWithoutEntryObservationIsNotAPageReadFailure() {
+        val original = snapshot()
+        val result = ManagerAuthorizations.CurrentDeliveryRead(original, current = { true })
+        assertNull(harness(result).readFailure())
+        assertNull(result.entryConfirmed)
+        assertEquals(0, EntryFixture.calls)
     }
     @Test fun failedUidReadKeepsReceiptAndSkipsEntry() {
         val failed = snapshot(ok = false)
@@ -272,15 +279,17 @@ class SnapshotLifetimeTest {
         assertTrue(result.detail.contains("original-native-receipt"))
         assertEquals(0, EntryFixture.calls)
         assertFalse(result.confirms(110472, "fixture.su", true))
+        assertTrue(harness(result).readFailure()!!.message!!.contains("SDK_REAL_FAILURE"))
+        assertTrue(harness(result).readFailure()!!.message!!.contains("original-native-receipt"))
     }
-    @Test fun actualEntryFailurePreservesCodeAndDoesNotClaimWired() {
-        EntryFixture.failure = "SU_REAL_ENTRY_FAILURE"
-        EntryFixture.query = { null }
-        val result = read()
-        assertEquals("SU_REAL_ENTRY_FAILURE", result.entryCode)
+    @Test fun independentEntryFailureDoesNotReplaceSuccessfulAuthorizationRead() {
+        val result = ManagerAuthorizations.CurrentDeliveryRead(snapshot(), entryConfirmed = false,
+            entryCode = "START_FAILED:IOException:errno=2", entryDetail = "independent-entry-observation",
+            current = { true })
         assertEquals(false, result.entryConfirmed)
         assertEquals(State.ENTRY_UNAVAILABLE, harness(result).state.groupedApps.single().suState)
-        assertEquals(1, EntryFixture.calls)
+        assertNull(harness(result).readFailure())
+        assertEquals(0, EntryFixture.calls)
     }
 }
 ''')

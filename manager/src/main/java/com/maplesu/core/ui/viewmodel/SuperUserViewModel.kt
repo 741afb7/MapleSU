@@ -742,9 +742,8 @@ class SuperUserViewModel(
 
     private fun deliveryFailure(read: ManagerAuthorizations.CurrentDeliveryRead?): Throwable? {
         if (read == null) return null
-        val code = read.code ?: read.entryCode ?: "SU_ENTRY_UNCONFIRMED".takeIf { read.entryConfirmed != true }
-            ?: return null
-        return IllegalStateException(UltraSdkLogging.redact(listOf(code, read.detail, read.entryDetail)
+        val code = read.code ?: return null
+        return IllegalStateException(UltraSdkLogging.redact(listOf(code, read.detail)
             .filter { it.isNotEmpty() }.joinToString("\n")))
     }
 

@@ -11,7 +11,6 @@ import dev.maplesu.manager.runtime.State
 import dev.maplesu.manager.runtime.stateFor
 import dev.maplesu.manager.runtime.ultra.UltraAuthorization
 import dev.maplesu.manager.runtime.ultra.UltraRuntimeClient
-import dev.maplesu.manager.runtime.ultra.UltraSuChannel
 
 /** App-private management API. Request adapters must capture the caller UID before consulting policy. */
 internal object ManagerAuthorizations {
@@ -101,14 +100,8 @@ internal object ManagerAuthorizations {
                                      read: UltraRuntimeClient.SuUidProfilesSnapshot): CurrentDeliveryRead {
         val deadline = PageReadDeadline.limitNanos(5_000L)
         if (!read.ok) return CurrentDeliveryRead(read, current = scope.current)
-        if (!scope.current() || deadline - System.nanoTime() <= 0L)
-            return CurrentDeliveryRead(read, current = { false })
-        val channel = UltraSuChannel()
-        val entry = PageReadDeadline.onWorker(deadline) { channel.rootUid() }
         val completed = scope.current() && deadline - System.nanoTime() > 0L
-        return CurrentDeliveryRead(read, entryConfirmed = entry == 0 && completed,
-            entryCode = channel.lastFailure ?: "SU_AUTH_SCOPE_CHANGED".takeUnless { completed },
-            entryDetail = channel.lastFailure.orEmpty(), current = { completed && scope.current() })
+        return CurrentDeliveryRead(read, current = { completed && scope.current() })
     }
 
     /** One fresh read keeps the stored decision separate from its mirror watermark. */
