@@ -17,6 +17,7 @@ import kotlinx.coroutines.withTimeout
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 /** Propagates one page deadline through IO children without changing SDK concurrency. */
 internal object PageReadDeadline {
@@ -52,6 +53,10 @@ internal class BoundedPageRead<T>(private val timeoutMillis: Long = 5_000L) {
     private var generation = 0L
 
     fun invalidate() { synchronized(lock) { generation++ } }
+
+    /** Local PackageManager work has no SDK timeout; retire it when its last page leaves. */
+    suspend fun readLocal(key: Any?, query: suspend () -> T): T =
+        readFresh(key, { false }, query, local = true)
 
     suspend fun read(key: Any?, retryIf: (T) -> Boolean = { false }, query: suspend () -> T): T =
         withContext(PageReadDeadline.context(timeoutMillis)) {
@@ -98,19 +103,19 @@ internal class BoundedPageRead<T>(private val timeoutMillis: Long = 5_000L) {
         error("Page read attempts exhausted")
     }
 
-    private suspend fun readFresh(key: Any?, retryIf: (T) -> Boolean, query: suspend () -> T): T {
+    private suspend fun readFresh(key: Any?, retryIf: (T) -> Boolean, query: suspend () -> T, local: Boolean = false): T {
         while (true) {
             val pending = synchronized(lock) {
                 val flight = inFlight?.takeUnless { it.task.isCompleted } ?: Flight<T>(key, generation).also { next ->
-                    next.task = scope.async(PageReadDeadline.context(timeoutMillis), start = CoroutineStart.LAZY) {
-                        queryWithRetry(next, retryIf, query)
+                    next.task = scope.async(if (local) EmptyCoroutineContext else PageReadDeadline.context(timeoutMillis), start = CoroutineStart.LAZY) {
+                        if (local) query() else queryWithRetry(next, retryIf, query)
                     }
                     inFlight = next
                 }
-                if (flight.key == key) flight.readers++
+                if (flight.key == key && !(local && flight.task.isCancelled)) flight.readers++
                 flight
             }
-            if (pending.key != key) {
+            if (pending.key != key || local && pending.task.isCancelled) {
                 // A retired page can leave JNI in flight. Wait within this page's budget,
                 // then query its own scope without inheriting the old result or failure.
                 pending.task.join()
@@ -120,7 +125,10 @@ internal class BoundedPageRead<T>(private val timeoutMillis: Long = 5_000L) {
                 val result = pending.task.await()
                 if (synchronized(lock) { pending.generation == generation }) return result
             } finally {
-                synchronized(lock) { pending.readers-- }
+                synchronized(lock) {
+                    pending.readers--
+                    if (local && pending.readers == 0 && pending.task.isActive) pending.task.cancel()
+                }
             }
             // A completed write invalidated this observation. Reread within the same
             // page budget, after the old worker has finished, without replaying a write.

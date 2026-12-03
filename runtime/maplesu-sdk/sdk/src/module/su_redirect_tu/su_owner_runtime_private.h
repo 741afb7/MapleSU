@@ -5,6 +5,7 @@
 #include "su_uid_profile_private.h"
 #include "su_uid_copies.h"
 #include "su_auth_lock_private.h"
+#include "su_uid_write_result_private.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -48,6 +49,7 @@ inline KModErr owner_runtime_sync(uint32_t uid, const char* package, bool allow,
     kernel_module::RequestOwnerLifetimeToken lifetime;
     bool captured_lifetime = false;
     auto error = kernel_module::maplesu_request_owner_runtime_uid_sync(uid);
+    capture_uid_runtime_sync(error);
     while (is_failed(error)) {
         const auto pending = kernel_module::maplesu_request_management_reply();
         // Continue only this completed mirror sync. The durable decision is
@@ -77,6 +79,7 @@ inline KModErr owner_runtime_sync(uint32_t uid, const char* package, bool allow,
             return fail(result, KModErr::ERR_MODULE_ROOT_KEY, Phase::WriterControlPublish);
         }
         error = kernel_module::maplesu_request_owner_runtime_uid_sync(uid);
+        capture_uid_runtime_sync(error);
     }
     const auto sync = kernel_module::maplesu_request_management_reply();
     KModErr observed;

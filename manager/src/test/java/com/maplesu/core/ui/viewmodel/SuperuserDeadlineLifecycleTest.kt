@@ -15,6 +15,16 @@ import org.junit.Test
 
 /** Executes the real loader and deadline with real coroutines; no Android or device access. */
 class SuperuserDeadlineLifecycleTest {
+    @Test fun localWorkWithoutAnSdkScopeDoesNotCreateAPageDeadline() = runBlocking {
+        val seen = mutableListOf<Long?>()
+        val loader = SuperuserStartupLoader { WorkMode.LITE }
+        assertTrue(loader.load {
+            seen += PageReadDeadline.currentNanos()
+            withContext(Dispatchers.IO) { seen += PageReadDeadline.currentNanos() }
+        })
+        assertEquals(listOf(null, null), seen)
+    }
+
     @Test fun anExpiredQueuedRequestNeverEntersItsResolvedBackend() = runBlocking {
         var loads = 0
         val loader = SuperuserStartupLoader { WorkMode.LITE }

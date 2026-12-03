@@ -13,6 +13,9 @@ import android.util.Log
 import com.topjohnwu.superuser.Shell
 import com.topjohnwu.superuser.ipc.RootService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import com.maplesu.core.BuildConfig
@@ -25,6 +28,7 @@ import com.maplesu.core.ksuApp
 import com.maplesu.core.ui.KsuService
 import com.maplesu.core.ui.util.KsuCli
 import dev.maplesu.manager.runtime.PageReadFailure
+import dev.maplesu.manager.runtime.PageReadDeadline
 import dev.maplesu.manager.runtime.readResult
 import dev.maplesu.manager.runtime.authorization.AndroidApplicationIdentities
 import dev.maplesu.manager.runtime.authorization.ManagerAuthorizations
@@ -65,11 +69,20 @@ class SuperUserRepositoryImpl : SuperUserRepository {
     override suspend fun getAppList(): Result<Pair<List<AppInfo>, List<Int>>> {
         val requestedMode = ModeRuntime.active
         val activation = ModeRuntime.activation
-        return appReads.readResult(ActivationReadScope(activation, requestedMode)) {
+        val query: suspend () -> Result<Pair<List<AppInfo>, List<Int>>> = {
             check(ModeRuntime.active == requestedMode && ModeRuntime.activation === activation) { "PAGE_QUERY_CONTEXT_CHANGED" }
             val result = withContext(Dispatchers.IO) { readAppList() }
             check(ModeRuntime.active == requestedMode && ModeRuntime.activation === activation) { "PAGE_QUERY_CONTEXT_CHANGED" }
             result
+        }
+        return try {
+            val key = ActivationReadScope(activation, requestedMode)
+            if (requestedMode == WorkMode.LITE) appReads.readLocal(key, query)
+            else appReads.readResult(key, query)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 
@@ -222,15 +235,21 @@ class SuperUserRepositoryImpl : SuperUserRepository {
     }
 
     /** Hook publishes a restricted SU endpoint; application discovery uses PackageManager. */
-    private fun loadHookAppList(): Pair<List<AppInfo>, List<Int>> {
-        val grants = readHookSnapshot()
-        val delivery = if (HookRootExecutor.production(ksuApp).available()) null
-            else ManagerAuthorizations.currentDeliveryRead(ksuApp)
+    private suspend fun loadHookAppList(): Pair<List<AppInfo>, List<Int>> {
+        val (grants, delivery) = PageReadDeadline.onWorker(PageReadDeadline.limitNanos(5_000L)) {
+            val grants = readHookSnapshot()
+            grants to if (HookRootExecutor.production(ksuApp).available()) null
+                else ManagerAuthorizations.currentDeliveryRead(ksuApp)
+        }
+        val scan = currentCoroutineContext()
+        val activation = ModeRuntime.activation
         val pm = ksuApp.packageManager
         val apps = pm.getInstalledPackages(0).filter { info ->
             val ai = info.applicationInfo ?: return@filter false
             ai.uid != WEBVIEW_ZYGOTE_UID && (ai.flags and ApplicationInfo.FLAG_HAS_CODE) != 0
         }.map { info ->
+            scan.ensureActive()
+            check(ModeRuntime.activation === activation) { "PAGE_QUERY_CONTEXT_CHANGED" }
             val ai = requireNotNull(info.applicationInfo)
             AppInfo(label = ai.loadLabel(pm).toString(), packageInfo = info,
                 profile = grants.profile(info.packageName, ai.uid),
@@ -311,12 +330,16 @@ class SuperUserRepositoryImpl : SuperUserRepository {
         val application = ksuApp
         val pm = application.packageManager
         val start = SystemClock.elapsedRealtime()
+        val scan = currentCoroutineContext()
+        val activation = ModeRuntime.activation
         var delivery: ManagerAuthorizations.CurrentDeliveryRead? = null
         val (packages, grants) = UltraAppListSnapshot.withPackages(
             packages = {
                 val installed = traceUltraListStage("pm_enumerate") { pm.getInstalledPackages(0) }
                 traceUltraListStage("labels") {
                     installed.mapNotNull { info ->
+                        scan.ensureActive()
+                        check(ModeRuntime.activation === activation) { "PAGE_QUERY_CONTEXT_CHANGED" }
                         val ai = info.applicationInfo ?: return@mapNotNull null
                         if (ai.uid == WEBVIEW_ZYGOTE_UID || (ai.flags and ApplicationInfo.FLAG_HAS_CODE) == 0)
                             return@mapNotNull null
@@ -420,13 +443,14 @@ class SuperUserRepositoryImpl : SuperUserRepository {
         }
     }
 
-    private fun refreshUltraDelivery(): ManagerAuthorizations.CurrentDeliveryRead {
-        val refreshed = UltraAuthorization.refreshDetailed(ksuApp)
-            ?: error("SU_AUTH_SCOPE_CHANGED")
-        check(refreshed.succeeded) { refreshed.diagnosticSummary }
-        val snapshot = refreshed.snapshot ?: error("SU_AUTH_CURRENT_READ_MISSING")
-        return ManagerAuthorizations.currentDeliveryRead(refreshed.scope, snapshot)
-    }
+    private fun refreshUltraDelivery(): ManagerAuthorizations.CurrentDeliveryRead =
+        PageReadDeadline.onWorker(PageReadDeadline.limitNanos(5_000L)) {
+            val refreshed = UltraAuthorization.refreshDetailed(ksuApp)
+                ?: error("SU_AUTH_SCOPE_CHANGED")
+            check(refreshed.succeeded) { refreshed.diagnosticSummary }
+            val snapshot = refreshed.snapshot ?: error("SU_AUTH_CURRENT_READ_MISSING")
+            ManagerAuthorizations.currentDeliveryRead(refreshed.scope, snapshot)
+        }
 
     private inline fun <T> traceUltraListStage(stage: String, block: () -> T): T {
         val start = if (BuildConfig.DEBUG) SystemClock.elapsedRealtime() else 0L

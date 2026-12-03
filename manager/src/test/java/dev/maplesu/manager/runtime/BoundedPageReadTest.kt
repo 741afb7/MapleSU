@@ -14,6 +14,80 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BoundedPageReadTest {
+    @Test fun localMetadataDoesNotAcquireAnSdkDeadlineOrReplayItsFailure() = runBlocking {
+        val queue = BoundedPageRead<String>(10)
+        var calls = 0
+        val expected = IllegalStateException("SDK_ROOT_DENIED:-19997")
+        val failure = runCatching { queue.readLocal("LITE") {
+            calls++
+            assertNull(PageReadDeadline.currentNanos())
+            kotlinx.coroutines.delay(30)
+            throw expected
+        } }.exceptionOrNull()
+        assertSame(expected, failure)
+        assertEquals(1, calls)
+    }
+
+    @Test fun cancellingOneLocalReaderLeavesTheOtherReaderOnTheSameScan() = runBlocking {
+        val queue = BoundedPageRead<String>()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            queue.readLocal("LITE") { calls++; entered.complete(Unit); release.await(); "ready" }
+        }
+        entered.await()
+        val second = async(start = CoroutineStart.UNDISPATCHED) {
+            queue.readLocal("LITE") { error("duplicate scan") }
+        }
+        first.cancelAndJoin()
+        release.complete(Unit)
+        assertEquals("ready", second.await())
+        assertEquals(1, calls)
+    }
+
+    @Test fun theLastLocalReaderCancelsItsScanAndTheNextRequestReadsFresh() = runBlocking {
+        val queue = BoundedPageRead<String>()
+        val entered = CompletableDeferred<Unit>()
+        val retired = CompletableDeferred<Unit>()
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            queue.readLocal("LITE") {
+                entered.complete(Unit)
+                try { kotlinx.coroutines.awaitCancellation() } finally { retired.complete(Unit) }
+            }
+        }
+        entered.await()
+        first.cancelAndJoin()
+        retired.await()
+        assertEquals("fresh", queue.readLocal("LITE") { "fresh" })
+    }
+
+    @Test fun aFreshLocalReadWaitsForItsRetiringBlockingWorker() = runBlocking {
+        val queue = BoundedPageRead<String>()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            queue.readLocal("LITE") {
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+                "retired"
+            }
+        }
+        check(entered.await(5, TimeUnit.SECONDS))
+        first.cancelAndJoin()
+        var freshCalls = 0
+        val next = async(start = CoroutineStart.UNDISPATCHED) {
+            queue.readLocal("LITE") { freshCalls++; "fresh" }
+        }
+        try {
+            assertEquals(0, freshCalls)
+        } finally {
+            release.countDown()
+        }
+        assertEquals("fresh", next.await())
+        assertEquals(1, freshCalls)
+    }
+
     @Test fun mutationInvalidationDiscardsAnEarlierReadAndQueriesAgainBeforePublishing() = runBlocking {
         val queue = BoundedPageRead<String>(2_000)
         val entered = CompletableDeferred<Unit>()

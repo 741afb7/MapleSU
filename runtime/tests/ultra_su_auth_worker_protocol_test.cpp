@@ -5,10 +5,13 @@
 #include "src/maplesu_core/closure_fork_pipe.h"
 #include "src/maplesu/compat/su_auth_legacy_abi.h"
 #include "src/module/su_redirect_tu/su_uid_profile_private.h"
+#include "src/module/su_redirect_tu/su_uid_write_result_private.h"
 #include <cerrno>
 #include <cstdio>
 #include <sys/mman.h>
 #include <sys/wait.h>
+
+void capture_uid_runtime_sync_from_other_tu(KModErr);
 
 namespace fixture {
 struct Shared { unsigned roots, transactions, reads, closes, selects, admissions; pid_t worker; };
@@ -19,6 +22,7 @@ pid_t parent, session=0;
 KModErr root_error=KModErr::OK, body_error=KModErr::OK, close_error=KModErr::OK, admission_error=KModErr::OK;
 unsigned callbacks, checks, failures;
 unsigned record_fault;
+unsigned sync_fault, diagnostic_fault;
 int blocked_read = -1;
 thread_local kernel_module::RequestUidReadbackDiagnostic readback;
 KModErr body() {
@@ -28,6 +32,24 @@ KModErr body() {
  return body_error;
 }
 void check(bool value,const char* message) {++checks;if(!value){++failures;std::printf("FAIL %s\n",message);}}
+}
+extern "C" ssize_t __real_write(int, const void*, size_t);
+extern "C" void* __real_mmap(void*, size_t, int, int, int, off_t);
+static void* diagnostic_memory;
+extern "C" void* __wrap_mmap(void* address, size_t size, int protection, int flags, int fd, off_t offset) {
+ const bool diagnostic=size==sizeof(uint32_t)+maplesu::su_auth::kUidWriteDiagnosticBytes;
+ if(diagnostic&&fixture::diagnostic_fault==2){diagnostic_memory=nullptr;errno=ENOMEM;return MAP_FAILED;}
+ void* memory=__real_mmap(address,size,protection,flags,fd,offset);
+ if(diagnostic)diagnostic_memory=memory==MAP_FAILED?nullptr:memory;
+ return memory;
+}
+extern "C" ssize_t __wrap_write(int fd, const void* bytes, size_t size) {
+ if(getpid()!=fixture::parent&&diagnostic_memory&&size==maplesu::su_auth::kResultBytes&&
+    maplesu::su_auth::wire::get(static_cast<const uint8_t*>(bytes),0,4)==0x31524153) {
+  if(fixture::diagnostic_fault==1)static_cast<uint8_t*>(diagnostic_memory)[sizeof(uint32_t)]^=0x80;
+  if(fixture::diagnostic_fault==3)__atomic_store_n(static_cast<uint32_t*>(diagnostic_memory),0U,__ATOMIC_RELEASE);
+ }
+ return __real_write(fd,bytes,size);
 }
 namespace kernel_module {
 uint64_t maplesu_request_auth_state(){return fixture::auth;}
@@ -67,7 +89,17 @@ namespace maplesu::su_auth::detail {
 KModErr transact_add(const char*,ResultV1& result){++fixture::shared->transactions;return finish(result,fixture::body());}
 KModErr transact_remove(const char*,ResultV1& result){++fixture::shared->transactions;return finish(result,fixture::body());}
 KModErr transact_clear(ResultV1& result){++fixture::shared->transactions;return finish(result,fixture::body());}
-KModErr transact_set_uid_profile(uint32_t uid,const char*,bool,ResultV1& result){++fixture::shared->transactions;if(uid!=1012345)return fail(result,KModErr::ERR_MODULE_PARAM,Phase::ActionValidate);return finish(result,fixture::body());}
+KModErr transact_set_uid_profile(uint32_t uid,const char*,bool,ResultV1& result){
+ ++fixture::shared->transactions;if(uid!=1012345)return fail(result,KModErr::ERR_MODULE_PARAM,Phase::ActionValidate);
+ if(fixture::sync_fault){
+  const auto e=fixture::sync_fault==3?KModErr::ERR_MODULE_TEST_CHANNEL:KModErr::ERR_MODULE_ROOT_KEY;
+  fixture::readback.reply={};
+  if(fixture::sync_fault!=3)fixture::readback.reply={fixture::sync_fault==1?-EPERM:-ESTALE,MAPLESU_EFFECT_PENDING,UINT64_MAX,0,MAPLESU_REQUEST_UID_COMMIT,true};
+  errno=fixture::sync_fault==1?EPERM:fixture::sync_fault==2?ESTALE:EPROTO;
+  capture_uid_runtime_sync_from_other_tu(e);return fail(result,e,Phase::WriterControlPublish);
+ }
+ return finish(result,fixture::body());
+}
 KModErr transact_get_uid_profiles(void(*callback)(const UidProfileV1*)){
  ++fixture::shared->reads;const auto e=fixture::body();fixture::readback={};
  fixture::readback.errorCode=to_num(e);fixture::readback.systemErrno=is_failed(e)?errno:0;
@@ -149,6 +181,43 @@ int main(){
   check(!callbacks&&result.flags==maplesu::su_auth::kReadResultAvailable&&result.read.completed,"malformed trailing UID record publishes no earlier callback");
  }
  record_fault=0;
+ {
+  using namespace maplesu::su_auth;
+  for(sync_fault=1;sync_fault<=3;++sync_fault)for(diagnostic_fault=0;diagnostic_fault<=3;++diagnostic_fault){
+   std::memset(shared,0,sizeof(*shared));auth=expected=1;session=0;readback={};
+   root_error=body_error=close_error=admission_error=KModErr::OK;
+   ResultV1 result(Operation::Add);
+   const auto e=set_uid_profile(1012345,"fixture.package",true,result);
+   const auto diagnostic=current_uid_write_diagnostic();
+   check(e==(sync_fault==3?KModErr::ERR_MODULE_TEST_CHANNEL:KModErr::ERR_MODULE_ROOT_KEY)&&result.primaryPhase==42,"diagnostic does not change actual phase42 result");
+   check(shared->transactions==1&&result.transportStatus==uint32_t(Transport::Complete)&&result.childWaitStatusValid,"optional diagnostic has no replay or business transport failure");
+   check(diagnostic.available==uint32_t(diagnostic_fault==0),"missing or malformed optional diagnostic stays unavailable");
+   if(diagnostic.available){
+    check(diagnostic.actionStage==2&&diagnostic.actionCode==to_num(e)&&diagnostic.actionErrno==(sync_fault==1?EPERM:sync_fault==2?ESTALE:EPROTO),"actual child action errno reaches parent");
+    check(diagnostic.syncAttemptCount==1&&diagnostic.syncCode==to_num(e)&&diagnostic.syncErrno==diagnostic.actionErrno,"only actual sync attempt is captured");
+    check(diagnostic.managementCompleted==uint32_t(sync_fault!=3)&&diagnostic.managementCommand==(sync_fault==3?0U:MAPLESU_REQUEST_UID_COMMIT),"missing wire completion never fabricates a SET receipt");
+    if(sync_fault!=3)check(diagnostic.managementResult==UINT64_MAX&&diagnostic.managementStatus==(sync_fault==1?-EPERM:-ESTALE)&&diagnostic.managementEffects==MAPLESU_EFFECT_PENDING,"full width raw wire scalars preserved");
+    check(diagnostic.closeCompleted&&diagnostic.closeCode==0&&diagnostic.closeErrno==0,"close remains separate from action");
+   }
+  }
+  sync_fault=diagnostic_fault=0;
+  std::memset(shared,0,sizeof(*shared));auth=expected=1;session=0;readback={};
+  root_error=body_error=close_error=admission_error=KModErr::OK;
+  readback.reply={0,0,123,0,MAPLESU_REQUEST_UID_READBACK,true};
+  ResultV1 result(Operation::Add);check(set_uid_profile(1012345,"fixture.package",true,result)==KModErr::OK,"successful mutation stays successful");
+  const auto diagnostic=current_uid_write_diagnostic();
+  check(diagnostic.available&&diagnostic.syncAttemptCount==0&&!diagnostic.managementCompleted&&!diagnostic.managementCommand,"previous READ is not relabeled as SET");
+  check(remove(nullptr,result)==KModErr::ERR_MODULE_PARAM&&!current_uid_write_diagnostic().available,"next rejected call clears the previous diagnostic");
+  UidWriteDiagnosticV1 original;original.available=1;original.actionStage=2;original.authMode=1;original.closeCompleted=1;
+  original.actionCode=INT64_MIN;original.actionErrno=ESTALE;original.syncAttemptCount=1;original.managementResult=UINT64_MAX;
+  const auto bytes=uid_write_wire::encode(original);UidWriteDiagnosticV1 decoded;
+  check(uid_write_wire::decode(bytes.data(),bytes.size(),decoded)&&decoded.actionCode==INT64_MIN&&decoded.managementResult==UINT64_MAX,"private diagnostic preserves signed and unsigned width");
+  for(size_t offset:{size_t(0),size_t(4),size_t(6),size_t(8),size_t(12),size_t(16),size_t(20),size_t(72),size_t(76),size_t(92)}){
+   auto bad=bytes;bad[offset]^=0x80;UidWriteDiagnosticV1 untouched;untouched.actionCode=900;
+   check(!uid_write_wire::decode(bad.data(),bad.size(),untouched)&&untouched.actionCode==900,"bad private frame leaves diagnostic output intact");
+  }
+  check(!uid_write_wire::decode(bytes.data(),bytes.size()-1,decoded),"short private diagnostic is rejected");
+ }
  {
   using namespace maplesu::su_auth;
   ReadResultV1 original;original.flags=kReadResultAvailable;

@@ -38,12 +38,12 @@ import com.maplesu.core.ui.util.PinyinUtil
 import com.maplesu.core.ui.util.ownerNameForUid
 import com.maplesu.core.ui.util.pickPrimary
 import dev.maplesu.manager.runtime.State
-import dev.maplesu.manager.runtime.PageReadDeadline
 import dev.maplesu.manager.runtime.HookRootExecutor
 import dev.maplesu.manager.runtime.HookSuCompatibility
 import dev.maplesu.manager.runtime.RuntimeDeployment
 import dev.maplesu.manager.runtime.managerSuState
 import dev.maplesu.manager.runtime.authorization.DirectPolicy
+import dev.maplesu.manager.runtime.PageReadDeadline
 import dev.maplesu.manager.runtime.authorization.ManagerAuthorizations
 import dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe
 import dev.maplesu.manager.runtime.ultra.UltraSdkLogging
@@ -234,12 +234,14 @@ class SuperUserViewModel(
     ): Pair<Long, Boolean?> {
         val revision = suStateRevision.get()
         val enabled = withContext(Dispatchers.IO) {
-            if (mode == WorkMode.LITE && UltraEnvironmentProbe.usesUltraBackend(ksuApp) &&
-                !ManagerAuthorizations.usesManagerAuthority(ksuApp)) {
-                // The page already obtained this current UID/entry result. Missing proof is
-                // unknown, rather than a disabled global switch or another environment read.
-                true.takeIf { delivery?.isCurrent() == true && delivery.entryConfirmed == true }
-            } else settingsRepo.isSuEnabled()
+            PageReadDeadline.onWorker(PageReadDeadline.limitNanos(5_000L)) {
+                if (mode == WorkMode.LITE && UltraEnvironmentProbe.usesUltraBackend(ksuApp) &&
+                    !ManagerAuthorizations.usesManagerAuthority(ksuApp)) {
+                    // The page already obtained this current UID/entry result. Missing proof is
+                    // unknown, rather than a disabled global switch or another environment read.
+                    true.takeIf { delivery?.isCurrent() == true && delivery.entryConfirmed == true }
+                } else settingsRepo.isSuEnabled()
+            }
         }
         return revision to enabled
     }
@@ -759,10 +761,8 @@ class SuperUserViewModel(
         loadJob?.takeIf { it.isActive }?.let { return it }
         // A pending force remains part of this same repository request.
         _uiState.update { it.copy(isRefreshing = true, error = null, blockedReason = null) }
-        // Capture before dispatch: queueing and coalesced force passes
-        // consume this one absolute deadline, including the repository's IO children.
-        val deadline = PageReadDeadline.context(SUPERUSER_PAGE_TIMEOUT_MILLIS)
-        val job = viewModelScope.launch(deadline, start = CoroutineStart.LAZY) {
+        // Local package/label work follows page cancellation; SDK reads own their bounded budget.
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             var forcePass = force
             do {
                 val revision = appListRevision.get()

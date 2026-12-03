@@ -6,7 +6,7 @@ import dev.maplesu.manager.workmode.superuser.LiteImplantQuiesceGate
 import dev.maplesu.manager.workmode.ui.WorkModeSwitchSession
 import java.util.concurrent.CancellationException
 
-/** Reconciles actual SDK and standard-SU readiness; it stores no pairing secret. */
+/** Reconciles current SDK authorization; standard SU execution is verified independently. */
 object UltraAutoPair {
     data class Result(val paired: Boolean, val state: UltraEnvironmentProbe.State, val reason: String,
                       val detail: String? = null)
@@ -22,20 +22,13 @@ object UltraAutoPair {
             ?: return Result(false, observation.state, "SDK_IDENTITY_SCOPE_CHANGED")
         val failures = mutableListOf<String>()
         return complete(observation, scope.current, verifyManagerSu = {
-            val su = UltraSuChannel(timeoutMillis = 700L)
-            UltraSelfWhitelist.verifyExec(current = scope.current, probe = {
-                (su.rootUid() == 0).also { verified ->
-                    if (!verified) su.lastFailure?.let(failures::add)
-                }
-            }, refresh = {
-                val result = UltraSelfWhitelist.ensureCurrentAuthority(app, scope.client, scope.current)
-                if (!result.succeeded) {
-                    result.failure?.let(failures::add)
-                    result.detail?.let(failures::add)
-                    result.receipt?.authorizationDiagnosticSummary()?.let(failures::add)
-                }
-                result.succeeded
-            })
+            val result = UltraSelfWhitelist.ensureCurrentAuthority(app, scope.client, scope.current)
+            if (!result.succeeded) {
+                result.failure?.let(failures::add)
+                result.detail?.let(failures::add)
+                result.receipt?.authorizationDiagnosticSummary()?.let(failures::add)
+            }
+            result.succeeded
         }, maintain = { if (maintenance) UltraPairingMaintenance.request(app) },
             failureDetail = { failures.distinct().joinToString("\n").takeIf(String::isNotBlank) })
             .also { result ->

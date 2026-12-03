@@ -7,11 +7,13 @@ names=['runtime/maplesu-sdk/sdk/src/maplesu_core/maplesu_su_auth.cpp','runtime/m
 names=[str(Path(n).relative_to(ROOT)).replace('\\','/') if Path(n).is_absolute() else n for n in names]
 names.append('runtime/maplesu-sdk/sdk/src/module/su_redirect_tu/su_uid_read_result_private.h')
 names.append('runtime/maplesu-sdk/sdk/include/maplesu_process_cleanup_private.h')
+names.append('runtime/maplesu-sdk/sdk/src/module/su_redirect_tu/su_uid_write_result_private.h')
+names.append('runtime/tests/ultra_su_auth_diagnostic_capture.cpp')
 def snapshot():return {n:hashlib.sha256((ROOT/n).read_bytes()).hexdigest() for n in names}
 before=snapshot();source=(ROOT/names[0]).read_text(encoding='utf-8-sig');source=re.sub(r'^#include [^\n]*\n','',source,flags=re.M);(out/'su-auth-production.inc').write_text(source,encoding='utf-8')
 docker=['docker','run','--rm','--pull','never','--network','none','--read-only','--tmpfs','/tmp:rw,exec,size=64m','-e','ASAN_OPTIONS=detect_leaks=1','-e','UBSAN_OPTIONS=halt_on_error=1','--mount',f'type=bind,source={ROOT},target=/repo,readonly','--mount',f'type=bind,source={out},target=/work','-w','/work','sha256:272ada1e61c525116032246df2a790d1ccec1804b7a9e0b09203c5e650dcb78e']
 commands=[]
-for label,argv in [('compile',['g++','-std=c++17','-pthread','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie','-Wno-attributes','-I/work','-I/repo/runtime/maplesu-sdk/include','-I/repo/runtime/maplesu-sdk/sdk/include','-I/repo/runtime/maplesu-sdk/sdk','/repo/runtime/tests/ultra_su_auth_worker_protocol_test.cpp','/repo/runtime/maplesu-sdk/sdk/src/maplesu/process/fork_pipe.cpp','/repo/runtime/ultra/authorization/request_context.cpp','-o','su-auth-test']),('run',['./su-auth-test'])]:
+for label,argv in [('compile',['g++','-std=c++17','-pthread','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie','-fvisibility=hidden','-fvisibility-inlines-hidden','-Wno-attributes','-I/work','-I/repo/runtime/maplesu-sdk/include','-I/repo/runtime/maplesu-sdk/sdk/include','-I/repo/runtime/maplesu-sdk/sdk','/repo/runtime/tests/ultra_su_auth_worker_protocol_test.cpp','/repo/runtime/tests/ultra_su_auth_diagnostic_capture.cpp','/repo/runtime/maplesu-sdk/sdk/src/maplesu/process/fork_pipe.cpp','/repo/runtime/ultra/authorization/request_context.cpp','-Wl,--wrap=write','-Wl,--wrap=mmap','-o','su-auth-test']),('run',['./su-auth-test'])]:
  done=subprocess.run(docker+argv,capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=55);log=done.stdout+done.stderr;(out/(label+'.log')).write_text(log,encoding='utf-8');commands.append(dict(label=label,argv=docker+argv,exitCode=done.returncode));print(label,done.returncode,log[-9000:],flush=True)
  if done.returncode:break
 stable=before==snapshot();passed=len(commands)==2 and all(c['exitCode']==0 for c in commands) and stable

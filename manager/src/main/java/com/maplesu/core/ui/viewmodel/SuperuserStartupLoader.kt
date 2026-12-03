@@ -4,7 +4,6 @@ import dev.maplesu.manager.runtime.PageReadDeadline
 import dev.maplesu.manager.workmode.WorkMode
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 internal const val SUPERUSER_PAGE_TIMEOUT_MILLIS = 10_000L
@@ -13,17 +12,18 @@ internal const val SUPERUSER_PAGE_TIMEOUT_MILLIS = 10_000L
 internal class SuperuserStartupLoader(
     private val currentMode: () -> WorkMode?,
 ) {
-    /** The caller's earlier deadline covers every stage of the actual repository load. */
+    /** Package enumeration follows page cancellation; each SDK read keeps its own deadline. */
     suspend fun load(
         load: suspend (WorkMode?) -> Unit,
-    ): Boolean = withContext(PageReadDeadline.context(SUPERUSER_PAGE_TIMEOUT_MILLIS)) {
-        val remaining = ((requireNotNull(PageReadDeadline.currentNanos()) - System.nanoTime()) / 1_000_000L)
-            .coerceAtLeast(0L)
-        withTimeout(remaining) {
+    ): Boolean {
+        suspend fun read(): Boolean {
             currentCoroutineContext().ensureActive()
             load(currentMode())
             currentCoroutineContext().ensureActive()
-            true
+            return true
         }
+        val deadline = PageReadDeadline.currentNanos() ?: return read()
+        val remaining = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(0L)
+        return withTimeout(remaining) { read() }
     }
 }

@@ -88,6 +88,15 @@ internal fun NativeReceipt.authorizationDiagnosticSummary(): String = UltraSdkLo
         val transport = detail.transport
         append(" transport=${transport.status} errno=${transport.errno}")
         append(" childWait=${transport.childWaitStatus} transportValid=${transport.valid}")
+        detail.nativeDiagnostic?.let { native ->
+            append(" nativeDiagnostic=true actionStage=${native.actionStage} actionCode=${native.actionCode}")
+            append(" actionErrno=${native.actionErrno} authMode=${native.authMode}")
+            append(" syncAttemptCount=${native.syncAttemptCount} syncCode=${native.syncCode} syncErrno=${native.syncErrno}")
+            append(" managementStatus=${native.managementStatus} managementEffects=${native.managementEffects}")
+            append(" managementResult=${native.managementResult} managementCommand=${native.managementCommand}")
+            append(" managementCompleted=${native.managementCompleted} managementHasHandle=${native.managementHasHandle}")
+            append(" closeCode=${native.closeCode} closeErrno=${native.closeErrno} closeCompleted=${native.closeCompleted}")
+        }
     }
     if (data?.has("uidReadResult") == true) append(' ').append(uidReadDiagnosticSummary())
 })

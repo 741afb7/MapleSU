@@ -547,7 +547,7 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
             val ready = moduleReady && versionReady && authorization.ok && scopeCurrent
             startupReady = ready
             if (!ready) terminalReason = "CAPABILITIES_UNVERIFIED"
-            Log.i(TAG, "Ultra startup result ready=$ready managerSu=true modules=$moduleReady " +
+            Log.i(TAG, "Ultra startup result ready=$ready authoritySynchronized=true modules=$moduleReady " +
                 "version=$versionReady authorization=${authorization.ok} scopeCurrent=$scopeCurrent " +
                 "path=${if (live.rootAvailable) "live" else "recovery"} " +
                 "passMs=${android.os.SystemClock.elapsedRealtime() - passStarted} " +

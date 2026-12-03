@@ -23,6 +23,8 @@ import com.maplesu.core.ui.navigation3.Navigator
 import com.maplesu.core.ui.navigation3.Route
 import com.maplesu.core.ui.viewmodel.SuperUserViewModel
 import dev.maplesu.manager.workmode.ModeRuntime
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 
 @Composable
 fun SuperUserPager(
@@ -47,6 +49,14 @@ fun SuperUserPager(
                 viewModel.initializePreferences()
                 viewModel.loadAppList()
             }
+            viewModel.uiState
+                .distinctUntilChangedBy { it.blockedReason to it.error }
+                .collect { current ->
+                    if (current.error != null || current.blockedReason != null) {
+                        val detail = listOfNotNull(current.blockedReason, current.error?.toString()).joinToString("\n")
+                        OperationErrors.report(context.getString(R.string.superuser_operation_read), UltraSdkLogging.redact(detail))
+                    }
+                }
         } else if (!uiState.searchStatus.isCollapsed()) {
             viewModel.updateSearchStatus(uiState.searchStatus.copy(searchText = "", current = SearchStatus.Status.COLLAPSED))
         }
@@ -67,13 +77,6 @@ fun SuperUserPager(
         }
         initialResumeHandled.value = true
         onPauseOrDispose {}
-    }
-
-    LaunchedEffect(isCurrentPage, uiState.error, uiState.blockedReason) {
-        if (isCurrentPage && (uiState.error != null || uiState.blockedReason != null)) {
-            val detail = listOfNotNull(uiState.blockedReason, uiState.error?.toString()).joinToString("\n")
-            OperationErrors.report(context.getString(R.string.superuser_operation_read), UltraSdkLogging.redact(detail))
-        }
     }
 
     val onSearchTextChange: (String) -> Unit = viewModel::updateSearchText

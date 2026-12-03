@@ -3,6 +3,9 @@
 
 #include "cJSON.h"
 #include "../../maplesu-sdk/sdk/src/module/su_redirect_tu/su_auth_result_private.h"
+#include "../../maplesu-sdk/sdk/src/module/su_redirect_tu/su_uid_write_result_private.h"
+#include <cerrno>
+#include <new>
 #include <string>
 
 namespace maplesu::ultra {
@@ -49,6 +52,40 @@ inline cJSON* write_authorization_result(cJSON* root, const su_auth::ResultV1& r
         !cJSON_AddNumberToObject(transport, "childWaitStatus", result.childWaitStatus) ||
         !cJSON_AddBoolToObject(transport, "valid", result.childWaitStatusValid != 0) ||
         !cJSON_AddBoolToObject(detail, "diagnosticsComplete", available && !(result.flags & su_auth::kRecoveryOverflow))) return nullptr;
+    // Optional child evidence is independent of the public result/commit ABI.
+    // Omit it on JSON allocation failure without changing the business receipt.
+    const int diagnostic_errno = errno;
+    const auto native = su_auth::current_uid_write_diagnostic();
+    cJSON* diagnostic = cJSON_CreateObject();
+    if (diagnostic) {
+        try {
+        bool complete = cJSON_AddNumberToObject(diagnostic, "schemaVersion", 1) &&
+            cJSON_AddBoolToObject(diagnostic, "available", native.available != 0);
+        if (complete && native.available) {
+            complete = cJSON_AddNumberToObject(diagnostic, "actionStage", native.actionStage) &&
+                cJSON_AddStringToObject(diagnostic, "actionCode", std::to_string(native.actionCode).c_str()) &&
+                cJSON_AddNumberToObject(diagnostic, "actionErrno", native.actionErrno) &&
+                cJSON_AddNumberToObject(diagnostic, "authMode", native.authMode) &&
+                cJSON_AddNumberToObject(diagnostic, "syncAttemptCount", native.syncAttemptCount) &&
+                cJSON_AddStringToObject(diagnostic, "syncCode", std::to_string(native.syncCode).c_str()) &&
+                cJSON_AddNumberToObject(diagnostic, "syncErrno", native.syncErrno) &&
+                cJSON_AddNumberToObject(diagnostic, "managementStatus", native.managementStatus) &&
+                cJSON_AddNumberToObject(diagnostic, "managementEffects", native.managementEffects) &&
+                cJSON_AddStringToObject(diagnostic, "managementResult", std::to_string(native.managementResult).c_str()) &&
+                cJSON_AddNumberToObject(diagnostic, "managementCommand", native.managementCommand) &&
+                cJSON_AddBoolToObject(diagnostic, "managementCompleted", native.managementCompleted != 0) &&
+                cJSON_AddBoolToObject(diagnostic, "managementHasHandle", native.managementHasHandle != 0) &&
+                cJSON_AddStringToObject(diagnostic, "closeCode", std::to_string(native.closeCode).c_str()) &&
+                cJSON_AddNumberToObject(diagnostic, "closeErrno", native.closeErrno) &&
+                cJSON_AddBoolToObject(diagnostic, "closeCompleted", native.closeCompleted != 0);
+        }
+        if (!complete || !cJSON_AddItemToObject(detail, "nativeDiagnostic", diagnostic))
+            cJSON_Delete(diagnostic);
+        } catch (const std::bad_alloc&) {
+            cJSON_Delete(diagnostic);
+        }
+    }
+    errno = diagnostic_errno;
     return data;
 }
 

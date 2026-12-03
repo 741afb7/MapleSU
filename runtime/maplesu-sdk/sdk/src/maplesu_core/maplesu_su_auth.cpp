@@ -8,7 +8,9 @@
 #include "maplesu_process_cleanup_private.h"
 #include "../module/su_redirect_tu/su_auth_result_private.h"
 #include "../module/su_redirect_tu/su_uid_profile_private.h"
+#include "../module/su_redirect_tu/su_uid_write_result_private.h"
 #include <cerrno>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <utility>
 
@@ -173,13 +175,46 @@ KModErr clear_su_auth_list() {
 
 namespace maplesu::su_auth {
 namespace {
+struct UidWriteDiagnosticMemory {
+    uint32_t ready = 0;
+    std::array<uint8_t, kUidWriteDiagnosticBytes> bytes{};
+};
+class UidWriteDiagnosticExchange {
+public:
+    UidWriteDiagnosticExchange() {
+        const int saved_errno = errno;
+        void* memory = mmap(nullptr, sizeof(UidWriteDiagnosticMemory), PROT_READ | PROT_WRITE,
+            MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (memory != MAP_FAILED) memory_ = new (memory) UidWriteDiagnosticMemory;
+        errno = saved_errno;
+    }
+    ~UidWriteDiagnosticExchange() {
+        const int saved_errno = errno;
+        if (memory_) (void)munmap(memory_, sizeof(*memory_));
+        errno = saved_errno;
+    }
+    void publish(const UidWriteDiagnosticV1& value) {
+        if (!memory_) return;
+        memory_->bytes = uid_write_wire::encode(value);
+        __atomic_store_n(&memory_->ready, 1U, __ATOMIC_RELEASE);
+    }
+    void receive() {
+        if (memory_ && __atomic_load_n(&memory_->ready, __ATOMIC_ACQUIRE))
+            (void)uid_write_wire::decode(memory_->bytes.data(), memory_->bytes.size(),
+                uid_write_diagnostic_state());
+    }
+private:
+    UidWriteDiagnosticMemory* memory_ = nullptr;
+};
 KModErr mutate(const char* package, Operation operation, ResultV1& result,
                const uint32_t* full_uid = nullptr) {
+    uid_write_diagnostic_state() = {};
     result = ResultV1(operation);
     if (operation == Operation::Remove && !package)
         return fail(result, KModErr::ERR_MODULE_PARAM, Phase::EntryValidate);
     if (full_uid && (!package || !*package))
         return fail(result, KModErr::ERR_MODULE_PARAM, Phase::EntryValidate);
+    UidWriteDiagnosticExchange diagnostic_exchange;
     maplesu::sdk::fork_pipe_info pipe;
     maplesu::process::ChildOwner child;
     if (!child.prepare()) {
@@ -188,17 +223,40 @@ KModErr mutate(const char* package, Operation operation, ResultV1& result,
     }
     if (maplesu::sdk::fork_pipe_child_process(pipe)) {
         maplesu::storage::WorkerScope worker;
+        errno = 0;
         auto error = worker.root();
+        const bool rooted = is_ok(error);
         if (is_failed(error)) fail(result, error, Phase::EntryRoot);
-        else if (full_uid)
+        else if (full_uid) {
+            errno = 0;
             error = detail::transact_set_uid_profile(*full_uid, package, operation == Operation::Add, result);
-        else if (operation == Operation::Add || operation == Operation::Refresh)
+        } else if (operation == Operation::Add || operation == Operation::Refresh) {
+            errno = 0;
             error = detail::transact_add(package, result);
-        else if (operation == Operation::Remove) error = detail::transact_remove(package, result);
-        else error = detail::transact_clear(result);
+        } else if (operation == Operation::Remove) {
+            errno = 0;
+            error = detail::transact_remove(package, result);
+        } else {
+            errno = 0;
+            error = detail::transact_clear(result);
+        }
+        auto& diagnostic = uid_write_diagnostic_state();
+        diagnostic.available = 1;
+        diagnostic.actionStage = rooted ? 2 : 1;
+        diagnostic.actionCode = to_num(error);
+        diagnostic.actionErrno = is_failed(error) ? errno : 0;
+        diagnostic.authMode = static_cast<uint32_t>(kernel_module::maplesu_request_auth_mode(
+            kernel_module::maplesu_request_auth_state()));
+        errno = 0;
         const auto closed = worker.close_checked();
+        diagnostic.closeCode = to_num(closed);
+        diagnostic.closeErrno = is_failed(closed) ? errno : 0;
+        diagnostic.closeCompleted = 1;
         if (is_ok(error) && is_failed(closed)) error = fail(result, closed, Phase::EntryRoot);
         finish(result, error);
+        // Publish a bounded optional frame through this fork's shared memory.
+        // The original pipe/wait/deadline cannot depend on diagnostic delivery.
+        diagnostic_exchange.publish(diagnostic);
         const bool sent = maplesu::sdk::write_transfer_data_from_child(pipe, wire::encode(result));
         pipe.close_all();
         _exit(sent ? 0 : 1);
@@ -233,6 +291,7 @@ KModErr mutate(const char* package, Operation operation, ResultV1& result,
         result.childWaitStatusValid = 1;
     }
     const bool child_ok = completed && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (available && child_ok) diagnostic_exchange.receive();
     if (available && !child_ok) {
         result.transportStatus = static_cast<uint32_t>(completed ? Transport::ChildFailed : Transport::WaitFailed);
         result.transportErrno = wait_errno;

@@ -140,6 +140,7 @@ if(MAPLESU_OWNER_INSTALLATION_READ_TEST)
     target_compile_definitions(maplesu_ultra_bridge PRIVATE MAPLESU_OWNER_INSTALLATION_READ_TEST=1)
 endif()
 target_include_directories(maplesu_ultra_bridge PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/maplesu-sdk/sdk/include
     ${CMAKE_CURRENT_SOURCE_DIR}/ultra/authorization
     ${CMAKE_CURRENT_SOURCE_DIR}/ultra/third_party/cJSON
     ${CMAKE_CURRENT_SOURCE_DIR}/ultra/third_party/include)

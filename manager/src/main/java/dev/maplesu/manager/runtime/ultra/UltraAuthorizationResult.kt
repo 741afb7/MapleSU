@@ -18,9 +18,28 @@ data class UltraAuthorizationResult(
     val deliveryState: Long,
     val transport: Transport,
     val raw: JSONObject,
+    val nativeDiagnostic: NativeDiagnostic? = null,
 ) {
     data class Recovery(val phase: Long, val errorCode: String)
     data class Transport(val status: Long, val errno: Int, val childWaitStatus: Int, val valid: Boolean)
+    data class NativeDiagnostic(
+        val actionStage: Long,
+        val actionCode: String,
+        val actionErrno: Int,
+        val authMode: Long,
+        val syncAttemptCount: Long,
+        val syncCode: String,
+        val syncErrno: Int,
+        val managementStatus: Int,
+        val managementEffects: Long,
+        val managementResult: String,
+        val managementCommand: Long,
+        val managementCompleted: Boolean,
+        val managementHasHandle: Boolean,
+        val closeCode: String,
+        val closeErrno: Int,
+        val closeCompleted: Boolean,
+    )
 
     /** This invocation's delivery fact is independent of an earlier durable decision. */
     internal val deliveryConfirmed: Boolean get() = operationResultAvailable && diagnosticsComplete &&
@@ -40,6 +59,31 @@ data class UltraAuthorizationResult(
 
         private fun JSONObject.code(name: String): String? = (opt(name) as? String)?.takeIf {
             it.toLongOrNull()?.toString() == it
+        }
+
+        /** Optional evidence never invalidates the operation's original result or commit facts. */
+        private fun parseNativeDiagnostic(json: JSONObject?): NativeDiagnostic? {
+            if (json == null || json.uint("schemaVersion") != 1L || json.opt("available") != true) return null
+            return NativeDiagnostic(
+                json.integer("actionStage", 1L..2L) ?: return null,
+                json.code("actionCode") ?: return null,
+                json.sint("actionErrno") ?: return null,
+                json.integer("authMode", 0L..3L) ?: return null,
+                json.uint("syncAttemptCount") ?: return null,
+                json.code("syncCode") ?: return null,
+                json.sint("syncErrno") ?: return null,
+                json.sint("managementStatus") ?: return null,
+                json.uint("managementEffects") ?: return null,
+                (json.opt("managementResult") as? String)?.takeIf {
+                    it.toULongOrNull()?.toString() == it
+                } ?: return null,
+                json.uint("managementCommand") ?: return null,
+                json.opt("managementCompleted") as? Boolean ?: return null,
+                json.opt("managementHasHandle") as? Boolean ?: return null,
+                json.code("closeCode") ?: return null,
+                json.sint("closeErrno") ?: return null,
+                json.opt("closeCompleted") as? Boolean ?: return null,
+            )
         }
 
         internal fun parse(value: JSONObject?): UltraAuthorizationResult? {
@@ -87,7 +131,8 @@ data class UltraAuthorizationResult(
                         .any(json::has)) return null
             }
             return UltraAuthorizationResult(available, operation, resultCode, primaryCode, primaryPhase,
-                recoveries, total, complete, commit, restore, delivery, transport, json)
+                recoveries, total, complete, commit, restore, delivery, transport, json,
+                parseNativeDiagnostic(json.optJSONObject("nativeDiagnostic")))
         }
     }
 }
