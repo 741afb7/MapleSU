@@ -229,6 +229,7 @@ fun AppProfileScreen(uid: Int) {
             lastSubmitted = null
             saving = false
             loading = false
+            loadAttempt += 1
         }
     }
     LaunchedEffect(uid, packageName, primaryAppInfo.special, loadAttempt) {

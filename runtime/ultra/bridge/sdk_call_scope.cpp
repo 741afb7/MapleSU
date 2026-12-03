@@ -92,7 +92,8 @@ CallPolicy call_policy(const char* operation) {
     if (named(operation, {"add_su_auth_list", "refresh_su_auth_list", "remove_su_auth_list",
                           "clear_su_auth_list", "set_su_uid_profile"}))
         return {Access::Exclusive, Environment, Authorization};
-    if (named(operation, {"get_all_modules_list", "get_module_control_capabilities", "get_module_control"}))
+    if (named(operation, {"get_all_modules_list", "get_module_control_capabilities", "get_module_control",
+                          "capture_module_environment"}))
         return {Access::Read, Environment | Modules};
     if (named(operation, {"install_module", "install_module_dev_run_once", "uninstall_module", "set_module_enabled"}))
         return {Access::Exclusive, Environment, Modules | Policy | WebUi};

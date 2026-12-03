@@ -164,18 +164,23 @@ internal object ManagerAuthorizations {
             snapshot.applied.any { it.backend == latest.backend && it.ok && it.rev >= snapshot.rev } &&
             profile.rules.isEmpty() && ManagerSuProfiles.fromNative(profile) == SuProfile.legacy(name, identity.uid, profile.allowSu)
         // A later decision for another UID does not invalidate this UID's complete application.
-        // Only the immediately preceding complete watermark covers unchanged custom Profile fields.
-        val previous = snapshot.applied.asReversed().firstOrNull {
-            it.rev == snapshot.rev - 1
+        // Keep the last result at each revision; a later failed mark supersedes its success.
+        val previous = snapshot.applied.asReversed().distinctBy { it.rev }.firstOrNull {
+            it.backend == "ULTRA_ALLOWLIST" && it.ok && it.rev < snapshot.rev
         }
         val targetRev = maxOf(snapshot.uidRevOf(identity.uid), snapshot.tombRev(identity.uid),
             snapshot.profileRev[identity.uid] ?: 0L)
-        val otherDecision = snapshot.uidRev.any { it.key != identity.uid && it.value == snapshot.rev } ||
-            snapshot.profileRev.any { it.key != identity.uid && it.value == snapshot.rev } ||
-            snapshot.tombs.any { it.uid != identity.uid && it.rev == snapshot.rev }
+        val otherRevisions = (snapshot.uidRev.filterKeys { it != identity.uid }.values +
+            snapshot.profileRev.filterKeys { it != identity.uid }.values +
+            snapshot.tombs.filter { it.uid != identity.uid }.map { it.rev })
+            .filter { previous != null && it > previous.rev && it <= snapshot.rev }.toSet()
+        val onlyOtherDecisions = previous != null &&
+            otherRevisions.size.toLong() == snapshot.rev - previous.rev &&
+            snapshot.applied.drop(snapshot.applied.lastIndexOf(previous) + 1)
+                .all { it.backend == "ULTRA_ALLOWLIST" }
         val unchangedApplied = uidConfirmed && snapshot.enabled && !snapshot.switchPending &&
             latest?.backend == "ULTRA_ALLOWLIST" && previous?.backend == "ULTRA_ALLOWLIST" && previous.ok &&
-            targetRev > 0 && targetRev <= previous.rev && otherDecision &&
+            targetRev > 0 && targetRev <= previous.rev && onlyOtherDecisions &&
             (snapshot.pendingApplyRev == null || snapshot.pendingApplyRev == snapshot.rev)
         val applied = !snapshot.pendingApply() && latest?.ok == true && latest.rev >= snapshot.rev ||
             !snapshot.switchPending && snapshot.pendingApplyRev == null && currentDefault || unchangedApplied
