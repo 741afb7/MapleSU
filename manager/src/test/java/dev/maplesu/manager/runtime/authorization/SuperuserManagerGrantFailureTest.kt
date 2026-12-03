@@ -63,16 +63,18 @@ internal object ManagerGrantFailureFixture {
 }
 
 class SuperuserManagerGrantFailureTest {
-    @Test fun aFailedSnapshotKeepsItsOriginalCodeDetailRevisionAndPendingState() {
+    @Test fun aFailedEnsureKeepsItsOriginalCodeDetailRevisionAndPendingState() {
         var calls = 0
         val detail = "stage=mirror code=-19934 effects=8\ncurrent receipt retained"
         val client = ManagerGrantFailureFixture.client { command ->
             calls++
+            assertTrue(command.contains("'ensure-manager-grant'"))
             ManagerGrantFailureFixture.reply(command,
                 ManagerGrantFailureFixture.failureLine(SuCodes.SU_AUTH_APPLY_PENDING, 42, true, detail))
         }
         val result = SuperuserControl.ensureManagerGrant(ManagerGrantFailureFixture.context(),
             ManagerGrantFailureFixture.scope(client))
+        assertFalse(result.ok)
         assertFalse(result.succeeded)
         assertEquals(SuCodes.SU_AUTH_APPLY_PENDING, result.code)
         assertEquals(42L, result.rev)
@@ -93,19 +95,21 @@ class SuperuserManagerGrantFailureTest {
         assertEquals(1, calls)
     }
 
-    @Test fun anExpiredSnapshotPreservesAdmissionDetailWithoutSubmittingRoot() {
+    @Test fun anExpiredEnsurePreservesLockDeadlineWithoutSubmittingRoot() {
         var calls = 0
-        val client = ManagerGrantFailureFixture.client { calls++; error("Expired snapshot submitted") }
+        val client = ManagerGrantFailureFixture.client { calls++; error("Expired ensure submitted") }
         val result = runBlocking(PageReadDeadline.context(0)) {
             SuperuserControl.ensureManagerGrant(ManagerGrantFailureFixture.context(),
                 ManagerGrantFailureFixture.scope(client))
         }
-        assertEquals(SuCodes.SU_TRANSPORT_UNAVAILABLE, result.code)
-        assertEquals("ULTRA_ROOT_FAILED:MAPLESU_SDK_DEADLINE_EXCEEDED", result.detail)
+        assertEquals("SU_AUTH_LOCK_DEADLINE_EXCEEDED", result.code)
+        assertEquals("", result.detail)
+        assertEquals(0L, result.rev)
+        assertFalse(result.pendingApply)
         assertEquals(0, calls)
     }
 
-    @Test fun aScopeChangedDuringSnapshotNeverAttachesThePreviousAuthorityFailure() {
+    @Test fun aScopeChangedDuringEnsurePreservesItsActualFailureReceipt() {
         var current = true
         var calls = 0
         val client = ManagerGrantFailureFixture.client { command ->
@@ -116,6 +120,25 @@ class SuperuserManagerGrantFailureTest {
         }
         val result = SuperuserControl.ensureManagerGrant(ManagerGrantFailureFixture.context(),
             ManagerGrantFailureFixture.scope(client) { current })
+        assertFalse(result.ok)
+        assertEquals(SuCodes.AUTH_DENIED, result.code)
+        assertEquals("old scope detail", result.detail)
+        assertEquals(42L, result.rev)
+        assertTrue(result.pendingApply)
+        assertEquals(1, calls)
+    }
+
+    @Test fun aScopeChangedDuringCurrentGrantDoesNotPublishStaleSuccess() {
+        var current = true
+        var calls = 0
+        val client = ManagerGrantFailureFixture.client { command ->
+            calls++
+            assertTrue(command.contains("'ensure-manager-grant'"))
+            current = false
+            ManagerGrantFailureFixture.reply(command, "OK rev=42 pending=0 detail=manager-grant-current code=OK")
+        }
+        val result = SuperuserControl.ensureManagerGrant(ManagerGrantFailureFixture.context(),
+            ManagerGrantFailureFixture.scope(client) { current })
         assertEquals("SU_AUTH_SCOPE_CHANGED", result.code)
         assertEquals("", result.detail)
         assertEquals(0L, result.rev)
@@ -123,7 +146,7 @@ class SuperuserManagerGrantFailureTest {
         assertEquals(1, calls)
     }
 
-    @Test fun malformedSuccessfulSnapshotStaysAReadFailureAndIsNotReplayed() {
+    @Test fun malformedSuccessfulEnsureStaysAProtocolFailureAndIsNotReplayed() {
         var calls = 0
         val client = ManagerGrantFailureFixture.client { command ->
             calls++
@@ -131,7 +154,10 @@ class SuperuserManagerGrantFailureTest {
         }
         val result = SuperuserControl.ensureManagerGrant(ManagerGrantFailureFixture.context(),
             ManagerGrantFailureFixture.scope(client))
-        assertEquals(SuCodes.SU_STORE_READ_FAILED, result.code)
+        assertEquals(SuCodes.SU_STORE_WRITE_FAILED, result.code)
+        assertEquals("invalid-result:unexpected-field", result.detail)
+        assertEquals(0L, result.rev)
+        assertFalse(result.pendingApply)
         assertFalse(result.succeeded)
         assertEquals(1, calls)
     }

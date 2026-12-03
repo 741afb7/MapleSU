@@ -64,7 +64,7 @@ fun ultraSdkJavaString(value: String): String =
     "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 val ultraSdkDirectory = providers.gradleProperty("maplesuUltraSdkDirectory").orNull
-    ?.let { rootProject.file(it) } ?: rootProject.file("runtime/maplesu-sdk")
+    ?.let { rootProject.file(it) } ?: rootProject.file(".build/manager-inputs/sdk")
 val ultraSdkIdentityManifest = ultraSdkJson(ultraSdkDirectory.resolve("SDK-RELEASE.json"))
 val policyBootBackend = ultraSdkIdentityManifest?.ultraSdkObject("environmentPolicyBoot")?.ultraSdkObject("backend")
 val policyBootExpectedSha256 = policyBootBackend?.ultraSdkText("sha256").orEmpty()
@@ -268,7 +268,7 @@ abstract class PackageNormalRetainedJni : DefaultTask() {
     }
 }
 val normalPayloadDirectory = providers.gradleProperty("maplesuNormalPayloadDirectory")
-    .map { rootProject.file(it) }.getOrElse(layout.projectDirectory.dir("src/main/jniLibs").asFile)
+    .map { rootProject.file(it) }.getOrElse(rootProject.file(".build/manager-inputs/normal"))
 val packageNormalRetainedJni = tasks.register<PackageNormalRetainedJni>("packageNormalRetainedJni") {
     sourceDirectory.set(normalPayloadDirectory)
     libraries.from(fileTree(normalPayloadDirectory) {

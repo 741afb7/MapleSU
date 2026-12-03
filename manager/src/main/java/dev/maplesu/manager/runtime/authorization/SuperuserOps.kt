@@ -95,6 +95,11 @@ internal object SuperuserOps {
             operation == "count" -> currentGrantCount(identities, storePath, journalFile).toString()
             operation == "has" && args.size == 1 ->
                 hasCurrentGrant(identities, storePath, journalFile, args[0].toInt()).toString()
+            operation == "ensure-manager-grant" && args.isEmpty() -> {
+                val identity = identities.read(managerUid)
+                    ?: throw IllegalStateException(SuCodes.AUTH_IDENTITY_CHANGED)
+                outcome(transaction().ensureManagerGrant(identity))
+            }
             operation == "grant" && args.size == 1 -> {
                 val uid = args[0].toInt()
                 val identity = identities.read(uid)

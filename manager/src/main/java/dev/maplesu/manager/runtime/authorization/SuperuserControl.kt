@@ -149,26 +149,8 @@ object SuperuserControl {
         commit(context, scope, "initialize-installation")
 
     /** Manager startup may create its first entry, but never undo a disable or revocation. */
-    internal fun ensureManagerGrant(context: Context, scope: UltraAuthorization.Scope): Result {
-        val uid = context.applicationInfo.uid
-        if (!scope.current()) return Result.failure("SU_AUTH_SCOPE_CHANGED")
-        val reply = runTool(context, scope, "snapshot")
-        if (!scope.current()) return Result.failure("SU_AUTH_SCOPE_CHANGED")
-        val observed = when (reply) {
-            is RootToolOutcome.Ok -> snapshotOf(reply) ?: return Result.failure(SuCodes.SU_STORE_READ_FAILED)
-            is RootToolOutcome.Failed -> return reply.result()
-        }
-        if (!observed.enabled || observed.switchPending) return Result.failure(SuCodes.AUTH_DISABLED)
-        if (observed.revoked(uid) || observed.profileOf(uid)?.profile?.allowSu == false)
-            return Result.failure(SuCodes.AUTH_NOT_GRANTED)
-        val identity = AndroidApplicationIdentities(context).read(uid)
-            ?: return Result.failure(SuCodes.AUTH_IDENTITY_CHANGED)
-        if (!scope.current()) return Result.failure("SU_AUTH_SCOPE_CHANGED")
-        if (ManagerSuperuserPolicy.decide(observed, uid, identity).allowed)
-            return Result(true, observed.rev, detail = "manager-grant-current")
-        if (observed.grantOf(uid) != null) return Result.failure(SuCodes.AUTH_IDENTITY_CHANGED)
-        return grant(context, uid, scope)
-    }
+    internal fun ensureManagerGrant(context: Context, scope: UltraAuthorization.Scope): Result =
+        commit(context, scope, "ensure-manager-grant")
 
     @JvmStatic
     fun saveProfile(context: Context, profile: SuProfile): Result = saveProfile(context, profile, null)
@@ -498,6 +480,9 @@ object SuperuserControl {
         } else OutcomeKind.TRANSACTION
         val outcome = parseOutcome(reply, kind = kind)
         if (!outcome.ok) return@withPageDeadline outcome
+        if (arguments.firstOrNull() == "ensure-manager-grant" && outcome.detail == "manager-grant-current")
+            return@withPageDeadline if (scopeCurrent(transactionScope)) outcome
+                else Result.failure("SU_AUTH_SCOPE_CHANGED")
         DirectPolicy.invalidate()
         val snapshot = snapshot(context, transactionScope)
         // Every committed Hook decision, including WebUI writes, refreshes live

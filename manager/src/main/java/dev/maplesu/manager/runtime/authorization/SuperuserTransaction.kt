@@ -116,6 +116,10 @@ class SuperuserTransaction(
 
     fun grant(identity: ApplicationIdentity, origin: String = "manager"): Outcome = grantProfile(identity, null, origin)
 
+    /** Startup may fill its first entry, but never replace a current user decision. */
+    fun ensureManagerGrant(identity: ApplicationIdentity): Outcome =
+        grantProfile(identity, null, "manager-startup", ensureManager = true)
+
     /** Explicit environment installation only; an existing disabled authority is preserved. */
     fun initializeForInstallationIfAbsent(identity: ApplicationIdentity): Outcome {
         val resolved = try { requireIdentity(identity) }
@@ -144,13 +148,25 @@ class SuperuserTransaction(
             else revokeProfile(identity.uid, profile.name, origin, stored)
     }
 
-    private fun grantProfile(identity: ApplicationIdentity, requested: SuProfile?, origin: String): Outcome {
+    private fun grantProfile(identity: ApplicationIdentity, requested: SuProfile?, origin: String,
+                             ensureManager: Boolean = false): Outcome {
         val resolved = try {
             requireIdentity(identity)
         } catch (error: Throwable) {
             return Outcome(false, revision(), SuCodes.AUTH_IDENTITY_CHANGED, detail = describe(error))
         }
         return locked { state, journal ->
+            if (ensureManager) {
+                val observed = AuthorizationsSnapshot.from(state.enabled, state.grants, journal, state.profiles)
+                if (!observed.enabled || observed.switchPending)
+                    return@locked Outcome(false, journal.rev, SuCodes.AUTH_DISABLED)
+                if (observed.revoked(resolved.uid) || observed.profileOf(resolved.uid)?.profile?.allowSu == false)
+                    return@locked Outcome(false, journal.rev, SuCodes.AUTH_NOT_GRANTED)
+                if (ManagerSuperuserPolicy.decide(observed, resolved.uid, resolved).allowed)
+                    return@locked Outcome(true, journal.rev, detail = "manager-grant-current")
+                if (observed.grantOf(resolved.uid) != null)
+                    return@locked Outcome(false, journal.rev, SuCodes.AUTH_IDENTITY_CHANGED)
+            }
             val at = now()
             val prepared = journal.revoked(resolved.uid, resolved.packageName, at)
             val profile = requested ?: state.profiles[resolved.uid]?.takeIf { it.identity.matches(resolved) }

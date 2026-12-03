@@ -1209,7 +1209,7 @@ private fun installStockTarget(
             return when (built) {
                 is UltraImageBuild.Candidate, is UltraImageBuild.AlreadyPatched -> {
                     val result = if (built is UltraImageBuild.Candidate) built else {
-                        onStdout("镜像已修补，继续安装")
+                        onStdout(if (exportOnly) "镜像已修补，继续导出" else "镜像已修补，继续安装")
                         (built as UltraImageBuild.AlreadyPatched).candidate
                     }
                     check(result.partition == partition) { "ULTRA_KERNEL_CANDIDATE_PARTITION_MISMATCH" }

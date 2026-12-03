@@ -115,4 +115,120 @@ class UltraEnvironmentUninstallerTest {
         assertFalse(result.stockRestored)
         assertEquals("ULTRA_STOCK_REBOOT_FAILED", result.sdkError)
     }
+
+    @Test fun retiredScopeAtEntryStopsAllWritesAndRestoration() {
+        for (permanent in listOf(false, true)) {
+            val events = mutableListOf<String>()
+            val before = UltraEnvironmentUpgrade.installedKernelRevision.value
+            val result = UltraEnvironmentUninstaller.uninstall(permanent,
+                restoreStock = { events += "restore"; UltraEnvironmentUninstaller.Restoration(true, true) },
+                persistRemoval = { events += "persist" }, removeSdk = { events += "sdk"; receipt(true) },
+                rebootStock = { events += "reboot"; true }, isCurrent = { false })
+            assertTrue(events.isEmpty())
+            assertEquals(before, UltraEnvironmentUpgrade.installedKernelRevision.value)
+            assertFalse(result.ok)
+            assertTrue(result.scopeChanged)
+            assertFalse(result.restorationCompleted)
+            assertNull(result.receipt)
+            assertEquals("ULTRA_UNINSTALL_SCOPE_CHANGED", result.sdkError)
+        }
+    }
+
+    @Test fun restoredImagesKeepCompletedEffectsWhenScopeRetiresBeforePersistence() {
+        for (stockRestored in listOf(false, true)) {
+            var current = true
+            val events = mutableListOf<String>()
+            val before = UltraEnvironmentUpgrade.installedKernelRevision.value
+            val result = UltraEnvironmentUninstaller.uninstall(true,
+                restoreStock = {
+                    events += "restore"
+                    current = false
+                    UltraEnvironmentUninstaller.Restoration(true, stockRestored)
+                },
+                persistRemoval = { events += "persist" }, removeSdk = { events += "sdk"; receipt(true) },
+                rebootStock = { events += "reboot"; true }, isCurrent = { current })
+            assertEquals(listOf("restore"), events)
+            assertEquals(before, UltraEnvironmentUpgrade.installedKernelRevision.value)
+            assertFalse(result.ok)
+            assertTrue(result.scopeChanged)
+            assertTrue(result.restorationCompleted)
+            assertEquals(stockRestored, result.stockRestored)
+            assertEquals("ULTRA_UNINSTALL_SCOPE_CHANGED", result.sdkError)
+            assertNull(result.receipt)
+        }
+    }
+
+    @Test fun scopeRetiredAfterPersistenceStopsSdkWithoutLosingRemovalIntent() {
+        var current = true
+        val events = mutableListOf<String>()
+        val before = UltraEnvironmentUpgrade.installedKernelRevision.value
+        val result = UltraEnvironmentUninstaller.uninstall(false,
+            restoreStock = { error("temporary removal must retain boot") },
+            persistRemoval = { events += "persist"; current = false },
+            removeSdk = { events += "sdk"; receipt(true) }, isCurrent = { current })
+        assertEquals(listOf("persist"), events)
+        assertEquals(before, UltraEnvironmentUpgrade.installedKernelRevision.value)
+        assertFalse(result.ok)
+        assertTrue(result.scopeChanged)
+        assertNull(result.receipt)
+        assertEquals("ULTRA_UNINSTALL_SCOPE_CHANGED", result.sdkError)
+    }
+
+    @Test fun completedSdkReceiptRemainsOriginalWhenScopeRetiresAfterDispatch() {
+        var current = true
+        var calls = 0
+        val original = NativeReceipt(1, "maplesu_ultra", 1, "uninstall", true, "OK", 0,
+            "native-completed", null, "{\"effects\":[\"removed\"],\"operationCompleted\":true}", operationCompleted = true)
+        val result = UltraEnvironmentUninstaller.uninstall(false,
+            restoreStock = { error("temporary removal must retain boot") }, persistRemoval = {},
+            removeSdk = { calls += 1; current = false; original }, isCurrent = { current })
+        assertEquals(1, calls)
+        assertSame(original, result.receipt)
+        assertTrue(result.ok)
+        assertTrue(result.scopeChanged)
+        assertEquals("OK", result.sdkError)
+        assertEquals(0, result.sdkErrorCode)
+        assertEquals("native-completed", result.reason)
+        assertEquals(original.raw, result.receipt?.raw)
+        assertEquals(true, result.receipt?.operationCompleted)
+    }
+
+    @Test fun pendingAndUnknownSdkReceiptsKeepDetailsWithoutReplay() {
+        for ((error, code) in listOf("PENDING" to -115, "UNKNOWN" to -11)) {
+            for (retire in listOf(false, true)) {
+                var current = true
+                var calls = 0
+                val original = NativeReceipt(1, "maplesu_ultra", 1, "uninstall", false, error, code,
+                    "native-detail", null, "{\"handle\":\"txn-7\",\"errno\":${-code},\"effects\":[\"submitted\"]}")
+                val result = UltraEnvironmentUninstaller.uninstall(false,
+                    restoreStock = { error("temporary removal must retain boot") }, persistRemoval = {},
+                    removeSdk = { calls += 1; current = !retire; original }, isCurrent = { current })
+                assertEquals(1, calls)
+                assertSame(original, result.receipt)
+                assertFalse(result.ok)
+                assertEquals(retire, result.scopeChanged)
+                assertEquals(error, result.sdkError)
+                assertEquals(code, result.sdkErrorCode)
+                assertEquals("native-detail", result.reason)
+                assertEquals(original.raw, result.receipt?.raw)
+            }
+        }
+    }
+
+    @Test fun rebootResultKeepsCompletedRestorationAfterScopeRetires() {
+        for (rebooted in listOf(false, true)) {
+            var current = true
+            var reboots = 0
+            val result = UltraEnvironmentUninstaller.uninstall(true,
+                restoreStock = { UltraEnvironmentUninstaller.Restoration(true, true) }, persistRemoval = {},
+                removeSdk = { error("restored stock images do not require SDK removal") },
+                rebootStock = { reboots += 1; current = false; rebooted }, isCurrent = { current })
+            assertEquals(1, reboots)
+            assertEquals(rebooted, result.ok)
+            assertEquals(if (rebooted) "OK" else "ULTRA_STOCK_REBOOT_FAILED", result.sdkError)
+            assertTrue(result.scopeChanged)
+            assertTrue(result.stockRestored)
+            assertTrue(result.restorationCompleted)
+        }
+    }
 }
