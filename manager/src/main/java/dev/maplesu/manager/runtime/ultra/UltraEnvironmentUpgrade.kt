@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Looper
 import android.util.Log
 import dev.maplesu.manager.runtime.SU_AUTH_LOCK_DEADLINE_EXCEEDED
+import dev.maplesu.manager.runtime.PageReadDeadline
 import dev.maplesu.manager.runtime.withPageDeadline
 import dev.maplesu.manager.modules.UltraRootKeyStore
 import dev.maplesu.manager.workmode.ModeActivation
@@ -83,18 +84,29 @@ object UltraEnvironmentUpgrade {
     private class CapturedIdentity(val client: UltraRuntimeClient, val current: () -> Boolean,
                                    val installedVersion: NativeReceipt?)
 
+    private fun captureLifecycle(context: Context): () -> Boolean {
+        val activation = ModeRuntime.activation
+        val boot = UltraEnvironmentAutoSetup.currentBootId()
+        val deadline = PageReadDeadline.currentNanos()
+        val marker = UltraRootKeyStore.captureOwnerMarker(context)
+        return {
+            val observedBoot = UltraEnvironmentAutoSetup.currentBootId()
+            !Thread.currentThread().isInterrupted && ModeRuntime.activation === activation && marker() &&
+                (boot == null || observedBoot == null || observedBoot == boot) &&
+                (deadline == null || deadline - System.nanoTime() > 0) && ModeRuntime.active != WorkMode.KSU &&
+                !LiteImplantQuiesceGate.isBlocked() && !WorkModeSwitchSession.executing &&
+                !UltraRootKeyStore.isSuspended(context)
+        }
+    }
+
     /** Capture the operation lifecycle; the SDK resolves and checks its calling identity. */
     private fun captureIdentity(context: Context): CapturedIdentity {
-        val marker = UltraSdkCredentials.captureOwnerMarker(context)
-        fun current() = marker() &&
-            (ModeRuntime.active == WorkMode.LITE || ModeRuntime.active == null) &&
-            !LiteImplantQuiesceGate.isBlocked() && !WorkModeSwitchSession.executing &&
-            !UltraRootKeyStore.isSuspended(context)
-        val client = UltraSdkCredentials.client(context, ::current)
+        val current = captureLifecycle(context)
+        val client = UltraSdkCredentials.client(context, current)
         val installed = runCatchingCancellable { client.installedEnvironmentVersion() }.getOrNull()
         val legacy = if (installed?.sdkError == "ERR_MODULE_NO_BOOT" && installed.sdkErrorCode == -19998)
             UltraLegacyCredential.read(context) else null
-        if (legacy == null || !current()) return CapturedIdentity(client, ::current, installed)
+        if (legacy == null || !current()) return CapturedIdentity(client, current, installed)
         fun legacyCurrent() = current() && legacy.isCurrent(context)
         val migrationClient = UltraRuntimeClient().withLegacyCredential(legacy).scoped(::legacyCurrent)
         val legacyVersion = runCatchingCancellable { migrationClient.installedEnvironmentVersion() }.getOrNull()
@@ -270,7 +282,8 @@ object UltraEnvironmentUpgrade {
                     boot, saved[KEY_FULL_INSTALL_STAGE]) != "VERIFY") return@withPageDeadline null
             verifyCompletedFullInstall(context) {
                 val current = prefs.all
-                ModeRuntime.activation === activation && UltraEnvironmentAutoSetup.currentBootId() == boot &&
+                val observedBoot = UltraEnvironmentAutoSetup.currentBootId()
+                ModeRuntime.activation === activation && (observedBoot == null || observedBoot == boot) &&
                     listOf(KEY_FULL_INSTALL_BOOT, KEY_FULL_INSTALL_ENV_BOOT, KEY_FULL_INSTALL_STAGE)
                         .all { current[it] == saved[it] }
             }
@@ -318,27 +331,27 @@ object UltraEnvironmentUpgrade {
     /** Post-reboot observation completes a prior submission, without another install/reboot. */
     private fun verifyCompletedFullInstall(context: Context,
                                            transactionCurrent: () -> Boolean = { true }): Result = runCatchingCancellable {
-        val owner = UltraRuntimeClient().queryManagerOwnerIdentity().identity
-            ?: return Result.FAILED
+        val lifecycle = captureLifecycle(context)
+        fun lifecycleCurrent() = lifecycle() && transactionCurrent()
+        val client = UltraSdkCredentials.client(context, ::lifecycleCurrent)
+        val owner = client.queryManagerOwnerIdentity().identity ?: return Result.FAILED
         UltraEnvironmentProbe.refresh(context, force = true)
-        val marker = UltraSdkCredentials.captureOwnerMarker(context)
-        val client = UltraSdkCredentials.client(context)
-        fun current() = marker() && client.queryManagerOwnerIdentity().identity == owner && transactionCurrent()
+        fun current() = lifecycleCurrent() && client.queryManagerOwnerIdentity().identity == owner && lifecycleCurrent()
         val observation = UltraInstalledIdentityProbe.readAndVerify(context, client)
         if (!observation.verification.verified || !current()) return Result.FAILED
-        val scope = UltraAuthorization.Scope(client, ::current, ::current)
+        val scope = UltraAuthorization.Scope(client, ::lifecycleCurrent, ::lifecycleCurrent)
         val initialized = dev.maplesu.manager.runtime.authorization.SuperuserControl
             .initializeForInstallationIfAbsent(context, scope)
         if (!initialized.succeeded || !current()) return Result.FAILED
         val migrated = dev.maplesu.manager.runtime.authorization.SuperuserControl.migrate(context, scope)
         if (!migrated.succeeded || !current()) return Result.FAILED
-        if (!UltraSelfWhitelist.onEnvironmentInstalled(context, client, ::current).succeeded || !current())
+        if (!UltraSelfWhitelist.onEnvironmentInstalled(context, client, ::lifecycleCurrent).succeeded || !current())
             return Result.FAILED
         val modules = client.moduleList()
         if (!modules.succeeded || modules.array("modules") == null || !current()) return Result.FAILED
         if (UltraSuChannel().rootUid() != 0 || !current()) return Result.FAILED
         if (!UltraInstalledIdentityProbe.persist(context, observation.identity) || !current()) return Result.FAILED
-        publishUpgradedVersion(context, transactionCurrent = ::current)
+        publishUpgradedVersion(context, transactionCurrent = ::lifecycleCurrent)
         if (!current()) return Result.FAILED
         finishFullInstall(context)
         recordStatus(context, "verified")
@@ -351,8 +364,8 @@ object UltraEnvironmentUpgrade {
     private fun publishUpgradedVersion(context: Context, transactionCurrent: () -> Boolean) {
         if (!transactionCurrent()) return
         val observation = UltraSdkUpgradeRequirement.beginObservation()
-        val marker = UltraSdkCredentials.captureOwnerMarker(context)
-        fun current() = marker() && transactionCurrent()
+        val lifecycle = captureLifecycle(context)
+        fun current() = lifecycle() && transactionCurrent()
         val client = UltraSdkCredentials.client(context, ::current)
         val installed = runCatchingCancellable { client.installedEnvironmentVersion() }.getOrNull()
         val bundled = runCatchingCancellable { client.sdkVersion() }.getOrNull()

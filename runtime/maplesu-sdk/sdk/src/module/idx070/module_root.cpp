@@ -8,6 +8,7 @@
 #include "maplesu_early_fixed_private.h"
 #include "maplesu_storage_private.h"
 #include "maplesu_root_private.h"
+#include "maplesu_root_progress_private.h"
 #include "maplesu_caps_private.h"
 #include "maplesu_hook_private.h"
 #include "maplesu_request_identity.h"
@@ -232,7 +233,11 @@ static KModErr set_current_root_impl(bool bypass_selinux, bool preserve_session)
     root_transition = {};
     root_transition.process = getpid();
     auto& result = root_transition.result;
-    result.phase = "credentials";
+    const auto set_phase = [&](const char* phase) noexcept {
+        result.phase = phase;
+        maplesu::root_progress::publish(root_transition_phase_code(phase));
+    };
+    set_phase("credentials");
     result.owner_mode = kernel_module::maplesu_request_owner_mode();
     const auto finish = [&](KModErr error, int system_error = 0) {
         result.error = error;
@@ -249,14 +254,14 @@ static KModErr set_current_root_impl(bool bypass_selinux, bool preserve_session)
             return finish(err, errno);
         }
         if (managed) {
-            result.phase = "task_state";
+            set_phase("task_state");
             const uint64_t required = MAPLESU_CAP_CREDENTIAL | MAPLESU_CAP_TASK_STATE | MAPLESU_CAP_PROCATTR;
             if ((capabilities & required) != required) {
                 result.task_state_error = KModErr::ERR_MODULE_TEST_CHANNEL;
                 errno = EOPNOTSUPP;
                 return finish(result.task_state_error, errno);
             }
-            result.phase = "credentials";
+            set_phase("credentials");
             result.credentials_attempted = true;
             errno = 0;
             err = kernel_module::maplesu_request_owner_root();
@@ -271,7 +276,7 @@ static KModErr set_current_root_impl(bool bypass_selinux, bool preserve_session)
                 return finish(err, credentials_errno);
             }
 
-            result.phase = "task_state";
+            set_phase("task_state");
             result.task_state_attempted = true;
             errno = 0;
             err = kernel_module::maplesu_request_owner_task_state();
@@ -298,19 +303,19 @@ static KModErr set_current_root_impl(bool bypass_selinux, bool preserve_session)
         }
 
         if (bypass_selinux && !managed) {
-            result.phase = "process_name";
+            set_phase("process_name");
             err = set_current_name_bypass_selinux();
             if (is_failed(err)) return finish(err, errno);
         }
 
-        result.phase = "session";
+        set_phase("session");
         if (!preserve_session && setsid() < 0 && getpgrp() != getpid() && setpgid(0, 0) < 0)
             return finish(KModErr::ERR_MODULE_CRED_DANGER, errno);
-        result.phase = "signal";
+        set_phase("signal");
         if (!preserve_session && signal(SIGPIPE, SIG_IGN) == SIG_ERR)
             return finish(KModErr::ERR_MODULE_CRED_DANGER, errno);
 
-        result.phase = "namespace_open";
+        set_phase("namespace_open");
         const int mnt_ns_fd = open("/proc/1/ns/mnt", O_RDONLY | O_CLOEXEC);
         if (mnt_ns_fd < 0) return finish(KModErr::ERR_MODULE_OPEN_FILE, errno);
         int self_ns_fd = open("/proc/thread-self/ns/mnt", O_RDONLY | O_CLOEXEC);
@@ -325,7 +330,7 @@ static KModErr set_current_root_impl(bool bypass_selinux, bool preserve_session)
             close(mnt_ns_fd);
             return finish(KModErr::ERR_MODULE_OPEN_FILE, saved);
         }
-        result.phase = "namespace_stat";
+        set_phase("namespace_stat");
         struct stat target_ns{}, self_ns{};
         const int stat_error = fstat(mnt_ns_fd, &target_ns) < 0 || fstat(self_ns_fd, &self_ns) < 0 ? errno : 0;
         close(self_ns_fd);
@@ -333,19 +338,19 @@ static KModErr set_current_root_impl(bool bypass_selinux, bool preserve_session)
             close(mnt_ns_fd);
             return finish(KModErr::ERR_MODULE_READ_FILE, stat_error);
         }
-        result.phase = "namespace_join";
+        set_phase("namespace_join");
         const bool same_namespace = target_ns.st_dev == self_ns.st_dev && target_ns.st_ino == self_ns.st_ino;
         const int join_error = !same_namespace && setns(mnt_ns_fd, kCloneNewNs) < 0 ? errno : 0;
         close(mnt_ns_fd);
         if (join_error) return finish(KModErr::ERR_MODULE_CRED_DANGER, join_error);
-        result.phase = "namespace_private";
+        set_phase("namespace_private");
         if (unshare(kCloneNewNs) < 0) return finish(KModErr::ERR_MODULE_CRED_DANGER, errno);
 
-        result.phase = "cgroup_v2";
+        set_phase("cgroup_v2");
         const auto v2 = maplesu::root_environment::cg_v2::migrate_self_to_root();
         if (!v2.ok)
             return finish(KModErr::ERR_MODULE_WRITE_FILE, v2.err ? v2.err : EIO);
-        result.phase = "cgroup_v1";
+        set_phase("cgroup_v1");
         const auto v1 = maplesu::root_environment::cg_v1::migrate_self_threads_v1(nullptr, nullptr);
         result.threads_total = v1.threads_total;
         result.cpuset_moved = v1.cpuset_moved;
@@ -355,7 +360,7 @@ static KModErr set_current_root_impl(bool bypass_selinux, bool preserve_session)
 
         // Avoid replacing credentials when the requested context is already set.
         const char shell_context[] = "u:r:shell:s0";
-        result.phase = "selinux_current";
+        set_phase("selinux_current");
         if (maplesu::root_environment::selinux_procattr::getcon() != shell_context) {
             if (managed) {
                 err = kernel_module::maplesu_request_owner_procattr(MAPLESU_PROCATTR_CURRENT,
@@ -364,7 +369,7 @@ static KModErr set_current_root_impl(bool bypass_selinux, bool preserve_session)
             } else if (maplesu::root_environment::selinux_procattr::setcon(shell_context) < 0)
                 return finish(KModErr::ERR_SET_FILE_SELINUX, errno);
         }
-        result.phase = "selinux_exec";
+        set_phase("selinux_exec");
         if (maplesu::root_environment::selinux_procattr::getexeccon() != shell_context) {
             if (managed) {
                 err = kernel_module::maplesu_request_owner_procattr(MAPLESU_PROCATTR_EXEC,
@@ -373,7 +378,7 @@ static KModErr set_current_root_impl(bool bypass_selinux, bool preserve_session)
             } else if (maplesu::root_environment::selinux_procattr::setexeccon(shell_context) < 0)
                 return finish(KModErr::ERR_SET_FILE_SELINUX, errno);
         }
-        result.phase = "complete";
+        set_phase("complete");
         result.environment_completed = true;
         return finish(KModErr::OK);
     } catch (const std::bad_alloc&) {

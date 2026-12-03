@@ -120,11 +120,7 @@ private class DaemonSuSdk(
             is DaemonUltraSdkResult.Unavailable -> LiteWebSuResult.Failed(opened.code, unavailable = true)
             is DaemonUltraSdkResult.Ready -> runCatching {
                 bootAuthority = opened.source == "boot-session" || opened.source == "current-task"
-                val environment = opened.client.environmentState()
-                if (!environment.succeeded || environment.string("state") != "Running") {
-                    UltraSdkLogging.logSafely(Log.WARN, "ultra-su-environment ${environment.authorizationDiagnosticSummary()}")
-                    LiteWebSuResult.Failed("SU_AUTH_ULTRA_NOT_RUNNING", unavailable = true)
-                } else block(opened.client)
+                block(opened.client)
             }
                 .getOrElse {
                     UltraSdkLogging.logSafely(Log.WARN, "ultra-su-sdk-exception ${it.javaClass.simpleName}")

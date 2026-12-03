@@ -3,6 +3,10 @@ package dev.maplesu.manager.liteweb.daemon
 import dev.maplesu.manager.litehidden.RecoveryIdentity
 import dev.maplesu.manager.liteweb.LiteWebUnhideCodes
 import dev.maplesu.manager.runtime.ultra.UltraRuntimeClient
+import java.io.File
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -61,14 +65,24 @@ class DaemonRecoveryKeyTest {
         assertEquals(0, calls)
     }
 
-    @Test fun missingBootBindingFailsBeforeLoadingOrRunningSdk() {
+    @Test fun missingBootObservationStillLoadsAndReturnsTheActualSdkReceipt() {
         var loads = 0
-        val access = DaemonUltraSdkAccess(
-            DaemonShell { error("no shell probe before boot binding") },
-            loadSdk = { loads++; true }, bootId = { null })
-        val result = access.open() as DaemonUltraSdkResult.Unavailable
-        assertEquals("boot_id_unavailable", result.detail)
-        assertEquals(0, loads)
+        val root = Files.createTempDirectory("maplesu-daemon-sdk-").toFile()
+        try {
+            ZipOutputStream(File(root, "manager.apk").outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("lib/arm64-v8a/libmaplesu_ultra_bridge.so"))
+                zip.write(byteArrayOf(1, 2, 3, 4))
+                zip.closeEntry()
+            }
+            val access = DaemonUltraSdkAccess(
+                DaemonShell { error("SDK access must not run a shell readiness probe") },
+                recoveryRoot = root.absolutePath, loadSdk = { loads++; true }, bootId = { null })
+            val opened = access.open() as DaemonUltraSdkResult.Ready
+            assertEquals(1, loads)
+            val receipt = opened.client.environmentState()
+            assertEquals("get_maplesu_environment_state", receipt.operation)
+            assertTrue(receipt.raw.isNotEmpty())
+        } finally { root.deleteRecursively() }
     }
 
     @Test fun corruptedIdentityIsRejectedInsteadOfUsingASystemValueFallback() {

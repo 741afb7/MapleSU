@@ -18,6 +18,7 @@ internal fun interface RootScriptRunner {
 class UltraRuntimeClient() {
     private var rootCommands: RootScriptRunner? = null
     private var legacyCredential: UltraLegacyCredential? = null
+    private var lifecycleCurrent: (() -> Boolean)? = null
     internal val legacyCredentialFingerprint: String? get() = legacyCredential?.fingerprint
 
     /** Maintenance may reuse a root channel bound to the same caller lifetime. */
@@ -25,12 +26,17 @@ class UltraRuntimeClient() {
         this.rootCommands = rootCommands
     }
 
-    // Native request scopes authenticate each call; callers own lifecycle and result publication.
-    internal fun scoped(@Suppress("UNUSED_PARAMETER") isCurrent: () -> Boolean): UltraRuntimeClient =
-        UltraRuntimeClient().also {
+    /** Preserve the original request lifetime when deriving another transport view. */
+    internal fun scoped(isCurrent: () -> Boolean): UltraRuntimeClient {
+        val previous = lifecycleCurrent
+        return UltraRuntimeClient().also {
             it.rootCommands = rootCommands
             it.legacyCredential = legacyCredential
+            it.lifecycleCurrent = { previous?.invoke() != false && isCurrent() }
         }
+    }
+
+    internal fun scopeCurrent(): Boolean = lifecycleCurrent?.invoke() != false
 
     internal fun withLegacyCredential(credential: UltraLegacyCredential): UltraRuntimeClient =
         scoped { true }.also { it.legacyCredential = credential }
@@ -89,6 +95,12 @@ class UltraRuntimeClient() {
     private fun deadlineExceeded(operation: String) = NativeReceipt.bridgeFailure(operation, "MAPLESU_SDK_DEADLINE_EXCEEDED",
         "The observation deadline elapsed before submission.", -1007)
 
+    private fun scopeChanged(operation: String) = NativeReceipt.bridgeFailure(operation, "SDK_IDENTITY_SCOPE_CHANGED",
+        "The request lifetime changed before submission.")
+
+    private fun dispatch(operation: String, block: () -> String?): String? =
+        if (scopeCurrent()) block() else scopeChanged(operation).raw
+
     // Compiled identity and local OS status never wait for a stateful SDK operation.
     private fun localCall(operation: String, block: () -> String?): NativeReceipt {
         val failure = loadFailure
@@ -100,8 +112,9 @@ class UltraRuntimeClient() {
             operation, "MAPLESU_SDK_INTERRUPTED", "The request was cancelled before SDK admission.")
         if (deadline != null && deadline - System.nanoTime() <= 0) return deadlineExceeded(operation)
         return try {
-            val answer = if (deadline == null) block()
-                else NativeBridge.invokeWithDeadline(operation, deadline) { block() }
+            if (!scopeCurrent()) return scopeChanged(operation)
+            val answer = if (deadline == null) dispatch(operation, block)
+                else NativeBridge.invokeWithDeadline(operation, deadline) { dispatch(operation, block) }
             NativeReceipt.parse(answer)
                 ?: NativeReceipt.bridgeFailure(operation, "MAPLESU_BRIDGE_UNPARSEABLE", "answer was not a receipt")
         } catch (error: Throwable) {
@@ -211,7 +224,7 @@ class UltraRuntimeClient() {
         val submit = {
             val credential = legacyCredential
             if (credential == null || operation == "read_installed_helper") block()
-            else NativeBridge.invokeWithLegacyCredential(operation, credential.value) { block() }
+            else NativeBridge.invokeWithLegacyCredential(operation, credential.value) { dispatch(operation, block) }
         }
         return if (operation == "read_installed_helper") localCall(operation, submit) else call(operation, submit)
     }

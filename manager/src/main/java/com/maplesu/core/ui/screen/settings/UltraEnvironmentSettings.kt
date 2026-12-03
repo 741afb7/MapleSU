@@ -507,8 +507,9 @@ class UltraEnvironmentPanel internal constructor(
         val session = UltraSdkSession.captureOwnerMarker(context)
         val deadline = PageReadDeadline.currentNanos()
         return {
-            ModeRuntime.activation === activation && boot != null &&
-                UltraEnvironmentAutoSetup.currentBootId() == boot && owner() && session() &&
+            val observedBoot = UltraEnvironmentAutoSetup.currentBootId()
+            ModeRuntime.activation === activation &&
+                (boot == null || observedBoot == null || observedBoot == boot) && owner() && session() &&
                 (deadline == null || deadline - System.nanoTime() > 0)
         }
     }

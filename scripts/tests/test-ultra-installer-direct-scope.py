@@ -147,6 +147,97 @@ class UltraInstallerDirectScopeTest {
   assertEquals("UNVERIFIED:INSTALL_BOOT_CHANGED", outcome.detail)
   assertEquals(1, count("install")); assertEquals(0, count("verify")); assertEquals(0, count("persist"))
  }
+ private fun whileQueued(change: () -> Unit, client: UltraRuntimeClient = UltraRuntimeClient()): UltraEnvironmentInstaller.Outcome {
+  val field = UltraEnvironmentInstaller::class.java.getDeclaredField("installLock").apply { isAccessible = true }
+  val lock = field.get(null) as java.util.concurrent.locks.ReentrantLock
+  val result = java.util.concurrent.atomic.AtomicReference<UltraEnvironmentInstaller.Outcome>()
+  val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
+  lock.lock()
+  val worker = Thread { try { result.set(install(client = client)) } catch (error: Throwable) { failure.set(error) } }
+  try {
+   worker.start()
+   val deadline = System.nanoTime() + 3_000_000_000L
+   while (!lock.hasQueuedThread(worker) && worker.isAlive && System.nanoTime() < deadline) Thread.yield()
+   assertTrue("request must reach the real installation lock", lock.hasQueuedThread(worker))
+   change()
+  } finally { lock.unlock() }
+  worker.join(3000)
+  assertFalse("queued worker completed", worker.isAlive)
+  failure.get()?.let { throw AssertionError("queued worker failed", it) }
+  return checkNotNull(result.get())
+ }
+ @Test fun queuedActivationChangeRetiresTheOriginalRequestBeforePreparation() {
+  val outcome = whileQueued({ ModeRuntime.activation = Any() })
+  assertFalse(outcome.ok); assertEquals("INSTALL_MODE_CHANGED", outcome.reason)
+  assertEquals(emptyList<String>(), Fixture.calls)
+ }
+ @Test fun queuedKnownBootChangeRetiresTheOriginalRequestBeforePreparation() {
+  val outcome = whileQueued({ Fixture.boot = "queued-next-boot" })
+  assertFalse(outcome.ok); assertEquals("INSTALL_BOOT_CHANGED", outcome.reason)
+  assertEquals(emptyList<String>(), Fixture.calls)
+ }
+ @Test fun queuedInstallationGenerationChangeDoesNotRebindTheOldRequest() {
+  val outcome = whileQueued({ UltraRootKeyStore.generation++ })
+  assertFalse(outcome.ok); assertEquals("INSTALL_IDENTITY_CHANGED", outcome.reason)
+  assertEquals(emptyList<String>(), Fixture.calls)
+ }
+ @Test fun queuedOriginalClientSourceRetirementSubmitsNoNewRequest() {
+  val source = java.util.concurrent.atomic.AtomicBoolean(true)
+  val outcome = whileQueued({ source.set(false) }, UltraRuntimeClient().scoped(source::get))
+  assertFalse(outcome.ok); assertEquals("INSTALL_IDENTITY_CHANGED", outcome.reason)
+  assertEquals(emptyList<String>(), Fixture.calls)
+ }
+ @Test fun initiallyRetiredOriginalClientSubmitsNoPreparationOrInstall() {
+  val outcome = install(client = UltraRuntimeClient().scoped { false })
+  assertFalse(outcome.ok); assertEquals("INSTALL_IDENTITY_CHANGED", outcome.reason)
+  assertEquals(emptyList<String>(), Fixture.calls)
+ }
+ @Test fun missingBootObservationDoesNotSuppressTheRealInstall() {
+  Fixture.boot = null; success(install())
+ }
+ @Test fun transientMissingBootDuringPreparationDoesNotSuppressTheRealInstall() {
+  Fixture.afterPrepare = { Fixture.boot = null }; success(install())
+ }
+ @Test fun newlyAvailableBootDuringPreparationDoesNotRetireAnUnknownOrigin() {
+  Fixture.boot = null; Fixture.afterPrepare = { Fixture.boot = "available-boot" }; success(install())
+ }
+ @Test fun modernUpgradeReadbackKeepsTheSelectedLegacyClientSource() {
+  val source = java.util.concurrent.atomic.AtomicBoolean(true)
+  Fixture.beforeVerify = { source.set(false) }
+  val outcome = install(UltraEnvironmentInstaller.Intent.UpgradeToBundledBuild,
+   UltraRuntimeClient("selected-legacy").scoped(source::get))
+  assertTrue(outcome.ok); assertFalse(outcome.verified)
+  assertEquals(false, Fixture.verifySourceCurrent); assertEquals(1, count("install"))
+  assertEquals(0, count("verify")); assertEquals(0, count("persist"))
+  assertEquals("UNVERIFIED:INSTALL_IDENTITY_CHANGED", outcome.detail)
+ }
+ @Test fun legacyFreshProbeKeepsTheSelectedOriginalSourceBeforeDispatch() {
+  val source = java.util.concurrent.atomic.AtomicBoolean(true)
+  Fixture.beforeFresh = { source.set(false) }
+  val outcome = install(UltraEnvironmentInstaller.Intent.UpgradeToBundledBuild,
+   UltraRuntimeClient("selected-legacy").scoped(source::get))
+  assertTrue(outcome.ok); assertFalse(outcome.verified); assertEquals(1, count("install"))
+  assertEquals(0, count("fresh")); assertEquals(0, count("verify")); assertEquals(0, count("persist"))
+ }
+ @Test fun finalRefreshKeepsTheOriginalSourceBeforeDispatch() {
+  val source = java.util.concurrent.atomic.AtomicBoolean(true)
+  Fixture.beforeRefresh = { source.set(false) }
+  val outcome = install(client = UltraRuntimeClient().scoped(source::get))
+  assertTrue(outcome.ok); assertFalse(outcome.verified); assertEquals(1, count("install"))
+  assertEquals(0, count("refresh")); assertEquals("UNVERIFIED:INSTALL_IDENTITY_CHANGED", outcome.detail)
+ }
+ @Test fun pendingAndUnknownNativeInstallRemainOriginalAndNeverReplayAfterSourceRetirement() {
+  for ((error, code) in listOf("EINPROGRESS" to -115, "PENDING" to -115, "MAPLESU_BRIDGE_UNPARSEABLE" to -1000)) {
+   reset(); val source = java.util.concurrent.atomic.AtomicBoolean(true)
+   Fixture.installError = error; Fixture.installCode = code; Fixture.afterInstall = { source.set(false) }
+   val outcome = install(client = UltraRuntimeClient().scoped(source::get))
+   assertFalse(outcome.ok); assertFalse(outcome.verified); assertTrue(outcome.submissionUnknown)
+   assertEquals(error, outcome.sdkError); assertEquals(code, outcome.sdkErrorCode)
+   assertEquals("fixture-native-reason", outcome.reason)
+   assertEquals(1, count("install")); assertEquals(0, count("verify"))
+  }
+ }
+
 }
 '''
 
@@ -161,7 +252,10 @@ object Fixture {
  var verify = true; var authority = true; var whitelist = true; var cancelPreparation = false
  var afterPrepare: (() -> Unit)? = null; var afterInstall: (() -> Unit)? = null
  var epoch = 1L
+ var beforeVerify: (() -> Unit)? = null; var beforeFresh: (() -> Unit)? = null; var beforeRefresh: (() -> Unit)? = null
+ var verifySourceCurrent: Boolean? = null
  fun reset() {
+  beforeVerify = null; beforeFresh = null; beforeRefresh = null; verifySourceCurrent = null
   calls.clear(); installModes.clear(); boot = "fixture-boot"; ownerPresent = true; ownerFail = false; changeOwnerEveryQuery = false
   installError = "OK"; installCode = 0; missingReply = false; throwAfterSubmission = false
   verify = true; authority = true; whitelist = true; cancelPreparation = false; afterPrepare = null; afterInstall = null; epoch = 1L
@@ -171,11 +265,12 @@ object Fixture {
    .put("ok", error == "OK" && code == 0).put("sdkError", error).put("sdkErrorCode", code)
    .put("reason", "fixture-native-reason").put("data", data).toString()))
 }
-class UltraRuntimeClient(val legacyCredentialFingerprint: String? = null) {
+class UltraRuntimeClient(val legacyCredentialFingerprint: String? = null, private val sourceCurrent: () -> Boolean = { true }) {
  companion object { const val BACKEND = "maplesu_ultra" }
  data class ManagerOwnerIdentity(val fullUid: Int, val epoch: Long, val hostInstance: String)
  data class ManagerOwnerIdentityResult(val identity: ManagerOwnerIdentity?)
- fun scoped(current: () -> Boolean) = this
+ fun scopeCurrent() = sourceCurrent()
+ fun scoped(current: () -> Boolean) = UltraRuntimeClient(legacyCredentialFingerprint) { scopeCurrent() && current() }
  fun queryManagerOwnerIdentity(): ManagerOwnerIdentityResult {
   Fixture.calls += "owner"; if (Fixture.changeOwnerEveryQuery) Fixture.epoch++
   return ManagerOwnerIdentityResult(if (Fixture.ownerPresent && !Fixture.ownerFail) ManagerOwnerIdentity(10001, Fixture.epoch, "ab".repeat(16)) else null)
@@ -202,6 +297,8 @@ object UltraPolicyBackendDeployment {
 object UltraInstalledIdentityProbe {
  fun normalizeSha(value: String?) = value
  fun readAndVerify(context: Context, client: UltraRuntimeClient): IdentityObservation {
+  Fixture.beforeVerify?.invoke(); Fixture.verifySourceCurrent = client.scopeCurrent()
+  if (!client.scopeCurrent()) return IdentityObservation(InstalledIdentity.unknown(), IdentityVerification(false, "FIXTURE_READBACK_SCOPE_CHANGED", null))
   Fixture.calls += "verify"
   return IdentityObservation(InstalledIdentity("ab".repeat(32), "/fixture/helper", 7L, null, Fixture.boot, Source.Readback),
    IdentityVerification(Fixture.verify, if (Fixture.verify) null else "FIXTURE_VERIFY_FAILED", "fixture-build"))
@@ -218,7 +315,10 @@ object UltraSelfWhitelist {
   Fixture.calls += "whitelist"; return Result(Fixture.whitelist, true, false, true, Fixture.whitelist, if (Fixture.whitelist) null else "FIXTURE_WHITELIST_FAILED")
  }
 }
-object UltraEnvironmentProbe { fun refresh(context: Context) { Fixture.calls += "refresh" } }
+object UltraEnvironmentProbe {
+ fun refresh(context: Context, expectedCurrent: () -> Boolean = { true }) { Fixture.beforeRefresh?.invoke(); if (expectedCurrent()) Fixture.calls += "refresh" }
+ fun observeFresh(context: Context, expectedCurrent: () -> Boolean = { true }) { Fixture.beforeFresh?.invoke(); if (expectedCurrent()) Fixture.calls += "fresh" }
+}
 object UltraAuthorization { class Scope(val client: UltraRuntimeClient, val current: () -> Boolean, val authority: () -> Boolean) }
 object UltraSdkLogging { fun redact(value: String?) = value.orEmpty() }
 class UltraAuthorizationResult { companion object { fun parse(value: JSONObject?): UltraAuthorizationResult? = null } }
@@ -247,7 +347,7 @@ def main():
         "Mode.kt": "package dev.maplesu.manager.workmode\nobject ModeRuntime { var activation: Any = Any() }\n",
         "Quiesce.kt": "package dev.maplesu.manager.workmode.superuser\nobject LiteImplantQuiesceGate { var blocked = false; fun isBlocked() = blocked }\n",
         "Switch.kt": "package dev.maplesu.manager.workmode.ui\nobject WorkModeSwitchSession { var executing = false }\n",
-        "Key.kt": "package dev.maplesu.manager.modules\nimport android.content.Context\nobject UltraRootKeyStore { var current = true; fun captureOwnerMarker(context: Context): () -> Boolean = { current } }\n",
+        "Key.kt": "package dev.maplesu.manager.modules\nimport android.content.Context\nobject UltraRootKeyStore { var current = true; var generation = 0; fun captureOwnerMarker(context: Context): () -> Boolean { val expected = generation; return { current && generation == expected } } }\n",
         "StoredInputs.kt": "package dev.maplesu.manager.compat\nobject StoredInputs { fun receiptBackend(value: String) = value; fun error(value: String) = value }\n",
         "NativeReceipt.kt": "package dev.maplesu.manager.runtime.ultra\nimport org.json.*\nimport java.net.URLEncoder\n" + block(receipt, "data class NativeReceipt(") + "\n" + receipt[receipt.index("internal fun receiptErrorName("):receipt.index("/** The five outcomes")],
         "IdentityTypes.kt": "package dev.maplesu.manager.runtime.ultra\n" + identity[identity.index("enum class Source"):identity.index("object UltraInstalledIdentityProbe")],
@@ -280,17 +380,17 @@ object SuperuserControl {
     classes = out / "classes"
     classes.mkdir(exist_ok=True)
     cp = os.pathsep.join(map(str, [classes, *dependencies]))
-    commands = [[jdk_tool(), "-Xmx256m", "-cp", os.pathsep.join(map(str, [compiler, *dependencies])),
+    commands = [[jdk_tool(), "-Xmx192m", "-XX:+UseSerialGC", "-Xint", "-cp", os.pathsep.join(map(str, [compiler, *dependencies])),
         "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-nowarn", "-jvm-target", "17",
         "-classpath", cp, "-d", classes, *inputs[:4], *generated],
-        [jdk_tool(), "-Dfile.encoding=UTF-8", "-cp", cp, "org.junit.runner.JUnitCore",
+        [jdk_tool(), "-Xmx128m", "-XX:+UseSerialGC", "-Xint", "-Dfile.encoding=UTF-8", "-cp", cp, "org.junit.runner.JUnitCore",
         "dev.maplesu.manager.runtime.ultra.UltraInstallerDirectScopeTest"]]
     logs = []
     result = None
     stage = "kotlin"
     for stage, command in zip(["kotlin", "junit"], commands):
         result = subprocess.run(list(map(str, command)), cwd=ROOT, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=55)
+            encoding="utf-8", errors="replace", timeout=180)
         logs.append("[" + stage + "]\n" + result.stdout + result.stderr)
         if result.returncode:
             break

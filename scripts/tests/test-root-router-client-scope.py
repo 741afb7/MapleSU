@@ -131,26 +131,27 @@ class RootRouterClientScopeTest {
   success(execute("printf unavailable-cache"))
   assertEquals(1, NativeBridge.calls); assertEquals(0, UltraEnvironmentProbe.refreshes)
  }
- @Test fun falseScopeCallbackDoesNotReplaceNativeOperation() {
+ @Test fun retiredScopeDoesNotSubmitNativeOperation() {
   val receipt = UltraRuntimeClient().scoped { false }.runRootCommand(command())
-  assertTrue(receipt.raw, receipt.succeeded); assertEquals(1, NativeBridge.calls)
+  assertFalse(receipt.succeeded); assertEquals("SDK_IDENTITY_SCOPE_CHANGED", receipt.sdkError)
+  assertEquals(0, NativeBridge.calls)
  }
- @Test fun publisherWithFalseScopeSubmitsExactPayloadOnce() {
+ @Test fun retiredPublisherScopeDoesNotSubmitPayload() {
   val receipt = publisher(UltraRuntimeClient().scoped { false })
-  assertTrue(receipt.raw, receipt.succeeded); assertEquals(1, NativeBridge.publisherCalls)
-  assertEquals(listOf("cd".repeat(32)), NativeBridge.publisherDigests)
-  assertArrayEquals(byteArrayOf(1, 2, 3), NativeBridge.publisherBytes.single())
+  assertFalse(receipt.succeeded); assertEquals("SDK_IDENTITY_SCOPE_CHANGED", receipt.sdkError)
+  assertEquals(0, NativeBridge.publisherCalls)
+  assertTrue(NativeBridge.publisherDigests.isEmpty()); assertTrue(NativeBridge.publisherBytes.isEmpty())
  }
  @Test fun publisherNativeDenialIsPreservedWithoutReplay() {
   NativeBridge.fail = true
-  val receipt = publisher(UltraRuntimeClient().scoped { false })
+  val receipt = publisher(UltraRuntimeClient().scoped { true })
   assertFalse(receipt.succeeded); assertEquals("FIXTURE_ROOT_DENIED", receipt.sdkError)
   assertEquals(-9, receipt.sdkErrorCode); assertEquals("fixture-native-reason", receipt.reason)
   assertEquals(1, NativeBridge.publisherCalls); assertEquals(0, NativeBridge.calls)
  }
  @Test fun publisherMissingReceiptStaysUnknownWithoutReplay() {
   NativeBridge.missing = true
-  val receipt = publisher(UltraRuntimeClient().scoped { false })
+  val receipt = publisher(UltraRuntimeClient().scoped { true })
   assertFalse(receipt.succeeded); assertEquals("MAPLESU_BRIDGE_UNPARSEABLE", receipt.sdkError)
   assertEquals(1, NativeBridge.publisherCalls); assertEquals(0, NativeBridge.calls)
  }
@@ -161,28 +162,28 @@ class RootRouterClientScopeTest {
   assertTrue(result.detail, result.detail.startsWith("ULTRA_ROOT_FAILED:FIXTURE_RUNTIME_NOT_STARTED"))
   assertEquals(1, NativeBridge.calls); assertEquals(1, NativeBridge.commands.size)
  }
- @Test fun currentNativeOwnerIgnoresNullProbeAndStoredLegacy() {
+ @Test fun modernClientIgnoresNullProbeAndStoredLegacy() {
   UltraEnvironmentProbe.owner = null; UltraLegacyCredential.stored = UltraLegacyCredential("fixture-stored-legacy")
   success(execute("printf native-owner"))
-  assertEquals(1, NativeBridge.ownerQueries); assertEquals(0, UltraLegacyCredential.reads)
+  assertEquals(0, NativeBridge.ownerQueries); assertEquals(0, UltraLegacyCredential.reads)
   assertEquals(0, NativeBridge.legacyCalls); assertEquals(1, NativeBridge.calls)
  }
- @Test fun absentNativeOwnerSelectsLegacyDespiteStaleProbeOwner() {
+ @Test fun ordinaryRequestDoesNotSelectStoredLegacyFromOwnerQueryFixture() {
   NativeBridge.ownerPresent = false; UltraLegacyCredential.stored = UltraLegacyCredential("fixture-stored-legacy")
   success(execute("printf legacy-owner"))
-  assertEquals(1, NativeBridge.ownerQueries); assertEquals(1, UltraLegacyCredential.reads)
-  assertEquals(1, NativeBridge.legacyCalls); assertEquals(listOf("fixture-stored-legacy"), NativeBridge.legacyValues)
+  assertEquals(0, NativeBridge.ownerQueries); assertEquals(0, UltraLegacyCredential.reads)
+  assertEquals(0, NativeBridge.legacyCalls); assertTrue(NativeBridge.legacyValues.isEmpty())
   assertEquals(1, NativeBridge.calls)
  }
- @Test fun failedNativeOwnerQueryStillSubmitsActualOperation() {
+ @Test fun ownerQueryFailureFixtureDoesNotPrecedeOrdinaryRequest() {
   NativeBridge.ownerFail = true
   success(execute("printf owner-query-failed"))
-  assertEquals(1, NativeBridge.ownerQueries); assertEquals(1, NativeBridge.calls)
+  assertEquals(0, NativeBridge.ownerQueries); assertEquals(1, NativeBridge.calls)
  }
- @Test fun absentNativeOwnerAndAbsentLegacyStillSubmitActualOperation() {
+ @Test fun missingOwnerAndLegacyFixturesDoNotBlockOrdinaryRequest() {
   NativeBridge.ownerPresent = false
   success(execute("printf no-credential"))
-  assertEquals(1, NativeBridge.ownerQueries); assertEquals(1, NativeBridge.calls)
+  assertEquals(0, NativeBridge.ownerQueries); assertEquals(1, NativeBridge.calls)
  }
  @Test fun markerIgnoresCachedOwnerGeneration() {
   val current = UltraSdkCredentials.captureOwnerMarker(context)
@@ -203,13 +204,13 @@ class RootRouterClientScopeTest {
  }
  @Test fun scopedCopyRetainsInjectedRootRunnerWithoutNativeReplay() {
   var calls = 0
-  val client = UltraRuntimeClient(RootScriptRunner { calls++; SuExecResult(7, "fixture-runner-output") }).scoped { false }
+  val client = UltraRuntimeClient(RootScriptRunner { calls++; SuExecResult(7, "fixture-runner-output") }).scoped { true }
   val receipt = client.runRootCommand("printf injected-runner")
   assertFalse(receipt.succeeded); assertEquals("MAPLESU_ROOT_COMMAND_EXIT", receipt.sdkError)
   assertEquals(7, receipt.int("exitCode")); assertEquals(1, calls); assertEquals(0, NativeBridge.calls)
  }
  @Test fun scopedCopyRetainsLegacyCredential() {
-  val client = UltraRuntimeClient().withLegacyCredential(UltraLegacyCredential("fixture-direct-legacy")).scoped { false }
+  val client = UltraRuntimeClient().withLegacyCredential(UltraLegacyCredential("fixture-direct-legacy")).scoped { true }
   assertTrue(client.runRootCommand(command()).succeeded)
   assertEquals(1, NativeBridge.calls); assertEquals(listOf("fixture-direct-legacy"), NativeBridge.legacyValues)
  }
@@ -281,7 +282,7 @@ def main():
     load_start = client.index("private val loadFailure:")
     load_failure = client[load_start:client.index("    val bridgeLoaded:", load_start)].strip()
     owner = re.search(r"    data class ManagerOwnerIdentity\([^\n]+", client)[0].strip()
-    fields = "\n".join(re.findall(r"^    private var (?:rootCommands|identityCurrent|legacyCredential):[^\n]+", client, re.M))
+    fields = "\n".join(re.findall(r"^    private var (?:rootCommands|identityCurrent|lifecycleCurrent|legacyCredential):[^\n]+", client, re.M))
     fixtures = {
         "Context.kt": "package android.content\nopen class Context { val applicationContext get() = this }\n",
         "Looper.kt": "package android.os\nclass Looper { companion object { private val main = Looper(); fun myLooper(): Looper? = null; fun getMainLooper(): Looper = main } }\n",

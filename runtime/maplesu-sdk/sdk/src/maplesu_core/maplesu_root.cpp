@@ -2,6 +2,7 @@
 //
 #include <maplesu_root_private.h>
 #include "maplesu_root_command_private.h"
+#include "maplesu_root_progress_private.h"
 #include "maplesu_operation_wait_private.h"
 #include "maplesu_operation_fork_private.h"
 #include "maplesu_process_cleanup_private.h"
@@ -19,6 +20,10 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <unistd.h>
+
+#if defined(__ANDROID__)
+extern "C" __attribute__((weak)) int __android_log_print(int, const char*, const char*, ...);
+#endif
 
 namespace default_modules::module_root { KModErr set_current_root(bool); }
 
@@ -68,6 +73,7 @@ int pipe_terminal_error() {
 enum ShellCleanupStage : int { ShellIdle, ShellStarting, ShellRunning, ShellReaped, ShellCancelled, ShellUnanchored };
 enum ShellHandoff : int { HandoffPending, HandoffOffered, HandoffCommitted, HandoffCancelled };
 struct RootShellControl {
+    std::atomic<uint64_t> root_progress{0};
     std::atomic<int> stage{ShellIdle};
     std::atomic<int> handoff{HandoffPending};
     std::atomic<pid_t> shell{0};
@@ -123,6 +129,7 @@ void dispose_root_cleanup(void* context) noexcept {
     munmap(control, sizeof(*control));
 }
 bool initialize_root_worker(RootShellControl* control) noexcept {
+    maplesu::root_progress::bind(control ? &control->root_progress : nullptr);
     if (!control) return true;
     active_shell_control = control;
     struct sigaction action{};
@@ -680,6 +687,20 @@ void receive_command_result(fork_pipe_info& pipe, RootCommandResult& result,
         transport_failure(result, KModErr::ERR_NO_MEM, RootCommandPhase::Output, 0);
     } catch (const std::length_error&) {
         transport_failure(result, KModErr::ERR_NO_MEM, RootCommandPhase::Output, 0);
+    }
+    if (control && !result.receipt_complete) {
+        const int saved_errno = errno;
+        const auto phase = maplesu::root_progress::observe(control->root_progress, pipe.child_pid);
+        const char* name = default_modules::module_root::root_transition_phase_name(phase);
+#if defined(__ANDROID__)
+        if (__android_log_print)
+            __android_log_print(5, "MapleSUUltra", "root observation=incomplete workerPid=%d rootPhase=%s stage=%u progressAvailable=%d",
+                pipe.child_pid, name ? name : "unknown", phase, name != nullptr);
+#else
+        std::fprintf(stderr, "root observation=incomplete workerPid=%d rootPhase=%s stage=%u progressAvailable=%d\n",
+            pipe.child_pid, name ? name : "unknown", phase, name != nullptr);
+#endif
+        errno = saved_errno;
     }
     if (control) {
         const bool complete = result.receipt_complete && is_ok(result.error);

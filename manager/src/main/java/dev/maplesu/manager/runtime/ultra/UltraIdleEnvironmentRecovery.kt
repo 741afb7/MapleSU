@@ -4,6 +4,10 @@ import dev.maplesu.manager.compat.ultraPreferences
 
 import android.content.Context
 import dev.maplesu.manager.runtime.SU_AUTH_LOCK_DEADLINE_EXCEEDED
+import dev.maplesu.manager.runtime.PageReadDeadline
+import dev.maplesu.manager.modules.UltraRootKeyStore
+import dev.maplesu.manager.workmode.superuser.LiteImplantQuiesceGate
+import dev.maplesu.manager.workmode.ui.WorkModeSwitchSession
 import dev.maplesu.manager.runtime.withPageDeadline
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.workmode.ModeRuntime
@@ -19,17 +23,29 @@ internal object UltraIdleEnvironmentRecovery {
         ensure(context, bootId) { true }
 
     internal fun ensure(context: Context, bootId: String,
-                        isCurrent: () -> Boolean): UltraEnvironmentAutoSetup.Result? =
-        environmentActionOnWorker {
+                        isCurrent: () -> Boolean): UltraEnvironmentAutoSetup.Result? {
+        val activation = ModeRuntime.activation
+        val deadline = PageReadDeadline.currentNanos()
+        val sourceCurrent = UltraRootKeyStore.captureOwnerMarker(context)
+        fun lifecycleCurrent(): Boolean {
+            val observedBoot = UltraEnvironmentAutoSetup.currentBootId()
+            return isCurrent() && !Thread.currentThread().isInterrupted && ModeRuntime.activation === activation &&
+                (observedBoot == null || observedBoot == bootId) &&
+                (deadline == null || deadline - System.nanoTime() > 0) && sourceCurrent() &&
+                ModeRuntime.active != WorkMode.KSU && !LiteImplantQuiesceGate.isBlocked() &&
+                !WorkModeSwitchSession.executing && !UltraRootKeyStore.isSuspended(context)
+        }
+        return environmentActionOnWorker {
             environmentUpgradeTransactionLock.withPageDeadline(onUnavailable = { code ->
                 UltraEnvironmentAutoSetup.Result(false, false,
                     if (code == SU_AUTH_LOCK_DEADLINE_EXCEEDED) "IDLE_QUEUE_DEADLINE_EXCEEDED"
                     else "IDLE_QUEUE_INTERRUPTED")
             }) {
-                if (!isCurrent()) UltraEnvironmentAutoSetup.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
-                else ensureExclusive(context, bootId, isCurrent)
+                if (!lifecycleCurrent()) UltraEnvironmentAutoSetup.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
+                else ensureExclusive(context, bootId, ::lifecycleCurrent)
             }
         }
+    }
 
     internal fun submittedThisBoot(context: Context): Boolean {
         val bootId = UltraEnvironmentAutoSetup.currentBootId() ?: return false
@@ -60,7 +76,7 @@ internal object UltraIdleEnvironmentRecovery {
         if (session != null) return null
         val helper = UltraInstalledIdentityProbe.installedHelperPath() ?: return null
         val prefs = context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
-        fun allowed() = isCurrent() && current(context, bootId)
+        fun allowed() = isCurrent()
         val client = UltraSdkCredentials.client(context, ::allowed)
         val reservation = unsubmittedGuard.attempt(prefs, SUBMITTED, bootId)
         val port = object : UltraIdleRecoveryAttempt.Port {
@@ -123,12 +139,6 @@ internal object UltraIdleEnvironmentRecovery {
             reason = result.guardCleanupScopeReason() ?: "SDK_IDENTITY_SCOPE_CHANGED")
             ?: UltraEnvironmentAutoSetup.Result(false, false, "SDK_IDENTITY_SCOPE_CHANGED")
     }
-
-    private fun current(context: Context, bootId: String): Boolean =
-        !Thread.currentThread().isInterrupted && ModeRuntime.active == WorkMode.LITE &&
-            UltraEnvironmentAutoSetup.currentBootId() == bootId &&
-            UltraSdkSession.current(context) == null && !UltraSdkCredentials.hookWithoutSdk(context) &&
-            UltraEnvironmentAutoSetup.blockedReason(context) == null
 
     /** Empty markers alone are insufficient: require the untouched installer sentinel too. */
     internal fun evidenceScript(helper: String, bootId: String): String {

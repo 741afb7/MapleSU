@@ -176,7 +176,7 @@ import java.util.concurrent.CancellationException
     methods[3] = client_text[client_text.index("internal fun scoped("):client_text.index("    /** Read-only readiness")].strip()
     assembled = imports + '''class UltraRuntimeClient() {
  private var rootCommands: RootScriptRunner? = null
- private var identityCurrent: () -> Boolean = { true }
+ private var lifecycleCurrent: (() -> Boolean)? = null
  private var legacyCredential: UltraLegacyCredential? = null
  private val loadFailure: String? = null
 ''' + "\n".join(methods) + "\n}\n"

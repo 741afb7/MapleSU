@@ -139,7 +139,11 @@ object UltraEnvironmentProbe {
     fun refresh(context: Context, force: Boolean = true): State = observe(context, force, fresh = false).state
 
     /** The returned value belongs to this read; retained runtime observations are never substituted. */
-    internal fun observeFresh(context: Context): Snapshot = observe(context, force = true, fresh = true)
+    internal fun refresh(context: Context, expectedCurrent: () -> Boolean): State =
+        observe(context, force = true, fresh = false, expectedCurrent = expectedCurrent).state
+
+    internal fun observeFresh(context: Context, expectedCurrent: () -> Boolean = { true }): Snapshot =
+        observe(context, force = true, fresh = true, expectedCurrent = expectedCurrent)
 
     /** Identity discovery never waits for a health worker or starts a Root operation. */
     internal fun observeFreshIdentity(context: Context): Snapshot {
@@ -147,11 +151,14 @@ object UltraEnvironmentProbe {
         val app = context.applicationContext
         val activation = ModeRuntime.activation
         val boot = UltraEnvironmentAutoSetup.currentBootId()
-            ?: return Snapshot(detail = "ULTRA_PROBE_BOOT_UNAVAILABLE", modeActivation = activation)
         val removalCurrent = dev.maplesu.manager.modules.UltraRootKeyStore.captureOwnerMarker(app)
-        fun current() = ModeRuntime.activation === activation &&
-            UltraEnvironmentAutoSetup.currentBootId() == boot && removalCurrent()
-        return observeFreshIdentity(::current, { UltraRuntimeClient().queryManagerOwnerIdentity() }, activation,
+        fun current(): Boolean {
+            val observedBoot = UltraEnvironmentAutoSetup.currentBootId()
+            return ModeRuntime.activation === activation &&
+                (boot == null || observedBoot == null || observedBoot == boot) && removalCurrent()
+        }
+        val client = UltraRuntimeClient().scoped(::current)
+        return observeFreshIdentity(::current, client::queryManagerOwnerIdentity, activation,
             installationKnown = { UltraEnvironmentUpgrade.installedKernelKnown(app) ||
                 UltraEnvironmentUpgrade.inProgress })
             .copy(observedBootId = boot)
@@ -193,16 +200,20 @@ object UltraEnvironmentProbe {
         }
     }
 
-    private fun observe(context: Context, force: Boolean, fresh: Boolean): Snapshot {
+    private fun observe(context: Context, force: Boolean, fresh: Boolean,
+                        expectedCurrent: () -> Boolean = { true }): Snapshot {
         check(Looper.myLooper() != Looper.getMainLooper()) { "ULTRA_PROBE_BACKGROUND_THREAD_REQUIRED" }
         val app = context.applicationContext
         val activation = ModeRuntime.activation
         fun unknown(detail: String) = Snapshot(detail = detail, modeActivation = activation)
-        val boot = UltraEnvironmentAutoSetup.currentBootId() ?: return unknown("ULTRA_PROBE_BOOT_UNAVAILABLE")
+        val boot = UltraEnvironmentAutoSetup.currentBootId()
         val removalCurrent = dev.maplesu.manager.modules.UltraRootKeyStore.captureOwnerMarker(app)
-        fun current() = !Thread.currentThread().isInterrupted && ModeRuntime.activation === activation &&
-            (fresh || ModeRuntime.active != WorkMode.KSU) && UltraEnvironmentAutoSetup.currentBootId() == boot &&
-            removalCurrent()
+        fun current(): Boolean {
+            val observedBoot = UltraEnvironmentAutoSetup.currentBootId()
+            return expectedCurrent() && !Thread.currentThread().isInterrupted && ModeRuntime.activation === activation &&
+                (fresh || ModeRuntime.active != WorkMode.KSU) &&
+                (boot == null || observedBoot == null || observedBoot == boot) && removalCurrent()
+        }
         if (!current()) return unknown("ULTRA_PROBE_SCOPE_CHANGED")
         val expectedRevision = synchronized(lock) {
             if (!probeLock.tryLock()) return if (fresh) unknown("MAPLESU_SDK_BUSY") else currentSnapshot(app)

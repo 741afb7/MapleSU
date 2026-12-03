@@ -1,7 +1,9 @@
 package com.maplesu.core.ui.navigation3
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalContext
 import dev.maplesu.manager.runtime.ultra.UltraSdkUpgradeRequirement
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -147,7 +149,10 @@ class Navigator(
 
 @Composable
 fun rememberNavigator(startRoute: Route): Navigator {
-    val backStack = rememberNavBackStack<Route>(startRoute)
+    val installation = LocalContext.current.applicationInfo.sourceDir
+    val backStack = key("navigation-parcel-v2", installation) {
+        rememberNavBackStack<Route>(startRoute)
+    }
     return androidx.compose.runtime.remember(backStack) { Navigator(backStack) }
 }
 

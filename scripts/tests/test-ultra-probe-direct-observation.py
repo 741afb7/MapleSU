@@ -244,9 +244,8 @@ class UltraProbeDirectObservationTest {
    assertEquals("ULTRA_PROBE_SCOPE_CHANGED", observed.detail); assertEquals(previous, rawSnapshot())
   }
  }
- @Test fun missingBootAndPreexistingInterruptionSubmitNoSdkWork() {
-  Fixture.boot = null; noRoot(observe()); assertEquals(emptyList<String>(), Fixture.calls)
-  reset(); Thread.currentThread().interrupt()
+ @Test fun preexistingInterruptionSubmitsNoSdkWork() {
+  Thread.currentThread().interrupt()
   val observed = observe(); noRoot(observed)
   assertEquals("ULTRA_PROBE_SCOPE_CHANGED", observed.detail); assertEquals(emptyList<String>(), Fixture.calls)
  }
@@ -264,6 +263,58 @@ class UltraProbeDirectObservationTest {
   assertEquals(listOf("owner", "environment", "legacy-root"), Fixture.calls)
   assertEquals(-19999, checkNotNull(NativeReceipt.parse(observed.rootProbeDetail)).sdkErrorCode)
  }
+ @Test fun missingBootStillQueriesTheActualEnvironment() {
+  Fixture.boot = null
+  val observed = observe(); submittedAll()
+  assertEquals(UltraEnvironmentProbe.State.Running, observed.state); assertTrue(observed.rootAvailable)
+ }
+ @Test fun transientMissingBootStillCompletesTheActualEnvironmentRead() {
+  Fixture.afterOwner = { if (it == 1) Fixture.boot = null }
+  val observed = observe(); submittedAll()
+  assertEquals(UltraEnvironmentProbe.State.Running, observed.state); assertTrue(observed.rootAvailable)
+ }
+ @Test fun bootBecomingAvailableDoesNotRetireTheUnknownOriginRead() {
+  Fixture.boot = null; Fixture.afterOwner = { if (it == 1) Fixture.boot = "available-boot" }
+  val observed = observe(); submittedAll()
+  assertEquals(UltraEnvironmentProbe.State.Running, observed.state)
+ }
+ @Test fun refreshWithoutBootStillQueriesTheActualEnvironment() {
+  Fixture.boot = null
+  assertEquals(UltraEnvironmentProbe.State.Running, UltraEnvironmentProbe.refresh(context, force = true))
+  submittedAll()
+ }
+ @Test fun freshIdentityWithoutBootStillSubmitsTheActualOwnerQuery() {
+  Fixture.boot = null
+  val observed = UltraEnvironmentProbe.observeFreshIdentity(context)
+  assertEquals(Fixture.owner, observed.managerOwnerIdentity); assertEquals(listOf("owner"), Fixture.calls)
+  assertTrue(observed.detail.orEmpty(), observed.detail.orEmpty().contains("sdkError=OK"))
+ }
+ @Test fun freshIdentityCallbackRechecksItsOriginalScopeBeforeActualDispatch() {
+  val previous = rawSnapshot()
+  Fixture.beforeOwnerDispatch = { ModeRuntime.activation = ModeActivation() }
+  val observed = UltraEnvironmentProbe.observeFreshIdentity(context)
+  assertEquals("ULTRA_PROBE_SCOPE_CHANGED", observed.detail)
+  assertEquals(emptyList<String>(), Fixture.calls); assertEquals(previous, rawSnapshot())
+ }
+ @Test fun passedOriginalSourceStopsProbeBeforeAnyDispatch() {
+  val previous = rawSnapshot()
+  val observed = UltraEnvironmentProbe.observeFresh(context) { false }
+  assertEquals("ULTRA_PROBE_SCOPE_CHANGED", observed.detail)
+  assertEquals(emptyList<String>(), Fixture.calls); assertEquals(previous, rawSnapshot())
+ }
+ @Test fun originalSourceRetirementAfterOwnerStopsAllLaterProbeDispatch() {
+  var source = true; val previous = rawSnapshot()
+  Fixture.afterOwner = { if (it == 1) source = false }
+  val observed = UltraEnvironmentProbe.observeFresh(context) { source }
+  assertEquals("ULTRA_PROBE_SCOPE_CHANGED", observed.detail)
+  assertEquals(listOf("owner"), Fixture.calls); assertEquals(previous, rawSnapshot())
+ }
+ @Test fun passedOriginalSourceStopsFinalRefreshBeforeAnyDispatch() {
+  val previous = rawSnapshot()
+  assertEquals(UltraEnvironmentProbe.State.Unknown, UltraEnvironmentProbe.refresh(context) { false })
+  assertEquals(emptyList<String>(), Fixture.calls); assertEquals(previous, rawSnapshot())
+ }
+
 }
 '''
 
@@ -288,25 +339,29 @@ internal object Fixture {
  var afterEnvironment: (() -> Unit)? = null
  var afterRoot: (() -> Unit)? = null
  var ownerQueries = 0
+ var beforeOwnerDispatch: (() -> Unit)? = null
  fun reset() {
   calls.clear(); boot = "fixture-boot"; hook = false; suspended = false; blocked = false
   initialOwner = owner; confirmedOwner = owner; initialOwnerError = "OK"; confirmationError = "OK"
   rootProof = true; rootError = "OK"; rootCode = 0; legacy = null; ownerQueries = 0
   environmentError = "OK"; environmentCode = 0; installedCarrier = false; installing = false
-  afterOwner = null; afterEnvironment = null; afterRoot = null
+  afterOwner = null; afterEnvironment = null; afterRoot = null; beforeOwnerDispatch = null
  }
  fun receipt(operation: String, error: String = "OK", code: Int = 0, data: JSONObject = JSONObject()): NativeReceipt =
   checkNotNull(NativeReceipt.parse(JSONObject().put("schemaVersion", 1).put("bridgeVersion", 1)
    .put("backend", "maplesu_ultra").put("operation", operation).put("ok", code == 0 && error == "OK")
    .put("sdkError", error).put("sdkErrorCode", code).put("reason", "fixture-root-reason").put("data", data).toString()))
 }
-class UltraRuntimeClient {
+class UltraRuntimeClient(private val sourceCurrent: () -> Boolean = { true }) {
  companion object { const val BACKEND = "maplesu_ultra" }
  data class ManagerOwnerIdentity(val fullUid: Int, val epoch: Long, val hostInstance: String)
  data class ManagerOwnerIdentityResult(val receipt: NativeReceipt, val identity: ManagerOwnerIdentity?)
- fun scoped(current: () -> Boolean) = this
+ fun scopeCurrent() = sourceCurrent()
+ fun scoped(current: () -> Boolean) = UltraRuntimeClient { scopeCurrent() && current() }
  fun withLegacyCredential(credential: UltraLegacyCredential) = this
  fun queryManagerOwnerIdentity(): ManagerOwnerIdentityResult {
+  Fixture.beforeOwnerDispatch?.invoke()
+  if (!scopeCurrent()) return ManagerOwnerIdentityResult(Fixture.receipt("query_manager_owner_identity", "SDK_IDENTITY_SCOPE_CHANGED", -1001), null)
   Fixture.calls += "owner"; Fixture.ownerQueries++
   val first = Fixture.ownerQueries == 1
   val error = if (first) Fixture.initialOwnerError else Fixture.confirmationError
@@ -316,18 +371,21 @@ class UltraRuntimeClient {
   Fixture.afterOwner?.invoke(Fixture.ownerQueries); return reply
  }
  fun environmentState(): NativeReceipt {
+  if (!scopeCurrent()) return Fixture.receipt("fixture_environment", "SDK_IDENTITY_SCOPE_CHANGED", -1001)
   Fixture.calls += "environment"
   val reply = Fixture.receipt("get_maplesu_environment_state", Fixture.environmentError,
    Fixture.environmentCode, JSONObject().put("state", "Running"))
   Fixture.afterEnvironment?.invoke(); return reply
  }
  internal fun probeManagerOwnerRoot(): ManagerOwnerRootResult {
+  if (!scopeCurrent()) return ManagerOwnerRootResult(Fixture.receipt("probe_manager_owner_root", "SDK_IDENTITY_SCOPE_CHANGED", -1001), null, false)
   Fixture.calls += "root"
   val reply = ManagerOwnerRootResult(Fixture.receipt("probe_manager_owner_root", Fixture.rootError, Fixture.rootCode),
    if (Fixture.rootProof) ManagerOwnerRootProof(Fixture.owner, "0000000000000001", 1L) else null, true)
   Fixture.afterRoot?.invoke(); return reply
  }
  fun runRootCommand(command: String): NativeReceipt {
+  if (!scopeCurrent()) return Fixture.receipt("fixture_legacy-root", "SDK_IDENTITY_SCOPE_CHANGED", -1001)
   Fixture.calls += "legacy-root"
   return Fixture.receipt("run_root_cmd", Fixture.rootError, Fixture.rootCode, JSONObject().put("result", "0%0A"))
  }
@@ -408,17 +466,17 @@ class FreshIdentityBoundary(private val context: Context) {
     classes = out / "classes"
     classes.mkdir(exist_ok=True)
     cp = os.pathsep.join(map(str, [classes, *dependencies]))
-    commands = [[jdk_tool(), "-Xmx256m", "-cp", os.pathsep.join(map(str, [compiler, *dependencies])),
+    commands = [[jdk_tool(), "-Xmx192m", "-XX:+UseSerialGC", "-Xint", "-cp", os.pathsep.join(map(str, [compiler, *dependencies])),
         "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-nowarn", "-jvm-target", "17",
         "-classpath", cp, "-d", classes, probe, ultra / "ManagerOwnerRootResult.kt", admission, *generated],
-        [jdk_tool(), "-Dfile.encoding=UTF-8", "-cp", cp, "org.junit.runner.JUnitCore",
+        [jdk_tool(), "-Xmx128m", "-XX:+UseSerialGC", "-Xint", "-Dfile.encoding=UTF-8", "-cp", cp, "org.junit.runner.JUnitCore",
         "dev.maplesu.manager.runtime.ultra.UltraProbeAdmissionTest", "dev.maplesu.manager.runtime.ultra.UltraProbeDirectObservationTest"]]
     logs = []
     result = None
     stage = "kotlin"
     for stage, command in zip(["kotlin", "junit"], commands):
         result = subprocess.run(list(map(str, command)), cwd=ROOT, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=55)
+            encoding="utf-8", errors="replace", timeout=180)
         logs.append("[" + stage + "]\n" + result.stdout + result.stderr)
         if result.returncode:
             break

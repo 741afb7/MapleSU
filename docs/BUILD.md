@@ -41,28 +41,47 @@ The `portable-paths` rule of `python tools/check_architecture.py` rejects new lo
 
 ## Develop with the bundled native SDK
 
-The default Manager build links the precompiled native SDKs included in the checkout. After installing the toolchains above, edit `manager/` and build:
+The default Manager build uses the public native input archive selected by `.github/release-inputs.json`. After installing the toolchains above, download and restore that archive once before building. Run these commands from the repository root.
+
+PowerShell:
+
+```powershell
+$nativeInputs = Get-Content -LiteralPath .github/release-inputs.json -Raw | ConvertFrom-Json
+New-Item -ItemType Directory -Path .build/download -Force | Out-Null
+$nativeArchive = Join-Path .build/download $nativeInputs.asset
+Invoke-WebRequest -Uri "https://github.com/FengQiuFQ/MapleSU/releases/download/$($nativeInputs.tag)/$($nativeInputs.asset)" -OutFile $nativeArchive
+python tools/restore_release_inputs.py --archive $nativeArchive
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+./gradlew.bat :manager:assembleDebug
+```
+
+Bash:
 
 ```shell
+native_tag=$(python -c 'import json; print(json.load(open(".github/release-inputs.json", encoding="utf-8-sig"))["tag"])')
+native_asset=$(python -c 'import json; print(json.load(open(".github/release-inputs.json", encoding="utf-8-sig"))["asset"])')
+mkdir -p .build/download
+curl --fail --location "https://github.com/FengQiuFQ/MapleSU/releases/download/$native_tag/$native_asset" --output ".build/download/$native_asset" &&
+python tools/restore_release_inputs.py --archive ".build/download/$native_asset" &&
 ./gradlew :manager:assembleDebug
 ```
 
-The runtime archive and headers are in `runtime/upstream/`; the Ultra archive and headers are in `runtime/upstream-pro/lib/arm64-v8a/` and `runtime/upstream-pro/include/`. The matching helper, policy backend and build identity are included in `runtime/upstream-pro/`. Gradle and CMake use these paths automatically. Manager UI, application logic and client SDK changes use the existing native SDK directly, with no SDK rebuild or manual import step.
+The restore command verifies the archive's locked size and SHA-256 before writing. Gradle selects `.build/manager-inputs/sdk` for the Ultra archive, headers, helper, paired policy backend and build identity, and `.build/manager-inputs/normal` for the Normal JNI inputs. The same archive restores the paired `ultra-init-bridge` and `ultra-manager-claim` assets. Manager UI, application logic and client SDK changes use these selected inputs without rebuilding the native SDK. Repeat the restore when `.github/release-inputs.json` changes.
 
-Both modes, provider kernel images, symbols, policy bundles, Normal source snapshots, BusyBox and SELinux build inputs are retained in the repository. The [native input inventory](../release/native-inputs.json) pins their bytes. Updating the native SDK or its paired policy backend follows the separate [native maintenance procedure](NATIVE_DEPENDENCIES.md#update-the-policy-backend).
+The [native input inventory](../release/native-inputs.json) records the other retained inputs. Updating the native SDK or its paired policy backend follows the separate [native maintenance procedure](NATIVE_DEPENDENCIES.md#update-the-policy-backend).
 
 The Android application SDK builds from `client/`. For integration into another app, build its AAR as described [below](#build-the-application-sdk-and-example), or use the AAR uploaded by the [Build Manager workflow](ACTIONS.md#run-a-build).
 
 ## Verify native inputs
 
 ```shell
-python scripts/sync-pro-sdk-identity.py --check
+python scripts/sync-ultra-sdk-identity.py --check --manifest .build/manager-inputs/sdk/SDK-RELEASE.json --output .build/manager-inputs/sdk/SDK-IDENTITY.cmake
 python tools/prepare_native_inputs.py --check
 python tools/build_module_policy.py --prepare-only --offline
 python third_party/kernelsu/scripts/apply_patches.py
 ```
 
-The checkout retains the SDK archives, helper, paired policy backend, provider kernel images, symbols, policy payloads and SELinux source. No research directory or private attachment is needed. `prepare_native_inputs.py` can restore the fixed BusyBox and stock provider inputs from their recorded upstream commits; `--check` verifies them without downloading.
+The restored archive supplies the selected SDK, helper and paired policy backend; the repository retains the provider kernel images, symbols, policy payload sources and SELinux source. No research directory or private attachment is needed. `prepare_native_inputs.py` can restore the fixed BusyBox and stock provider inputs from their recorded upstream commits; `--check` verifies them without downloading.
 
 The KernelSU patch command creates `third_party/kernelsu/applied/` from its retained source snapshot. For an existing derived tree, use `--check-only` to verify it. Module-tool builds use the retained `ksu_props` snapshot and Cargo lockfile.
 

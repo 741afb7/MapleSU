@@ -6,6 +6,7 @@ import android.os.Process
 import android.util.Log
 import dev.maplesu.manager.compat.ultraPreferences
 import dev.maplesu.manager.modules.UltraRootKeyStore
+import dev.maplesu.manager.runtime.PageReadDeadline
 import dev.maplesu.manager.workmode.ModeRuntime
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.workmode.superuser.LiteImplantQuiesceGate
@@ -16,16 +17,20 @@ internal object UltraIdentityRecovery {
     internal fun blocked(context: Context, preparingUpgrade: Boolean = false, freshIdentity: Boolean = false): Boolean =
         Thread.currentThread().isInterrupted || LiteImplantQuiesceGate.isBlocked() ||
             UltraRootKeyStore.isSuspended(context) || WorkModeSwitchSession.executing ||
-            (!freshIdentity && (ModeRuntime.active == WorkMode.KSU ||
-                ModeRuntime.latestDetection?.trace?.firstOrNull { it.id == "S1" }?.ok == true))
+            (!freshIdentity && ModeRuntime.active == WorkMode.KSU)
 
     @Synchronized
     fun recover(context: Context, freshIdentity: Boolean = false): String {
         val boot = UltraEnvironmentAutoSetup.currentBootId()
         val activation = ModeRuntime.activation
-        val sourceCurrent = if (freshIdentity) UltraRootKeyStore.captureOwnerMarker(context) else null
-        fun current() = !blocked(context, freshIdentity = freshIdentity) && (!freshIdentity ||
-            ModeRuntime.activation === activation && UltraEnvironmentAutoSetup.currentBootId() == boot && sourceCurrent?.invoke() == true)
+        val deadline = PageReadDeadline.currentNanos()
+        var sourceCurrent = UltraRootKeyStore.captureOwnerMarker(context)
+        fun current(): Boolean {
+            val observedBoot = UltraEnvironmentAutoSetup.currentBootId()
+            return !blocked(context, freshIdentity = freshIdentity) && ModeRuntime.activation === activation &&
+                (boot == null || observedBoot == null || observedBoot == boot) &&
+                (deadline == null || deadline - System.nanoTime() > 0) && sourceCurrent()
+        }
         fun observe(): UltraEnvironmentProbe.Snapshot = if (freshIdentity) {
             UltraEnvironmentProbe.observeFresh(context)
         } else {
@@ -42,8 +47,7 @@ internal object UltraIdentityRecovery {
         }
         return try {
             if (!current()) return record("RECOVERY_SUSPENDED")
-            if (boot == null) return record("RECOVERY_BOOT_UNAVAILABLE")
-            val client = UltraRuntimeClient()
+            val client = UltraRuntimeClient().scoped(::current)
             val owner = client.queryManagerOwnerIdentity().identity
             if (!current()) return record("RECOVERY_SCOPE_CHANGED")
             val legacy = if (owner == null) UltraLegacyCredential.read(context) else null
@@ -58,12 +62,11 @@ internal object UltraIdentityRecovery {
                 val candidate = client.claimManagerIdentity()
                 if (!current()) return record("RECOVERY_SCOPE_CHANGED")
                 if (candidate != null) {
-                    val candidateActivation = ModeRuntime.activation
-                    val candidateCurrent = UltraRootKeyStore.captureOwnerMarker(context)
-                    fun claimCurrent() = current() && ModeRuntime.activation === candidateActivation &&
-                        UltraEnvironmentAutoSetup.currentBootId() == boot && candidateCurrent()
+                    fun claimCurrent() = current()
                     val legacyClient = UltraRuntimeClient().withLegacyCredential(candidate).scoped(::claimCurrent)
                     if (claimCurrent() && uid(legacyClient) == 0 && candidate.storeVerified(context, ::claimCurrent)) {
+                        sourceCurrent = UltraRootKeyStore.captureOwnerMarker(context)
+                        if (!claimCurrent()) return record("RECOVERY_SCOPE_CHANGED")
                         val observed = observe()
                         if (!claimCurrent()) return record("RECOVERY_SCOPE_CHANGED")
                         return record(if (observed.legacyCredentialFingerprint == candidate.fingerprint && observed.kernelRootVerified)
@@ -73,7 +76,7 @@ internal object UltraIdentityRecovery {
                 }
                 return record(UltraSdkSession.restore(context) ?: "RECOVERY_IDENTITY_PENDING")
             }
-            if (!current() || UltraEnvironmentAutoSetup.currentBootId() != boot) return record("RECOVERY_SCOPE_CHANGED")
+            if (!current()) return record("RECOVERY_SCOPE_CHANGED")
             val observed = observe()
             record(if (current() && observed.managerOwnerIdentity == owner)
                 "RECOVERY_OWNER_VERIFIED" else "RECOVERY_IDENTITY_PENDING")

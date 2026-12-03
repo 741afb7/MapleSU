@@ -23,7 +23,7 @@ object UltraAuthorization {
 
     internal fun captureClientScope(context: Context, client: UltraRuntimeClient,
                                     expectedCurrent: () -> Boolean): Scope? {
-        val scope = capture(context, null, expectedCurrent) ?: return null
+        val scope = capture(context, null) { expectedCurrent() && client.scopeCurrent() } ?: return null
         return Scope(client.scoped(scope.current), scope.current, scope.cacheCurrent)
     }
 
@@ -41,14 +41,16 @@ object UltraAuthorization {
         if (!expectedCurrent()) return@runCatching null
         val app = context.applicationContext
         val bootId = UltraEnvironmentAutoSetup.currentBootId()
-        if (session != null && session.bootId != bootId) return@runCatching null
+        if (session != null && bootId != null && session.bootId != bootId) return@runCatching null
+        val expectedBoot = session?.bootId ?: bootId
         val activation = ModeRuntime.activation
         val sessionCurrent = UltraSdkSession.captureOwnerMarker(app)
         val installationCurrent = UltraRootKeyStore.captureOwnerMarker(app)
         val current = {
+            val observedBoot = UltraEnvironmentAutoSetup.currentBootId()
             expectedCurrent() && !Thread.currentThread().isInterrupted &&
-                ModeRuntime.activation === activation && sessionCurrent() && installationCurrent() && bootId != null &&
-                UltraEnvironmentAutoSetup.currentBootId() == bootId
+                ModeRuntime.activation === activation && sessionCurrent() && installationCurrent() &&
+                (expectedBoot == null || observedBoot == null || observedBoot == expectedBoot)
         }
         val owner = if (session != null) UltraSdkSession.client(app, session) else UltraSdkCredentials.client(app)
         val client = owner.scoped(current)

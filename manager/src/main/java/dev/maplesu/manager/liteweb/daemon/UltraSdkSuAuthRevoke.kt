@@ -62,13 +62,14 @@ class DaemonUltraSdkAccess(
     @Synchronized
     fun open(): DaemonUltraSdkResult {
         val currentBoot = bootId()?.takeIf { it.isNotBlank() }
-            ?: return invalidate("boot_id_unavailable")
         ready?.takeIf { readyMaterial == currentBoot }?.let { return it }
         val library = ensureSdkLibrary() ?: return invalidate("sdk_library_unavailable")
         if (!runCatching { loadSdk(library) }.getOrDefault(false)) return invalidate("sdk_library_not_loadable")
-        val client = UltraRuntimeClient().scoped { bootId() == currentBoot }
-        val channel = client.testBasics("Channel")
-        if (!channel.succeeded) return invalidate("sdk_channel:${channel.sdkError}")
+        val client = UltraRuntimeClient().scoped {
+            val observedBoot = bootId()?.takeIf { it.isNotBlank() }
+            !Thread.currentThread().isInterrupted &&
+                (currentBoot == null || observedBoot == null || observedBoot == currentBoot)
+        }
         return DaemonUltraSdkResult.Ready(client, "current-task").also {
             ready = it
             readyMaterial = currentBoot

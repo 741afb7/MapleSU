@@ -72,7 +72,10 @@ internal object UltraSdkSession {
     internal fun captureOwnerMarker(@Suppress("UNUSED_PARAMETER") context: Context): () -> Boolean {
         val bootId = UltraEnvironmentAutoSetup.currentBootId()
         val activation = ModeRuntime.activation
-        return { UltraEnvironmentAutoSetup.currentBootId() == bootId && ModeRuntime.activation === activation }
+        return {
+            val observedBoot = UltraEnvironmentAutoSetup.currentBootId()
+            (bootId == null || observedBoot == null || observedBoot == bootId) && ModeRuntime.activation === activation
+        }
     }
 
     fun bind(context: Context, bootId: String, expectedKernelBase: String): Boolean =
@@ -118,7 +121,7 @@ internal object UltraSdkSession {
         val original = preferences.all[RECORD] as? String
             ?: return UltraBootSdkInstall.Result(false, false, "SDK_SESSION_ABSENT")
         val alreadySubmitted = (!hadUnsubmittedCleanup && session.installSubmitted) ||
-            current(context)?.installSubmitted == true
+            UltraBootSdkSession.parse(original)?.let { it.bootId == session.bootId && it.installSubmitted } == true
         val reservation = installReservations.reserve(object : UltraBootSdkReservations.Store {
             override fun read() = preferences.all[RECORD] as? String
             override fun write(value: String) = preferences.edit().putString(RECORD, value).commit()
@@ -196,9 +199,12 @@ internal object UltraSdkSession {
         )
     }
 
-    private fun same(context: Context, session: UltraBootSdkSession): Boolean = current(context)?.let {
-        it.bootId == session.bootId
-    } == true
+    private fun same(context: Context, session: UltraBootSdkSession): Boolean {
+        val saved = UltraBootSdkSession.parse(context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
+            .all[RECORD] as? String) ?: return false
+        val observedBoot = UltraEnvironmentAutoSetup.currentBootId()
+        return saved.bootId == session.bootId && (observedBoot == null || observedBoot == session.bootId)
+    }
 
     private fun usable(context: Context, session: UltraBootSdkSession): Boolean =
         same(context, session) && !Thread.currentThread().isInterrupted &&
@@ -226,8 +232,9 @@ internal object UltraSdkCredentials {
         val activation = ModeRuntime.activation
         val removalCurrent = dev.maplesu.manager.modules.UltraRootKeyStore.captureOwnerMarker(app)
         return {
-            !Thread.currentThread().isInterrupted && boot != null &&
-                UltraEnvironmentAutoSetup.currentBootId() == boot && ModeRuntime.activation === activation &&
+            val observedBoot = UltraEnvironmentAutoSetup.currentBootId()
+            !Thread.currentThread().isInterrupted &&
+                (boot == null || observedBoot == null || observedBoot == boot) && ModeRuntime.activation === activation &&
                 removalCurrent()
         }
     }

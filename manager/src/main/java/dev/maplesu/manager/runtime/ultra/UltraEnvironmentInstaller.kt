@@ -153,26 +153,29 @@ object UltraEnvironmentInstaller {
         client: UltraRuntimeClient = UltraSdkCredentials.client(context),
         intent: Intent = Intent.ReuseRunning,
     ): Outcome = environmentActionOnWorker {
-        installLock.withPageDeadline(onUnavailable = { code ->
-            Outcome(false, if (code == SU_AUTH_LOCK_DEADLINE_EXCEEDED)
-                "INSTALL_QUEUE_DEADLINE_EXCEEDED" else "INSTALL_QUEUE_INTERRUPTED", verified = false)
-        }) { installExclusive(context, client, intent) }
-    }
-
-    private fun installExclusive(context: Context, client: UltraRuntimeClient, intent: Intent): Outcome {
         val bootId = UltraEnvironmentAutoSetup.currentBootId()
         val activation = ModeRuntime.activation
         val current = UltraSdkCredentials.captureOwnerMarker(context)
+        val sourceCurrent = client::scopeCurrent
+        val deadline = PageReadDeadline.currentNanos()
         fun checkScope(): String? = when {
             Thread.currentThread().isInterrupted -> "MAPLESU_SDK_INTERRUPTED"
-            PageReadDeadline.currentNanos()?.let { it - System.nanoTime() <= 0 } == true ->
-                "MAPLESU_SDK_DEADLINE_EXCEEDED"
-            bootId == null || UltraEnvironmentAutoSetup.currentBootId() != bootId -> "INSTALL_BOOT_CHANGED"
+            deadline?.let { it - System.nanoTime() <= 0 } == true -> "MAPLESU_SDK_DEADLINE_EXCEEDED"
+            bootId?.let { expected -> UltraEnvironmentAutoSetup.currentBootId()?.let { it != expected } } == true ->
+                "INSTALL_BOOT_CHANGED"
             ModeRuntime.activation !== activation -> "INSTALL_MODE_CHANGED"
             LiteImplantQuiesceGate.isBlocked() || WorkModeSwitchSession.executing -> "INSTALL_SWITCH_PENDING"
-            !current() -> "INSTALL_IDENTITY_CHANGED"
+            !sourceCurrent() || !current() -> "INSTALL_IDENTITY_CHANGED"
             else -> null
         }
+        installLock.withPageDeadline(onUnavailable = { code ->
+            Outcome(false, if (code == SU_AUTH_LOCK_DEADLINE_EXCEEDED)
+                "INSTALL_QUEUE_DEADLINE_EXCEEDED" else "INSTALL_QUEUE_INTERRUPTED", verified = false)
+        }) { installExclusive(context, client, intent, ::checkScope) }
+    }
+
+    private fun installExclusive(context: Context, client: UltraRuntimeClient, intent: Intent,
+                                 checkScope: () -> String?): Outcome {
         val scopedClient = client.scoped { checkScope() == null }
         val legacyUpgrade = intent == Intent.UpgradeToBundledBuild && client.legacyCredentialFingerprint != null
         val readbackClient = if (legacyUpgrade) UltraSdkCredentials.client(context).scoped { checkScope() == null }
@@ -183,7 +186,7 @@ object UltraEnvironmentInstaller {
             attachments = Attachments(
                 whitelist = { UltraSelfWhitelist.onEnvironmentInstalled(context, readbackClient) { checkScope() == null } },
                 verify = {
-                    if (legacyUpgrade) UltraEnvironmentProbe.observeFresh(context)
+                    if (legacyUpgrade) UltraEnvironmentProbe.observeFresh(context) { checkScope() == null }
                     UltraInstalledIdentityProbe.readAndVerify(
                         context,
                         readbackClient,
@@ -194,11 +197,11 @@ object UltraEnvironmentInstaller {
                     check(UltraInstalledIdentityProbe.persist(context, identity)) { "IDENTITY_PERSIST_FAILED" }
                 },
                 refreshProbe = {
-                    runCatching { UltraEnvironmentProbe.refresh(context) }
+                    runCatching { UltraEnvironmentProbe.refresh(context) { checkScope() == null } }
                         .onFailure { Log.w(TAG, "probe refresh after install failed (ignored)") }
                 },
                 prepareInstall = { UltraPolicyBackendDeployment.prepare(context, scopedClient) },
-                scopeFailure = ::checkScope,
+                scopeFailure = checkScope,
                 initializeAuthority = {
                     val current = { checkScope() == null }
                     val scope = UltraAuthorization.Scope(readbackClient, current, current)
