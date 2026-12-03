@@ -244,7 +244,7 @@ object EntryFixture {
   hook=false;hookArmed=true;suspended=false;captureNull=false;bootSession=false;scopeCaptures=0;probeReads=0;hookStatus=null;cachedOwner=null;installGeneration=0
   rootUnknown=false;mirrorFails=false;markUnknown=false;markBadRevision=false;uidReadFail=false;drainPending=false;drainUnknown=false;invalidateAfterDecision=false;invalidateDuringPrepare=false
   invalidateDuringResolve=false;snapshotAfterDecisionFails=false;savedCount=0;mirrorCount=0;submitCount=0;calls.clear();uidProfiles.clear();identities.clear()
-  identities[UID]=identity();state=AuthorizationSnapshot(true,emptyMap())
+  identities[UID]=identity();state=AuthorizationSnapshot(true,emptyMap(),applied=listOf(SuperuserApplied("ULTRA",0,1,true)))
   SuperuserControl.clearPending(Context())
  }
  fun seed(profile:SuProfile=SuProfile.legacy(PKG,UID,true)) {
@@ -268,7 +268,7 @@ object EntryFixture {
   if(op=="mark-applied") {
    if(markUnknown)return "ERR SU_TRANSPORT_UNAVAILABLE original-mark-unknown"
    val revision=args[2].toLong();val ok=args[3]=="1"
-   state=state.copy(pendingApplyRev=if(ok)null else revision,applied=listOf(SuperuserApplied(args[1],revision,1,ok)))
+   state=state.copy(pendingApplyRev=if(ok)null else revision,applied=state.applied+SuperuserApplied(args[1],revision,1,ok))
    return "OK rev="+(if(markBadRevision)revision+1 else revision)+" pending="+(if(ok)0 else 1)
   }
   if(op=="save-profile"||op=="grant"||op=="revoke") {
@@ -298,8 +298,8 @@ import dev.maplesu.manager.runtime.authorization.*
 import dev.maplesu.manager.runtime.ultra.*
 object SuperuserMirrors {
  fun current(context:Context):SuperuserMirror=if(UltraAuthorization.isActive(context))forSdkScope(context,checkNotNull(UltraAuthorization.captureScope(context)))else mirror(context,null)
- fun forSdkScope(context:Context,scope:UltraAuthorization.Scope):SuperuserMirror=mirror(context,scope)
- private fun mirror(context:Context,scope:UltraAuthorization.Scope?)=object:SuperuserMirror {
+ fun forSdkScope(context:Context,scope:UltraAuthorization.Scope,targetUid:Int?=null):SuperuserMirror=mirror(context,scope,targetUid)
+ private fun mirror(context:Context,scope:UltraAuthorization.Scope?,targetUid:Int?=null)=object:SuperuserMirror {
   override val backend=if(scope==null)"NORMAL" else "ULTRA"
   override fun apply(snapshot:AuthorizationSnapshot):MirrorOutcome {
    EntryFixture.mirrorCount++;EntryFixture.calls+="mirror:$backend:${scope?.client?.scopeId}:"+snapshot.rev
@@ -313,7 +313,7 @@ object SuperuserMirrors {
    }
    if(EntryFixture.mirrorFails)return MirrorOutcome.failure("original-fixture-mirror-pending")
    if(scope?.current?.invoke()==false)return MirrorOutcome.failure("fixture-scope-changed")
-   for((uid,stored)in snapshot.profiles)EntryFixture.uidProfiles[uid]=SuUidProfile(uid,stored.profile.allowSu,stored.profile.name)
+   for((uid,stored)in snapshot.profiles.filter {targetUid==null||it.key==targetUid})EntryFixture.uidProfiles[uid]=SuUidProfile(uid,stored.profile.allowSu,stored.profile.name)
    return MirrorOutcome.success()
   }
  }
