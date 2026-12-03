@@ -83,7 +83,11 @@ CallPolicy call_policy(const char* operation) {
     if (named(operation, {"read_owner_installation_state"}))
         return {Access::Read, Environment | Authorization};
 #endif
-    if (named(operation, {"get_su_auth_list", "get_su_uid_profiles", "get_su_runtime_status"}))
+    // This API holds an immutable UID snapshot; publication owns its own
+    // native transaction and must not prevent this independent READ.
+    if (named(operation, {"get_su_uid_profiles"}))
+        return {Access::Read, Environment};
+    if (named(operation, {"get_su_auth_list", "get_su_runtime_status"}))
         return {Access::Read, Environment | Authorization};
     if (named(operation, {"add_su_auth_list", "refresh_su_auth_list", "remove_su_auth_list",
                           "clear_su_auth_list", "set_su_uid_profile"}))

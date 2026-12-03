@@ -4,7 +4,7 @@ package dev.maplesu.manager.runtime.ultra
 import dev.maplesu.manager.runtime.withPageDeadline
 import java.util.concurrent.locks.ReentrantLock
 
-/** Serializes read/write/readback, including Manager self-whitelist refreshes. */
+/** Serializes legacy reads and write/readback, including Manager self-whitelist refreshes. */
 internal val suAuthTransactionLock: Any = ReentrantLock()
 /** Retains the original Object accessor while all in-module admissions share its one lock. */
 internal val suAuthAdmissionLock: ReentrantLock get() = suAuthTransactionLock as ReentrantLock
@@ -30,6 +30,7 @@ internal class UltraAuthorizationState(
     private data class Observation(val snapshot: Snapshot, val current: () -> Boolean)
 
     private val unavailable = Snapshot()
+    private val observationLock = Any()
     @Volatile private var observation = Observation(unavailable) { true }
 
     val snapshot: Snapshot
@@ -39,23 +40,26 @@ internal class UltraAuthorizationState(
                 cacheCurrent: () -> Boolean = current): String? = refreshDetailed(port, current, cacheCurrent).error
 
     fun refreshDetailed(port: SuAuthPort, current: () -> Boolean = { true },
-                        cacheCurrent: () -> Boolean = current): RefreshResult =
-        suAuthAdmissionLock.withPageDeadline({ RefreshResult(it) }) {
+                        cacheCurrent: () -> Boolean = current): RefreshResult {
         if (!current()) return RefreshResult("SU_AUTH_SCOPE_CHANGED")
         if (port.supportsUidProfiles) {
+            val expected = beginObservation()
             val profiles = port.uidProfiles()
             val receipt = port.uidProfileReadReceipt()
-            if (!current()) return RefreshResult("SU_AUTH_SCOPE_CHANGED")
+            if (!current()) return RefreshResult("SU_AUTH_SCOPE_CHANGED", receipt)
             if (profiles == null) return RefreshResult(port.uidProfileReadError() ?: "READ_FAILED", receipt)
             // A list read verifies the stored decision, not native su delivery.
-            updateProfiles(profiles, cacheCurrent, snapshot.deliveryIncomplete)
+            if (cacheCurrent()) updateProfiles(profiles, cacheCurrent, snapshot.deliveryIncomplete, expected)
             return RefreshResult(null, receipt)
         }
+        return suAuthAdmissionLock.withPageDeadline({ RefreshResult(it) }) {
+        if (!current()) return RefreshResult("SU_AUTH_SCOPE_CHANGED")
         val packages = port.snapshot()
         if (!current()) return RefreshResult("SU_AUTH_SCOPE_CHANGED")
         if (packages == null) return RefreshResult("READ_FAILED")
         update(packages.toSet(), cacheCurrent)
         return RefreshResult(null)
+        }
     }
 
     fun setGranted(port: SuAuthPort, packageName: String, allow: Boolean,
@@ -64,6 +68,7 @@ internal class UltraAuthorizationState(
         suAuthAdmissionLock.withPageDeadline({ UltraAuthorizationAttempt.local(it) }) {
         if (packageName.isBlank()) return UltraAuthorizationAttempt.local("EMPTY_PACKAGE")
         if (!current()) return UltraAuthorizationAttempt.local("SU_AUTH_SCOPE_CHANGED")
+        beginObservation()
         val deliveryIncomplete = snapshot.deliveryIncomplete
         fun changed(attempt: UltraAuthorizationAttempt): UltraAuthorizationAttempt? =
             if (current()) null else attempt.withReadback(false).withFailure("SU_AUTH_SCOPE_CHANGED")
@@ -98,7 +103,7 @@ internal class UltraAuthorizationState(
         changed(attempt)?.let { return it }
         if (!attempt.succeeded) {
             if (attempt.error == SU_DELIVERY_INCOMPLETE) {
-                observation = Observation(snapshot.copy(deliveryIncomplete = true), cacheCurrent)
+                replaceObservation(Observation(snapshot.copy(deliveryIncomplete = true), cacheCurrent))
                 val readback = port.snapshot()
                 changed(attempt)?.let { return it }
                 readback?.let {
@@ -127,6 +132,7 @@ internal class UltraAuthorizationState(
             if (uid < 0 || (uid < 2000 && uid != 1000) || packageName.isBlank())
                 return UltraAuthorizationAttempt.local("PROFILE_IDENTITY_INVALID")
             if (!current()) return UltraAuthorizationAttempt.local("SU_AUTH_SCOPE_CHANGED")
+            beginObservation()
             var attempt = UltraAuthorizationAttempt.from(port.setUidProfile(uid, packageName, allow))
             if (!current()) return attempt.withReadback(false).withFailure("SU_AUTH_SCOPE_CHANGED")
             val result = attempt.receipt?.authorizationResult
@@ -145,8 +151,8 @@ internal class UltraAuthorizationState(
             attempt = attempt.withReadReceipt(readReceipt)
             if (after == null) {
                 // The write may have committed. An older grant list is no longer a current observation.
-                observation = Observation(snapshot.copy(loaded = false, uidProfilesLoaded = false,
-                    deliveryIncomplete = true), cacheCurrent)
+                replaceObservation(Observation(snapshot.copy(loaded = false, uidProfilesLoaded = false,
+                    deliveryIncomplete = true), cacheCurrent))
                 return attempt.withFailure(port.uidProfileReadError() ?: "READBACK_FAILED")
             }
             val match = after.singleOrNull { it.uid == uid }?.allow == allow
@@ -155,17 +161,28 @@ internal class UltraAuthorizationState(
             if (!match) attempt.withFailure("READBACK_MISMATCH") else attempt
         }
 
-    private fun updateProfiles(profiles: List<SuUidProfile>, current: () -> Boolean, incomplete: Boolean) {
+    private fun beginObservation(): Observation = synchronized(observationLock) {
+        observation.copy().also { observation = it }
+    }
+
+    private fun replaceObservation(value: Observation, expected: Observation? = null): Boolean =
+        synchronized(observationLock) {
+            if (expected != null && observation !== expected) false
+            else { observation = value; true }
+        }
+
+    private fun updateProfiles(profiles: List<SuUidProfile>, current: () -> Boolean, incomplete: Boolean,
+                               expected: Observation? = null) {
         val packages = profiles.filter { it.allow && it.uid / 100000 == currentUserId }.mapTo(linkedSetOf()) { it.packageName }
-        observation = Observation(Snapshot(packages, loaded = true, deliveryIncomplete = incomplete,
+        val updated = Observation(Snapshot(packages, loaded = true, deliveryIncomplete = incomplete,
             profiles = profiles.associateBy { it.uid }, uidProfilesLoaded = true), current)
-        publish(profiles.count { it.allow })
+        if (replaceObservation(updated, expected)) publish(profiles.count { it.allow })
     }
 
     private fun update(packages: Set<String>, current: () -> Boolean,
                        deliveryIncomplete: Boolean = snapshot.deliveryIncomplete) {
-        observation = Observation(Snapshot(packages, loaded = true, deliveryIncomplete = deliveryIncomplete,
-            profiles = snapshot.profiles, uidProfilesLoaded = snapshot.uidProfilesLoaded), current)
+        replaceObservation(Observation(Snapshot(packages, loaded = true, deliveryIncomplete = deliveryIncomplete,
+            profiles = snapshot.profiles, uidProfilesLoaded = snapshot.uidProfilesLoaded), current))
         publish(packages.size)
     }
 }
