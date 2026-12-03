@@ -52,6 +52,7 @@ import dev.maplesu.manager.runtime.ultra.UltraSdkCredentials
 import dev.maplesu.manager.runtime.ultra.UltraSdkLogging
 import dev.maplesu.manager.runtime.authorization.DirectPolicy
 import dev.maplesu.manager.runtime.authorization.ManagerAuthorizations
+import dev.maplesu.manager.runtime.authorization.SuCodes
 import dev.maplesu.manager.runtime.stateFor
 import dev.maplesu.manager.workmode.ModeRuntime
 import dev.maplesu.manager.workmode.WorkMode
@@ -65,7 +66,10 @@ internal data class AppProfileObservation(
     val code: String? = null,
     val detail: String = "",
     val entryConfirmed: Boolean? = null,
-)
+) {
+    val readFailed: Boolean get() = profile == null || code != SuCodes.SU_AUTH_APPLY_PENDING &&
+        (deliveryConfirmed == false || code != null)
+}
 
 /** One current source read; none of the display paths grant, deploy or replay a mutation. */
 private fun readProfileObservation(
@@ -256,6 +260,7 @@ fun AppProfileScreen(uid: Int) {
             AppProfileObservation(null, code = "PROFILE_READ_EXCEPTION", detail = error.toString())
         }
         if (!current()) {
+            if (profileScope !== current) return@LaunchedEffect
             profile = null
             writePolicy = null
             suState = State.NOT_AUTHORIZED
@@ -263,6 +268,7 @@ fun AppProfileScreen(uid: Int) {
             lastSubmitted = null
             saving = false
             loading = false
+            loadAttempt += 1
             return@LaunchedEffect
         }
         if (observed.profile != null) {
@@ -279,7 +285,7 @@ fun AppProfileScreen(uid: Int) {
             lastWrite = null
             lastSubmitted = null
         }
-        if (observed.profile == null || observed.deliveryConfirmed == false || observed.code != null) {
+        if (observed.readFailed) {
             val detail = UltraSdkLogging.redact(
                 "$failToLoadAppProfile\n\npackage=$packageName fullUID=$uid code=${observed.code} " +
                     "deliveryConfirmed=${observed.deliveryConfirmed}\n${observed.detail}")
@@ -371,11 +377,13 @@ fun AppProfileScreen(uid: Int) {
                                     "pending=${result.pendingApply} unknown=${result.commitUnknown} package=$packageName fullUID=$uid ${result.detail}"))
                         }
                         if (!current()) {
+                            if (writePolicy !== policy || !policy.isLatest(request)) return@run
                             profile = null
                             writePolicy = null
                             suState = State.NOT_AUTHORIZED
                             lastWrite = null
                             lastSubmitted = null
+                            loadAttempt += 1
                             return@run
                         }
                         val completion = policy.complete(request, profileToSave, result, observed?.profile)
@@ -390,9 +398,8 @@ fun AppProfileScreen(uid: Int) {
                         suState = profileDeliveryState(completion.profile.allowSu,
                             if (enabled == false && completion.profile.allowSu) State.ENTRY_UNAVAILABLE else state,
                             result, currentDelivery)
-                        val readFailed = observed?.profile == null
-                        if ((!result.succeeded && !recovered) || readFailed || observed?.deliveryConfirmed == false ||
-                            (observed?.code != null && observed?.deliveryConfirmed != true)) {
+                        val readFailed = observed?.readFailed != false
+                        if ((!result.succeeded && !recovered) || readFailed) {
                             val title = if (readFailed && result.succeeded) failToLoadAppProfile else failToUpdateAppProfile
                             val detail = UltraSdkLogging.redact(buildString {
                                 append("package=$packageName fullUID=$uid\n")

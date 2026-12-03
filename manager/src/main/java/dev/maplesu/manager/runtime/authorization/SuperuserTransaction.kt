@@ -64,7 +64,7 @@ interface SuperuserMirror {
     fun apply(snapshot: AuthorizationSnapshot): MirrorOutcome
 }
 
-data class MirrorOutcome(val ok: Boolean, val detail: String = "") {
+data class MirrorOutcome(val ok: Boolean, val detail: String = "", val globalApplied: Boolean = ok) {
     companion object {
         @JvmStatic fun success(): MirrorOutcome = MirrorOutcome(true)
         @JvmStatic fun failure(detail: String): MirrorOutcome = MirrorOutcome(false, detail)

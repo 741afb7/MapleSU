@@ -199,11 +199,15 @@ internal object ManagerAuthorizations {
             return Natives.ProfileReadResult(profile, detail = listOfNotNull(currentDetail,
                 current.entryDetail.takeIf { it.isNotEmpty() }).joinToString("\n"))
         val confirmed = applied && runtimeConfirmed && stillCurrent
+        val targetRows = uidRead?.profiles?.filter { it.uid == identity.uid }.orEmpty()
         val code = currentCode ?: when {
             !stillCurrent -> "SU_AUTH_SCOPE_CHANGED"
+            current?.entryCode != null -> current.entryCode
+            uidRead?.ok == true && (targetRows.size > 1 || targetRows.any { it.packageName !in identity.members }) ->
+                "PROFILE_CURRENT_DELIVERY_MISMATCH"
             !applied -> SuCodes.SU_AUTH_APPLY_PENDING
             !runtimeConfirmed -> "PROFILE_CURRENT_DELIVERY_UNCONFIRMED"
-            else -> current?.entryCode
+            else -> null
         }
         return Natives.ProfileReadResult(profile, deliveryConfirmed = confirmed,
             code = code,

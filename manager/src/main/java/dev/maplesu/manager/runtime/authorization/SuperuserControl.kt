@@ -371,7 +371,7 @@ object SuperuserControl {
         val applied = reconcilePendingResult(context, scope, false, observed.rev, profile.currentUid)
         val after = snapshotDetailed(context, scope)
         val current = after.snapshot
-        val confirmed = applied.succeeded && current?.rev == observed.rev && !current.pendingApply() && scope.current()
+        val confirmed = applied.succeeded && current?.rev == observed.rev && scope.current()
         complete(Result(true, observed.rev, pendingApply = !confirmed,
             code = if (confirmed) null else applied.code ?: after.code ?: SuCodes.SU_AUTH_APPLY_PENDING,
             detail = listOfNotNull("savedProfileRev=$profileRevision",
@@ -408,10 +408,12 @@ object SuperuserControl {
         val outcome = targetMirrorWatermark(current, mirror.backend, sdkTargetUid, current.rev, mirrored)
         if (!scopeCurrent(scope)) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED", outcome.detail)
         val recorded = markApplied(context, mirror.backend, current.rev, outcome, scope)
-        val applied = recorded.succeeded && outcome.ok
+        val recordedCurrent = recorded.ok && recorded.code == null && recorded.rev == current.rev &&
+            recorded.pendingApply == !outcome.globalApplied
+        val applied = recordedCurrent && outcome.ok
         if (!scopeCurrent(scope)) return@withPageDeadline recorded.copy(pendingApply = true,
             code = recorded.code ?: "SU_AUTH_SCOPE_CHANGED")
-        if (applied) clearPending(context) else markPending(context)
+        if (recordedCurrent && outcome.globalApplied) clearPending(context) else markPending(context)
         recorded.copy(pendingApply = !applied,
             code = recorded.code ?: SuCodes.SU_AUTH_APPLY_PENDING.takeUnless { applied },
             detail = listOf(outcome.detail, recorded.detail).filter { it.isNotEmpty() }.joinToString("; "))
@@ -515,12 +517,15 @@ object SuperuserControl {
         val completed = targetMirrorWatermark(snapshot, mirror.backend, sdkTargetUid, outcome.rev, mirrored)
         val recorded = markApplied(context, mirror.backend, snapshot.rev, completed,
             scope = transactionScope, decision = outcome, mirrorDetail = completed.detail)
-        val applied = recorded.succeeded && completed.ok
-        if (applied) clearPending(context) else markPending(context)
+        val recordedCurrent = recorded.ok && recorded.code == null && recorded.rev == snapshot.rev &&
+            recorded.pendingApply == !completed.globalApplied && scopeCurrent(transactionScope)
+        val applied = recordedCurrent && completed.ok && snapshot.rev == outcome.rev
+        if (recordedCurrent && completed.globalApplied) clearPending(context) else markPending(context)
         if (!recorded.ok) return@withPageDeadline recorded
         outcome.copy(
             pendingApply = !applied,
-            code = recorded.code ?: outcome.code,
+            code = recorded.code ?: "SU_AUTH_SCOPE_CHANGED".takeUnless { scopeCurrent(transactionScope) }
+                ?: "SU_AUTH_REVISION_CHANGED".takeUnless { snapshot.rev == outcome.rev } ?: outcome.code,
             detail = listOf(outcome.detail, completed.detail,
                 recorded.detail.takeUnless { recorded.succeeded }.orEmpty())
                 .filter { it.isNotEmpty() }.joinToString("; "),
@@ -536,11 +541,11 @@ object SuperuserControl {
         }
         val targetRev = maxOf(snapshot.uidRevOf(targetUid), snapshot.tombRev(targetUid),
             snapshot.profileRev[targetUid] ?: 0L)
-        val complete = decisionRev > 0 && snapshot.rev == decisionRev && targetRev == decisionRev &&
+        val complete = outcome.globalApplied && decisionRev > 0 && snapshot.rev == decisionRev && targetRev == decisionRev &&
             !snapshot.switchPending && snapshot.pendingApplyRev == decisionRev &&
             previous?.ok == true
-        return if (complete) outcome else MirrorOutcome.failure(
-            "SDK_UID_TARGET_APPLIED_GLOBAL_PENDING:$targetUid ${outcome.detail}".trimEnd())
+        return if (complete) outcome else outcome.copy(globalApplied = false,
+            detail = "SDK_UID_TARGET_APPLIED_GLOBAL_PENDING:$targetUid ${outcome.detail}".trimEnd())
     }
 
     private fun markApplied(
@@ -564,14 +569,14 @@ object SuperuserControl {
         val detail = Base64.getEncoder().encodeToString(outcome.detail.toByteArray(Charsets.UTF_8))
         val reply = when (val reply = runTool(
             context, scope, "mark-applied", backend, rev.toString(),
-            if (outcome.ok) "1" else "0", detail,
+            if (outcome.globalApplied) "1" else "0", detail,
         )) {
             is RootToolOutcome.Ok -> reply
             is RootToolOutcome.Failed -> return failedMark(reply.result(), reply.receiptKnown)
         }
         val recorded = parseOutcome(reply.payload)
         if (!recorded.ok) return failedMark(recorded, known = false)
-        val checked = if (recorded.rev == rev && recorded.pendingApply == !outcome.ok) recorded
+        val checked = if (recorded.rev == rev && recorded.pendingApply == !outcome.globalApplied) recorded
         else recorded.copy(ok = false, code = recorded.code ?: SuCodes.SU_TRANSPORT_UNAVAILABLE,
             detail = "expectedRev=$rev observedRev=${recorded.rev} pending=${recorded.pendingApply} ${recorded.detail}")
         if (!checked.ok) return failedMark(checked, known = true)

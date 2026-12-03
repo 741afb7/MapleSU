@@ -121,7 +121,9 @@ internal class UltraAllowlistMirror(
         val wanted = desired.values.filter { it.allow }.mapTo(hashSetOf()) { it.uid }
         val observed = after.values.filter { it.allow && it.uid !in protectedUids }.mapTo(hashSetOf()) { it.uid }
         val deniesMatch = desired.values.filter { !it.allow }.all { after[it.uid]?.allow == false }
-        return if (wanted == observed && deniesMatch) MirrorOutcome(true, last?.diagnosticSummary.orEmpty())
+        val globalApplied = wanted == observed && deniesMatch
+        val applied = if (targetUid == null) globalApplied else after[targetUid] == desired[targetUid]
+        return if (applied) MirrorOutcome(true, last?.diagnosticSummary.orEmpty(), globalApplied = globalApplied)
             else MirrorOutcome.failure("SDK_UID_READBACK_MISMATCH ${last?.diagnosticSummary.orEmpty()}")
     }
 
