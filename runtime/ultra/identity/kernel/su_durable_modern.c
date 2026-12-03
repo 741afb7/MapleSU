@@ -12,6 +12,7 @@
 #else
 #include <crypto/sha2.h>
 #endif
+#include "manager_dynamic_layout.h"
 #include "protected_install_kernel.h"
 #include "su_durable_modern.h"
 
@@ -80,7 +81,7 @@ static int msu_auth_revalidate(const struct msu_auth_document *document)
     }
     error = msu_kernel_stat_protected_path(document->path,S_ISDIR(prior->mode),&file,&stat);
     if (error) return error;
-    if (file_inode(file) != file_inode(document->file) || prior->ino != stat.ino ||
+    if (msu_dynamic_file_inode(file) != msu_dynamic_file_inode(document->file) || prior->ino != stat.ino ||
         prior->dev != stat.dev || prior->size != stat.size || prior->nlink != stat.nlink ||
         prior->mode != stat.mode || !uid_eq(prior->uid,stat.uid) || !gid_eq(prior->gid,stat.gid) ||
         !timespec64_equal(&prior->mtime,&stat.mtime) || !timespec64_equal(&prior->ctime,&stat.ctime))

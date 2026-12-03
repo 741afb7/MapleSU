@@ -571,7 +571,7 @@ int msu_kernel_stat_observed_app_directory(u32 uid,const char *package,
             if (error == -ENOENT) continue;
             break;
         }
-        file = msu_open_at(&parent->f_path,package,O_RDONLY | O_DIRECTORY);
+        file = msu_open_at(&MSU_DYN_FIELD(parent, file, f_path),package,O_RDONLY | O_DIRECTORY);
         fput(parent); parent = NULL;
         if (IS_ERR(file)) {
             error = PTR_ERR(file); file = NULL;

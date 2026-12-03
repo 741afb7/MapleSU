@@ -23,7 +23,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.sync.Mutex
@@ -135,7 +134,7 @@ internal suspend fun <T> runAppProfileOperation(
         val remaining = requireNotNull(PageReadDeadline.currentNanos()) - System.nanoTime()
         withTimeout(remaining.nanoseconds) {
             val operation = currentCoroutineContext()
-            suspend fun execute(): T = runInterruptible(Dispatchers.IO) {
+            suspend fun execute(): T = withContext(Dispatchers.IO) {
                 operation.ensureActive()
                 block(operation)
             }

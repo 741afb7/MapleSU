@@ -2,6 +2,7 @@
 #pragma once
 
 #include "maplesu/compat/persisted_inputs.h"
+#include "maplesu_operation_wait_private.h"
 
 #include <cerrno>
 #include <fcntl.h>
@@ -28,9 +29,20 @@ struct SuAuthLock {
         close(directory);
         if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 ||
             st.st_nlink != 1 || (st.st_mode & 0077) != 0) return false;
-        int result;
-        do { result = flock(fd, LOCK_EX); } while (result != 0 && errno == EINTR);
-        return result == 0;
+        if (!maplesu_request_operation_deadline_nanos()) {
+            int result;
+            do { result = flock(fd, LOCK_EX); } while (result != 0 && errno == EINTR);
+            return result == 0;
+        }
+        for (;;) {
+            if (!maplesu::deadline::available()) return false;
+            if (flock(fd, LOCK_EX | LOCK_NB) == 0) return true;
+            if (errno != EAGAIN && errno != EWOULDBLOCK) return false;
+            timespec pause{};
+            if (!maplesu::deadline::remaining(pause)) return false;
+            if (pause.tv_sec || pause.tv_nsec > 1000000) pause = {0, 1000000};
+            if (ppoll(nullptr, 0, &pause, nullptr) < 0) return false;
+        }
     }
     ~SuAuthLock() { if (fd >= 0) close(fd); }
 };

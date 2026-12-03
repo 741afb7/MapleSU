@@ -10,6 +10,7 @@
 #include <linux/sort.h>
 #include <linux/stat.h>
 #include <linux/string.h>
+#include "manager_dynamic_layout.h"
 #include "protected_install_kernel.h"
 #include "su_durable_authority.h"
 #include "su_durable_modern.h"
@@ -177,7 +178,7 @@ static int msu_durable_revalidate(const char *path, const struct msu_durable_doc
     const struct kstat *prior = &document->stat;
     int error = msu_kernel_stat_protected_path(path, false, &held, &current_stat);
     if (error) return error;
-    if (file_inode(held) != file_inode(document->file) ||
+    if (msu_dynamic_file_inode(held) != msu_dynamic_file_inode(document->file) ||
         prior->ino != current_stat.ino || prior->dev != current_stat.dev ||
         prior->size != current_stat.size || prior->nlink != current_stat.nlink ||
         prior->mode != current_stat.mode || !uid_eq(prior->uid, current_stat.uid) ||
