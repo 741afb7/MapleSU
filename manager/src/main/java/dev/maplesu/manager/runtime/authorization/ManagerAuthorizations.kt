@@ -163,8 +163,22 @@ internal object ManagerAuthorizations {
         val currentDefault = uidConfirmed && latest?.backend == "ULTRA_ALLOWLIST" &&
             snapshot.applied.any { it.backend == latest.backend && it.ok && it.rev >= snapshot.rev } &&
             profile.rules.isEmpty() && ManagerSuProfiles.fromNative(profile) == SuProfile.legacy(name, identity.uid, profile.allowSu)
+        // A later decision for another UID does not invalidate this UID's complete application.
+        // Only the immediately preceding complete watermark covers unchanged custom Profile fields.
+        val previous = snapshot.applied.asReversed().firstOrNull {
+            it.rev == snapshot.rev - 1
+        }
+        val targetRev = maxOf(snapshot.uidRevOf(identity.uid), snapshot.tombRev(identity.uid),
+            snapshot.profileRev[identity.uid] ?: 0L)
+        val otherDecision = snapshot.uidRev.any { it.key != identity.uid && it.value == snapshot.rev } ||
+            snapshot.profileRev.any { it.key != identity.uid && it.value == snapshot.rev } ||
+            snapshot.tombs.any { it.uid != identity.uid && it.rev == snapshot.rev }
+        val unchangedApplied = uidConfirmed && snapshot.enabled && !snapshot.switchPending &&
+            latest?.backend == "ULTRA_ALLOWLIST" && previous?.backend == "ULTRA_ALLOWLIST" && previous.ok &&
+            targetRev > 0 && targetRev <= previous.rev && otherDecision &&
+            (snapshot.pendingApplyRev == null || snapshot.pendingApplyRev == snapshot.rev)
         val applied = !snapshot.pendingApply() && latest?.ok == true && latest.rev >= snapshot.rev ||
-            !snapshot.switchPending && snapshot.pendingApplyRev == null && currentDefault
+            !snapshot.switchPending && snapshot.pendingApplyRev == null && currentDefault || unchangedApplied
         val runtimeConfirmed = uidConfirmed ||
             currentState == State.WIRED || currentState == State.DELIVERED
         val currentCode = current?.code
