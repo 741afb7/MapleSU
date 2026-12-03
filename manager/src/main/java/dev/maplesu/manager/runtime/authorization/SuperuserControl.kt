@@ -137,10 +137,10 @@ object SuperuserControl {
     }
 
     @JvmStatic
-    fun grant(context: Context, uid: Int): Result = commit(context, "grant", uid.toString())
+    fun grant(context: Context, uid: Int): Result = commit(context, "grant", uid.toString(), targetUid = uid)
 
     internal fun grant(context: Context, uid: Int, scope: UltraAuthorization.Scope): Result =
-        commit(context, scope, "grant", uid.toString())
+        commit(context, scope, "grant", uid.toString(), targetUid = uid)
 
     /** Only an explicit install may initialize a truly absent authority. */
     fun initializeForInstallationIfAbsent(context: Context): Result = commit(context, "initialize-installation")
@@ -158,13 +158,13 @@ object SuperuserControl {
     internal fun saveProfile(context: Context, profile: SuProfile, scope: UltraAuthorization.Scope?): Result {
         val encoded = try { SuperuserProfileWire.encode(profile) }
         catch (error: IllegalArgumentException) { return Result.failure("PROFILE_INVALID", error.message.orEmpty()) }
-        val (result, captured) = commitWithScope(context, scope, "save-profile", encoded)
+        val (result, captured) = commitWithScope(context, scope, "save-profile", encoded, targetUid = profile.currentUid)
         return if (profile.allowSu) result else completeSessionRevocation(context, profile.currentUid, result, captured)
     }
 
     @JvmStatic
     fun revoke(context: Context, uid: Int): Result {
-        val (decision, scope) = commitWithScope(context, null, "revoke", uid.toString())
+        val (decision, scope) = commitWithScope(context, null, "revoke", uid.toString(), targetUid = uid)
         return completeSessionRevocation(context, uid, decision, scope)
     }
 
@@ -368,7 +368,7 @@ object SuperuserControl {
         }
         if (!observed.pendingApply()) return@withPageDeadline complete(
             Result(true, observed.rev, detail = "saved-profile-current"))
-        val applied = reconcilePendingResult(context, scope, false, observed.rev)
+        val applied = reconcilePendingResult(context, scope, false, observed.rev, profile.currentUid)
         val after = snapshotDetailed(context, scope)
         val current = after.snapshot
         val confirmed = applied.succeeded && current?.rev == observed.rev && !current.pendingApply() && scope.current()
@@ -385,6 +385,7 @@ object SuperuserControl {
         scope: UltraAuthorization.Scope?,
         force: Boolean,
         expectedRevision: Long? = null,
+        targetUid: Int? = null,
     ): Result = superuserTransactionLock.withPageDeadline({ Result.failure(it) }) {
         if (!scopeCurrent(scope)) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED")
         val read = snapshotDetailed(context, scope)
@@ -398,11 +399,13 @@ object SuperuserControl {
             return@withPageDeadline if (scopeCurrent(scope)) Result(true, current.rev)
                 else Result.failure("SU_AUTH_SCOPE_CHANGED")
         }
+        val sdkTargetUid = targetUid.takeIf { scope != null }
         val mirror = if (scope == null) SuperuserMirrors.current(context)
-            else SuperuserMirrors.forSdkScope(context, scope)
+            else SuperuserMirrors.forSdkScope(context, scope, sdkTargetUid)
         if (!scopeCurrent(scope)) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED")
-        val outcome = runCatching { mirror.apply(current) }
+        val mirrored = runCatching { mirror.apply(current) }
             .getOrElse { MirrorOutcome.failure(it.javaClass.simpleName) }
+        val outcome = targetMirrorWatermark(current, mirror.backend, sdkTargetUid, current.rev, mirrored)
         if (!scopeCurrent(scope)) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED", outcome.detail)
         val recorded = markApplied(context, mirror.backend, current.rev, outcome, scope)
         val applied = recorded.succeeded && outcome.ok
@@ -445,10 +448,10 @@ object SuperuserControl {
     // --- internals ---------------------------------------------------------
 
     /** Decision transaction (root-side), then mirror (app-side), then the watermark. */
-    private fun commit(context: Context, vararg arguments: String): Result =
-        commitWithScope(context, null, *arguments).first
+    private fun commit(context: Context, vararg arguments: String, targetUid: Int? = null): Result =
+        commitWithScope(context, null, *arguments, targetUid = targetUid).first
 
-    private fun commitWithScope(context: Context, scope: UltraAuthorization.Scope?, vararg arguments: String):
+    private fun commitWithScope(context: Context, scope: UltraAuthorization.Scope?, vararg arguments: String, targetUid: Int? = null):
         Pair<Result, UltraAuthorization.Scope?> {
         val activation = dev.maplesu.manager.workmode.ModeRuntime.activation
         return superuserTransactionLock.withPageDeadline({ Result.failure(it) to scope }) {
@@ -462,11 +465,11 @@ object SuperuserControl {
             }
             if (dev.maplesu.manager.workmode.ModeRuntime.activation !== activation)
                 return@withPageDeadline Result(false, code = "SU_AUTH_SCOPE_CHANGED", submissionPrevented = true) to captured
-            commit(context, captured, *arguments) to captured
+            commit(context, captured, *arguments, targetUid = targetUid) to captured
         }
     }
 
-    private fun commit(context: Context, scope: UltraAuthorization.Scope?, vararg arguments: String): Result =
+    private fun commit(context: Context, scope: UltraAuthorization.Scope?, vararg arguments: String, targetUid: Int? = null): Result =
         superuserTransactionLock.withPageDeadline({ Result.failure(it) }) {
         val transactionScope = scope
         if (!scopeCurrent(transactionScope)) return@withPageDeadline Result(false,
@@ -494,8 +497,9 @@ object SuperuserControl {
         }.onFailure {
             android.util.Log.w("MapleSU", "SU_AUTH_POST_FAILED ${it.javaClass.simpleName}")
         }
+        val sdkTargetUid = targetUid.takeIf { transactionScope != null }
         val mirror = if (transactionScope == null) SuperuserMirrors.current(context)
-            else SuperuserMirrors.forSdkScope(context, transactionScope)
+            else SuperuserMirrors.forSdkScope(context, transactionScope, sdkTargetUid)
         if (snapshot == null) {
             val recorded = markApplied(context, mirror.backend, outcome.rev, MirrorOutcome.failure("snapshot-unavailable"),
                 scope = transactionScope, decision = outcome, mirrorDetail = "snapshot-unavailable")
@@ -508,18 +512,35 @@ object SuperuserControl {
         }
         val mirrored = runCatching { mirror.apply(snapshot) }
             .getOrElse { MirrorOutcome.failure(it.javaClass.simpleName + ":" + it.message) }
-        val recorded = markApplied(context, mirror.backend, snapshot.rev, mirrored,
-            scope = transactionScope, decision = outcome, mirrorDetail = mirrored.detail)
-        val applied = recorded.succeeded && mirrored.ok
+        val completed = targetMirrorWatermark(snapshot, mirror.backend, sdkTargetUid, outcome.rev, mirrored)
+        val recorded = markApplied(context, mirror.backend, snapshot.rev, completed,
+            scope = transactionScope, decision = outcome, mirrorDetail = completed.detail)
+        val applied = recorded.succeeded && completed.ok
         if (applied) clearPending(context) else markPending(context)
         if (!recorded.ok) return@withPageDeadline recorded
         outcome.copy(
             pendingApply = !applied,
             code = recorded.code ?: outcome.code,
-            detail = listOf(outcome.detail, mirrored.detail,
+            detail = listOf(outcome.detail, completed.detail,
                 recorded.detail.takeUnless { recorded.succeeded }.orEmpty())
                 .filter { it.isNotEmpty() }.joinToString("; "),
         )
+    }
+
+    /** A target receipt cannot clear older backend work or cover another decision. */
+    internal fun targetMirrorWatermark(snapshot: AuthorizationSnapshot, backend: String, targetUid: Int?,
+                                       decisionRev: Long, outcome: MirrorOutcome): MirrorOutcome {
+        if (!outcome.ok || targetUid == null) return outcome
+        val previous = snapshot.applied.asReversed().firstOrNull {
+            it.backend == backend && it.rev == decisionRev - 1
+        }
+        val targetRev = maxOf(snapshot.uidRevOf(targetUid), snapshot.tombRev(targetUid),
+            snapshot.profileRev[targetUid] ?: 0L)
+        val complete = decisionRev > 0 && snapshot.rev == decisionRev && targetRev == decisionRev &&
+            !snapshot.switchPending && snapshot.pendingApplyRev == decisionRev &&
+            previous?.ok == true
+        return if (complete) outcome else MirrorOutcome.failure(
+            "SDK_UID_TARGET_APPLIED_GLOBAL_PENDING:$targetUid ${outcome.detail}".trimEnd())
     }
 
     private fun markApplied(

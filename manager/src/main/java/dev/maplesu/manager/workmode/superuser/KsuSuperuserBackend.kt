@@ -266,10 +266,10 @@ object SuperuserMirrors {
         return KsuAllowlistMirror(adapter, AndroidKsuIdentitySource(context))
     }
 
-    internal fun forSdkScope(context: Context, scope: UltraAuthorization.Scope):
-        dev.maplesu.manager.runtime.authorization.SuperuserMirror = ultraMirror(context, scope)
+    internal fun forSdkScope(context: Context, scope: UltraAuthorization.Scope, targetUid: Int? = null):
+        dev.maplesu.manager.runtime.authorization.SuperuserMirror = ultraMirror(context, scope, targetUid)
 
-    private fun ultraMirror(context: Context, scope: UltraAuthorization.Scope?):
+    private fun ultraMirror(context: Context, scope: UltraAuthorization.Scope?, targetUid: Int? = null):
         dev.maplesu.manager.runtime.authorization.SuperuserMirror {
         val activeScope = scope ?: UltraAuthorization.captureScope(context)
         fun current() = activeScope?.current?.invoke() == true
@@ -335,7 +335,7 @@ object SuperuserMirrors {
             override fun setAllowed(packageName: String, allowed: Boolean) =
                 if (activeScope == null) dev.maplesu.manager.runtime.ultra.UltraAuthorizationAttempt.local("SU_AUTH_SCOPE_CHANGED")
                 else UltraAuthorization.setGranted(context, packageName, allowed, activeScope)
-        }, setOf(context.packageName, "android", "com.android.shell"))
+        }, setOf(context.packageName, "android", "com.android.shell"), targetUid)
     }
 
     /**

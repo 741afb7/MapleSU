@@ -31,6 +31,7 @@ internal interface UltraAllowlistPort {
 internal class UltraAllowlistMirror(
     private val port: UltraAllowlistPort,
     private val protectedPackages: Set<String> = setOf("dev.maplesu.manager", "android", "com.android.shell"),
+    private val targetUid: Int? = null,
 ) : SuperuserMirror {
     override val backend: String = BACKEND
 
@@ -105,9 +106,11 @@ internal class UltraAllowlistMirror(
         for ((uid, profile) in before) {
             if (uid !in protectedUids && uid !in desired && profile.allow) desired[uid] = profile.copy(allow = false)
         }
+        if (targetUid != null && targetUid !in desired)
+            return MirrorOutcome.failure("SDK_UID_TARGET_UNRESOLVED:$targetUid")
         var last: UltraAuthorizationAttempt? = null
-        for ((uid, profile) in desired.entries.sortedBy { it.value.allow }) {
-            if (!profile.allow && before[uid]?.allow == false) continue
+        for ((uid, profile) in desired.entries.filter { targetUid == null || it.key == targetUid }.sortedBy { it.value.allow }) {
+            if (targetUid == null && !profile.allow && before[uid]?.allow == false) continue
             val attempt = port.setAllowed(uid, profile.packageName, profile.allow)
             last = attempt
             if (!attempt.succeeded || !attempt.decisionVerified) return MirrorOutcome.failure(
