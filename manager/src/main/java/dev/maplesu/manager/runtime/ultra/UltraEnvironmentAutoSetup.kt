@@ -77,6 +77,34 @@ object UltraEnvironmentAutoSetup {
         )
     }
 
+    /** Read back an existing automatic submission; this path never submits installation work. */
+    @Synchronized
+    internal fun reconcileStartupSubmission(context: Context, current: () -> Boolean): Result? {
+        check(Looper.myLooper() != Looper.getMainLooper()) {
+            "ULTRA_AUTO_SETUP_BACKGROUND_THREAD_REQUIRED"
+        }
+        val appContext = context.applicationContext
+        val bootId = currentBootId() ?: return null
+        val prefs = appContext.ultraPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!submissionHeld(prefs.all[KEY_SUBMITTED_BOOT]) &&
+            !submissionHeld(UltraIdleEnvironmentRecovery.submittedBoot(appContext))) return null
+        val marker = UltraSdkCredentials.captureOwnerMarker(appContext)
+        val deadline = dev.maplesu.manager.runtime.PageReadDeadline.currentNanos()
+        fun scopeCurrent() = current() && marker() && currentBootId() == bootId &&
+            (deadline == null || deadline - System.nanoTime() > 0) && blockedReason(appContext) == null
+        val client = UltraSdkCredentials.client(appContext, ::scopeCurrent)
+        val reconciled = reconcileSubmitted(appContext, bootId, client, ::scopeCurrent)
+        val result = Result(false, reconciled,
+            if (reconciled) "INSTALL_RECONCILED" else "INSTALL_RECONCILIATION_REQUIRED")
+        // Failed readback retains the original submission and its last recorded failure.
+        if (reconciled && scopeCurrent()) runCatching {
+            prefs.edit().putString("lastObservedBoot", bootId)
+                .putLong("lastObservedAt", System.currentTimeMillis())
+                .putString("lastResult", "attempted=false installed=true reason=${result.reason}").apply()
+        }
+        return if (scopeCurrent()) result else result.copy(installed = false, reason = "SDK_IDENTITY_SCOPE_CHANGED")
+    }
+
     internal fun diagnostics(context: Context): String {
         val prefs = context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
         return "attemptedBoot=${prefs.getString(KEY_LAST_BOOT, null)}\n" +
@@ -164,26 +192,8 @@ object UltraEnvironmentAutoSetup {
                 UltraIdleEnvironmentRecovery.submitted(appContext, bootId)
             override fun completeSubmitted() = scopeCurrent() &&
                 completeSubmitted(appContext, bootId, bootId) && scopeCurrent()
-            override fun reconcileSubmitted(): Boolean {
-                fun reconciliationCurrent() = blockedReason() == null
-                val pending = prefs.all[KEY_SUBMITTED_BOOT] as? String
-                val idle = UltraIdleEnvironmentRecovery.submittedBoot(appContext)
-                if (!submissionHeld(pending) && !submissionHeld(idle)) return false
-                if (!reconciliationCurrent()) return false
-                // This is readback of the original operation, never another installation.
-                val state = client.environmentState()
-                if (!reconciliationCurrent() || !state.succeeded || state.string("state") != "Running") return false
-                val observation = UltraInstalledIdentityProbe.readAndVerify(appContext, client)
-                if (!reconciliationCurrent() || !observation.verification.verified ||
-                    observation.identity.source != Source.Readback || observation.identity.bootId != bootId) return false
-                if (!reconciliationCurrent() ||
-                    !UltraInstalledIdentityProbe.persist(appContext, observation.identity) || !reconciliationCurrent()) return false
-                val automaticComplete = !submissionHeld(pending) ||
-                    reconciliationCurrent() && completeSubmitted(appContext, pending!!, bootId)
-                val idleComplete = !submissionHeld(idle) ||
-                    reconciliationCurrent() && UltraIdleEnvironmentRecovery.completeSubmitted(appContext, idle!!, bootId)
-                return automaticComplete && idleComplete && reconciliationCurrent()
-            }
+            override fun reconcileSubmitted() =
+                UltraEnvironmentAutoSetup.reconcileSubmitted(appContext, bootId, client) { blockedReason() == null }
             override fun markSubmitted() = scopeCurrent() && reservation.markSubmitted()
             override fun clearUnsubmitted() = reservation.clearUnsubmitted()
             override fun install(): UltraEnvironmentInstaller.Outcome {
@@ -221,6 +231,28 @@ object UltraEnvironmentAutoSetup {
     internal fun submitted(context: Context, bootId: String): Boolean {
         val saved = context.ultraPreferences(PREFS, Context.MODE_PRIVATE).all
         return submissionHeld(saved[KEY_SUBMITTED_BOOT]) || saved[KEY_COMPLETED_BOOT] == bootId
+    }
+
+    private fun reconcileSubmitted(context: Context, bootId: String, client: UltraRuntimeClient,
+                                   current: () -> Boolean): Boolean {
+        val prefs = context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
+        val pending = prefs.all[KEY_SUBMITTED_BOOT] as? String
+        val idle = UltraIdleEnvironmentRecovery.submittedBoot(context)
+        if (!submissionHeld(pending) && !submissionHeld(idle)) return false
+        if (!current()) return false
+        // This is readback of the original operation, never another installation.
+        val state = client.environmentState()
+        if (!current() || !state.succeeded || state.string("state") != "Running") return false
+        val observation = UltraInstalledIdentityProbe.readAndVerify(context, client)
+        if (!current() || !observation.verification.verified ||
+            observation.identity.source != Source.Readback || observation.identity.bootId != bootId) return false
+        if (!current() ||
+            !UltraInstalledIdentityProbe.persist(context, observation.identity) || !current()) return false
+        val automaticComplete = !submissionHeld(pending) ||
+            current() && completeSubmitted(context, pending!!, bootId)
+        val idleComplete = !submissionHeld(idle) ||
+            current() && UltraIdleEnvironmentRecovery.completeSubmitted(context, idle!!, bootId)
+        return automaticComplete && idleComplete && current()
     }
 
     private fun completeSubmitted(context: Context, expected: String, bootId: String): Boolean {

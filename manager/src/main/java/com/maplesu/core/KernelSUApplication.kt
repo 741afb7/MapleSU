@@ -519,7 +519,16 @@ class KernelSUApplication : Application(), ViewModelStoreOwner {
                 stage("installation-reconcile") { runCatching {
                     dev.maplesu.manager.runtime.ultra.UltraEnvironmentUpgrade
                         .reconcileStartupFullInstall(this@KernelSUApplication)
-                }.onFailure { failed("Ultra installation verification pending", it) } }
+                }.onFailure { failed("Ultra installation verification pending", it) }
+                    runCatching {
+                        dev.maplesu.manager.runtime.ultra.UltraEnvironmentAutoSetup
+                            .reconcileStartupSubmission(this@KernelSUApplication) {
+                                ensureActive()
+                                true
+                            }
+                    }.onSuccess { result ->
+                        if (result != null) Log.i(TAG, "Ultra auto installation reconciliation: $result")
+                    }.onFailure { failed("Ultra auto installation verification pending", it) } }
             },
         )
         terminalReason = if (warmup.paired) warmup.reason else managerReason ?: setupReason ?: warmup.reason
