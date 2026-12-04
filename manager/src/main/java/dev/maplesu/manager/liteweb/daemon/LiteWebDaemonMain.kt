@@ -461,6 +461,7 @@ object LiteWebDaemonRestore {
         if (LiteWebDaemonConfig.load()?.workMode != "LITE") {
             return DaemonResponse(409, """{"ok":false,"code":"RECOVERY_MODE_UNVERIFIED"}""")
         }
+        val details = mutableListOf<String>()
         val result = handover.confirm(nonce,
             managerReady = {
                 val probe = RuntimeRecoveryCommandRunner.run(
@@ -474,6 +475,9 @@ object LiteWebDaemonRestore {
                     DaemonLiteHiddenPort(RecoveryPaths.HIDDEN_STATE), UltraSdkSuAuthRevoke(DaemonRuntimeShell),
                     selfStop = { true }, clearIdentityOnSuccess = false)
                 val restored = unhide.deactivate()
+                details += restored.mapNotNull { step ->
+                    step.detail.takeIf { it.isNotEmpty() }?.let { "${step.name}: $it" }
+                }
                 val failed = restored.firstOrNull { !it.ok && it.name != "cleanup_stale_backups" }
                 val steps = restored.map { step ->
                     "${step.name}:${if (step.ok) "ok" else "failed(${step.error})"}"
@@ -481,6 +485,7 @@ object LiteWebDaemonRestore {
                 if (failed != null) RecoveryCleanupResult(false, failed.error, steps)
                 else {
                     val archived = unhide.archiveRestoredBackups()
+                    if (archived.detail.isNotEmpty()) details += "${archived.name}: ${archived.detail}"
                     RecoveryCleanupResult(archived.ok, archived.error,
                         steps + "${archived.name}:${if (archived.ok) "ok" else "failed(${archived.error})"}")
                 }
@@ -490,6 +495,7 @@ object LiteWebDaemonRestore {
         // HTTP reply: afterResponse is intentionally skipped on socket write failures.
         if (result.ok) DaemonSelfStop.schedule(COMPLETION_GRACE_MILLIS)
         val report = RecoveryRestoreReport(result.ok, result.code, result.steps,
+            detail = details.joinToString("\n"),
             awaitingConfirmation = handover.pending(), completed = result.ok)
         progress.confirmed(report)
         System.err.println(report.diagnosticLine(confirmation = true))
