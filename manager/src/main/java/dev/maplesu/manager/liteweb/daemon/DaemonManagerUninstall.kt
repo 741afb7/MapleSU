@@ -1,11 +1,15 @@
 package dev.maplesu.manager.liteweb.daemon
 
 import dev.maplesu.manager.recovery.RecoveryBundle
+import dev.maplesu.manager.recovery.RecoveryCommandResult
 import dev.maplesu.manager.recovery.RecoveryCommandRunner
 import dev.maplesu.manager.recovery.RecoveryPaths
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 import dev.maplesu.manager.litehidden.RecoveryIdentity
-import dev.maplesu.manager.runtime.ultra.UltraRuntimeClient
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -28,18 +32,56 @@ class DaemonManagerUninstall(
         if (!runCatching(recoveryReady).getOrDefault(false)) return failure("MANAGER_FULL_RESTORE_UNAVAILABLE")
         val result = runCatching { runner.run(script(receiptPath)) }.getOrNull()
             ?: return failure("MANAGER_UNINSTALL_FAILED")
+        val command = commandReceipt(result)
+        persistCommandReceipt(command.toString())
         val lines = result.output.lineSequence().map(String::trim).filter { it.startsWith(MARKER) }.toList()
         val success = result.code == 0 && lines.size == 1 && RECEIPT.matches(lines.single())
-        return if (success) """{"ok":true,"state":"absent","data":"retained"}"""
-        else failure("MANAGER_UNINSTALL_UNVERIFIED", "exit=${result.code};${result.output}")
+        return if (success) {
+            if (result.nativeReceipt == null) """{"ok":true,"state":"absent","data":"retained"}"""
+            else buildJsonObject {
+                put("ok", true)
+                put("state", "absent")
+                put("data", "retained")
+                put("command", command)
+            }.toString()
+        } else failure("MANAGER_UNINSTALL_UNVERIFIED",
+            listOf("exit=${result.code}", result.detail, result.output).filter(String::isNotEmpty).joinToString(";"), result)
     }
 
-    private fun failure(code: String, detail: String = ""): String {
+    private fun commandReceipt(result: RecoveryCommandResult) = buildJsonObject {
+        put("code", result.code)
+        put("output", result.output)
+        put("detail", result.detail)
+        put("notSubmitted", result.notSubmitted)
+        result.nativeReceipt?.let { put("nativeReceipt", it) }
+    }
+
+    private fun persistCommandReceipt(raw: String) {
+        val saved = runCatching {
+            val directory = File(RecoveryPaths.DIR).toPath()
+            val temp = Files.createTempFile(directory, ".manager-uninstall-command-", ".tmp",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+            try {
+                FileOutputStream(temp.toFile()).use { output ->
+                    output.write(raw.toByteArray(Charsets.UTF_8))
+                    output.fd.sync()
+                }
+                Files.move(temp, directory.resolve("manager-uninstall-command.json"),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                Files.deleteIfExists(temp)
+            }
+        }
+        if (saved.isFailure) runCatching { logger("MAPLESU_MANAGER_UNINSTALL receipt_save_failed") }
+    }
+
+    private fun failure(code: String, detail: String = "", result: RecoveryCommandResult? = null): String {
         logger("MAPLESU_MANAGER_UNINSTALL code=$code")
         return buildJsonObject {
             put("ok", false)
             put("code", code)
             if (detail.isNotEmpty()) put("detail", detail)
+            if (result != null) put("command", commandReceipt(result))
         }.toString()
     }
 
@@ -117,21 +159,12 @@ class DaemonManagerUninstall(
     }
 }
 
-/** Validate the protected installation identity and current SDK authorization backend. */
+/** Validate the retained manager identity needed by the recovery flow. */
 class DaemonManagerRecoveryReadiness(
     private val identityText: () -> String? = { File("${RecoveryPaths.DIR}/identity.json").readText() },
-    private val sdkReady: (UltraRuntimeClient) -> Boolean = { client ->
-        val state = client.environmentState()
-        val auth = client.suAuthSnapshot()
-        state.succeeded && state.string("state") == "Running" &&
-            auth.receipt.succeeded && auth.receipt.array("packages") != null
-    },
-    private val sdkAccess: () -> DaemonUltraSdkResult = { DaemonUltraSdkAccess(DaemonRuntimeShell).open() },
 ) {
     fun ready(): Boolean = runCatching {
         val identity = identityText()?.let(RecoveryIdentity::parse) ?: return false
-        if (identity.packageName != DaemonManagerUninstall.PACKAGE || identity.uid !in 10000..99999) return false
-        val sdk = sdkAccess() as? DaemonUltraSdkResult.Ready ?: return false
-        sdkReady(sdk.client)
+        identity.packageName == DaemonManagerUninstall.PACKAGE && identity.uid in 10000..99999
     }.getOrDefault(false)
 }

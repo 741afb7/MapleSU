@@ -487,7 +487,7 @@ object UltraEnvironmentUpgrade {
             // 标记先于安装落盘：安装途中进程被杀，本次开机也不会再提交第二次。
             if (!prefs.edit().putString(KEY_SUBMITTED_BOOT, bootId).commit())
                 return preflightRefused(app, phase, "PREFLIGHT_MARKER_COMMIT_FAILED")
-            if (completeRecovery) check(prefs.edit().putString(KEY_FULL_INSTALL_ENV_BOOT, bootId)
+            check(prefs.edit().putString(KEY_FULL_INSTALL_ENV_BOOT, bootId)
                 .putString(KEY_FULL_INSTALL_STAGE, "VERIFY").commit()) {
                 "SDK_UPGRADE_CONTINUATION_STORE_FAILED"
             }
@@ -502,10 +502,22 @@ object UltraEnvironmentUpgrade {
                 )
             }, clear = {
                 val editor = prefs.edit().remove(KEY_SUBMITTED_BOOT)
-                if (completeRecovery) editor.putString(KEY_FULL_INSTALL_ENV_BOOT, previousEnvironment)
+                editor.putString(KEY_FULL_INSTALL_ENV_BOOT, previousEnvironment)
                     .putString(KEY_FULL_INSTALL_STAGE, "FAILED")
                 editor.commit()
             })
+            if (outcome?.ok == true && outcome.awaitingReboot) {
+                if (!binding.current() || UltraEnvironmentAutoSetup.currentBootId() != bootId ||
+                    prefs.all[KEY_FULL_INSTALL_ENV_BOOT] != bootId ||
+                    prefs.all[KEY_FULL_INSTALL_STAGE] != "VERIFY") {
+                    return Result.FAILED
+                }
+                // Keep the original boot marker and VERIFY stage across process death.
+                // This acknowledges submission only; no grants/version are published yet.
+                recordStatus(app, "awaiting_reboot")
+                Log.i(TAG, "upgrade submitted awaiting reboot build=${outcome.buildId}")
+                return Result.SUBMITTED
+            }
             if (resultOf(outcome) != Result.SUBMITTED) {
                 phase = if (outcome?.ok == true) "verify" else "install"
                 val reason = diagnosticReasonOf(outcome)

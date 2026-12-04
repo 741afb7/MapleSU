@@ -9,6 +9,8 @@ import dev.maplesu.manager.liteweb.LiteWebRequestHandler
 import dev.maplesu.manager.liteweb.LiteWebServer
 import dev.maplesu.manager.liteweb.LiteWebStartResult
 import dev.maplesu.manager.liteweb.LiteWebToken
+import dev.maplesu.manager.litehidden.UltraEnvRootRunner
+import dev.maplesu.manager.runtime.PageReadDeadline
 import dev.maplesu.manager.recovery.LocalRecoveryFs
 import dev.maplesu.manager.recovery.RecoveryBundle
 import dev.maplesu.manager.recovery.RecoveryCommandResult
@@ -694,13 +696,22 @@ object LiteWebDaemonMain {
         val adbRoot = "/data/adb"
         val hiddenState = DaemonLiteHiddenPort("$adbRoot/maplesu/lite_hidden")
         val sdkAccess = DaemonUltraSdkAccess(shell = DaemonRuntimeShell)
-        val recoveryReadiness = DaemonManagerRecoveryReadiness(sdkAccess = sdkAccess::open)
+        val recoveryReadiness = DaemonManagerRecoveryReadiness()
         val normalKernel = DaemonNormalKernel()
         val recoveryBundle = RecoveryBundle(LocalRecoveryFs(), locationPolicy = { true })
         lateinit var normalHidden: DaemonNormalHidden
         val managerRemoval = DaemonManagerUninstall(
             bundle = recoveryBundle,
-            runner = RuntimeRecoveryCommandRunner,
+            runner = if (config.workMode == "LITE") RecoveryCommandRunner { script ->
+                PageReadDeadline.onWorker(PageReadDeadline.limitNanos(60_000L)) {
+                    when (val opened = sdkAccess.open()) {
+                        is DaemonUltraSdkResult.Ready -> UltraEnvRootRunner(opened.client).run(script)
+                        is DaemonUltraSdkResult.Unavailable -> RecoveryCommandResult(
+                            -1, "", "${opened.code};${opened.detail}", notSubmitted = true,
+                        )
+                    }
+                }
+            } else RuntimeRecoveryCommandRunner,
             logger = { System.err.println(it) },
             hidden = {
                 if (config.workMode == "KSU") hiddenState.currentHidden()?.let { it && normalKernel.state() == true }

@@ -52,6 +52,8 @@ object UltraEnvironmentInstaller {
         val sdkErrorCode: Int? = null,
         /** The installed state may have changed; replay requires reconciliation. */
         val submissionUnknown: Boolean = false,
+        /** Boot deployment was submitted; its new runtime is verified after reboot. */
+        val awaitingReboot: Boolean = false,
     ) {
         val summary: String
             get() = "ok=$ok sdkError=$sdkError" +
@@ -60,6 +62,7 @@ object UltraEnvironmentInstaller {
                 (whitelist?.let { " suAuth[$it]" } ?: "") +
                 " verified=$verified" +
                 " submissionUnknown=$submissionUnknown" +
+                " awaitingReboot=$awaitingReboot" +
                 (buildId?.let { " buildId=$it" } ?: "") +
                 (detail?.let { " detail=$it" } ?: "")
     }
@@ -79,6 +82,7 @@ object UltraEnvironmentInstaller {
      * 从而能证明「升级真的调了安装，而不是被 Running 短路」。
      */
     interface InstallPort {
+        val requiresReboot: Boolean get() = false
         fun environmentState(): NativeReceipt
 
         fun submitInstall(): NativeReceipt
@@ -131,6 +135,7 @@ object UltraEnvironmentInstaller {
      * 显式升级和软件刷新均提交真实 SDK 写入；Running 不代替写入。
      */
     fun portOf(client: UltraRuntimeClient, intent: Intent = Intent.ReuseRunning): InstallPort = object : InstallPort {
+        override val requiresReboot: Boolean = intent != Intent.RefreshToBundledBuild
         override fun environmentState(): NativeReceipt = client.environmentState()
 
         override fun submitInstall(): NativeReceipt = client.installEnvironment(
@@ -286,6 +291,13 @@ object UltraEnvironmentInstaller {
             sdkErrorCode = receipt.sdkErrorCode,
         )
         scopeFailure(attachments)?.let { return submittedUnverified(it) }
+        // Boot returns after scheduling reboot. Replacement has already retired the
+        // old runtime; identity and authorization belong to post-boot VERIFY.
+        if (!reuse && port.requiresReboot) return Outcome(
+            ok = true, sdkError = receipt.sdkError, reason = receipt.reason,
+            verified = false, sdkErrorCode = receipt.sdkErrorCode,
+            awaitingReboot = true, detail = "AWAITING_REBOOT",
+        )
         // Persist readback before whitelist/identity deployment can consume the reboot window.
         val observation = if (!reuse) verifyAndPersist(attachments)
             else IdentityObservation(InstalledIdentity.unknown(), IdentityVerification.passed(null))

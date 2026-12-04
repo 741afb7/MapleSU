@@ -239,6 +239,9 @@ object UltraEnvironmentAutoSetup {
         val pending = prefs.all[KEY_SUBMITTED_BOOT] as? String
         val idle = UltraIdleEnvironmentRecovery.submittedBoot(context)
         if (!submissionHeld(pending) && !submissionHeld(idle)) return false
+        // Automatic installation uses Boot: its retired runtime belongs to this
+        // original boot until the submitted reboot has actually happened.
+        if (pending == bootId) return false
         if (!current()) return false
         // This is readback of the original operation, never another installation.
         val state = client.environmentState()
@@ -246,6 +249,21 @@ object UltraEnvironmentAutoSetup {
         val observation = UltraInstalledIdentityProbe.readAndVerify(context, client)
         if (!current() || !observation.verification.verified ||
             observation.identity.source != Source.Readback || observation.identity.bootId != bootId) return false
+        if (submissionHeld(pending)) {
+            fun originalCurrent() = current() && prefs.all[KEY_SUBMITTED_BOOT] == pending &&
+                UltraIdleEnvironmentRecovery.submittedBoot(context) == idle
+            val scope = UltraAuthorization.Scope(client, ::originalCurrent, ::originalCurrent)
+            val initialized = dev.maplesu.manager.runtime.authorization.SuperuserControl
+                .initializeForInstallationIfAbsent(context, scope)
+            if (!initialized.succeeded || !originalCurrent()) return false
+            val migrated = dev.maplesu.manager.runtime.authorization.SuperuserControl.migrate(context, scope)
+            if (!migrated.succeeded || !originalCurrent()) return false
+            if (!UltraSelfWhitelist.onEnvironmentInstalled(context, client, ::originalCurrent).succeeded ||
+                !originalCurrent()) return false
+            val modules = client.moduleList()
+            if (!modules.succeeded || modules.array("modules") == null || !originalCurrent()) return false
+            if (UltraSuChannel().rootUid() != 0 || !originalCurrent()) return false
+        }
         if (!current() ||
             !UltraInstalledIdentityProbe.persist(context, observation.identity) || !current()) return false
         val automaticComplete = !submissionHeld(pending) ||
@@ -263,8 +281,8 @@ object UltraEnvironmentAutoSetup {
 
     internal fun resumedInstallResult(resumed: UltraEnvironmentUpgrade.Result?, pendingThisBoot: Boolean,
                                      preparationFailure: String? = null): Result? = when {
-        resumed == UltraEnvironmentUpgrade.Result.SUBMITTED -> Result(true, true, "SDK_UPGRADE_SUBMITTED")
         pendingThisBoot -> Result(false, false, "SDK_UPGRADE_PENDING")
+        resumed == UltraEnvironmentUpgrade.Result.SUBMITTED -> Result(true, true, "SDK_UPGRADE_SUBMITTED")
         preparationFailure != null -> Result(resumed != null, false, preparationFailure)
         // A failed prior-boot continuation still owns the original submission.
         resumed != null -> Result(false, false, "SDK_UPGRADE_PENDING")

@@ -77,7 +77,7 @@ internal object UltraAutoSetupAttempt {
                     cleanupFailure = cleanup
                 }
             }
-            val installed = outcome.ok && outcome.verified && !outcome.submissionUnknown
+            val installed = outcome.ok && outcome.verified && !outcome.submissionUnknown && !outcome.awaitingReboot
             val completed = !installed || runCatchingCancellable { port.completeSubmitted() }.getOrDefault(false)
             if (installed) runCatchingCancellable { port.refresh() }
             val result = UltraEnvironmentAutoSetup.Result(true, installed, when {
@@ -85,6 +85,7 @@ internal object UltraAutoSetupAttempt {
                 !outcome.ok && outcome.sdkError == "POLICY_BACKEND_PREPARATION_FAILED" ->
                     UltraEnvironmentUpgrade.diagnosticReasonOf(outcome)
                 !outcome.ok -> "SDK_ERROR_${outcome.sdkError}"
+                outcome.awaitingReboot -> "INSTALL_AWAITING_REBOOT"
                 !outcome.verified -> "INSTALL_UNVERIFIED"
                 else -> "INSTALLED"
             })
