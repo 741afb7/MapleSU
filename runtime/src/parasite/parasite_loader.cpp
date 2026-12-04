@@ -46,7 +46,14 @@ constexpr const char* kRootAccepted = "PARASITE_ROOT_ACCEPTED\n";
 constexpr const char* kScriptCommand =
     "[ \"$(/system/bin/id -u)\" = 0 ] || exit 13; "
     "printf 'PARASITE_ROOT_ACCEPTED\\n'; "
-    "[ \"$(cat /data/adb/maplesu/lite_hidden 2>/dev/null)\" != 1 ] || "
+    "[ \"$(cat /data/adb/maplesu/lite_hidden 2>/dev/null)\" = 1 ] || { "
+    "T=/data/adb/maplesu/recovery/manager-restore.ticket; "
+    "[ -f \"$T\" ] && [ ! -L \"$T\" ] && "
+    "[ \"$(stat -c '%%a %%u' \"$T\" 2>/dev/null)\" = '600 0' ] && "
+    "T=$(cat \"$T\" 2>/dev/null) && [ \"${#T}\" = 44 ] && "
+    "printf '%%s\\n' \"$T\" | grep -qxE "
+    "'pending:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'; "
+    "} || exit 0; "
     "[ ! -f /data/adb/maplesu/recovery/parasite-start.sh ] || "
     "exec /system/bin/sh /data/adb/maplesu/recovery/parasite-start.sh "
     "--host-start %ld %lu %llu";
