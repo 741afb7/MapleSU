@@ -2,6 +2,7 @@ package com.maplesu.core.ui.screen.appprofile
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.SelectableDropdownMenuItem
@@ -48,14 +50,20 @@ import com.maplesu.core.Natives
 import com.maplesu.core.R
 import com.maplesu.core.ui.component.AppIconImage
 import com.maplesu.core.ui.component.material.ExpressiveScaffold
+import com.maplesu.core.ui.component.material.ExpressiveToggleButton
 import com.maplesu.core.ui.component.material.SegmentedColumn
 import com.maplesu.core.ui.component.material.SegmentedListItem
 import com.maplesu.core.ui.component.material.SegmentedSwitchItem
 import com.maplesu.core.ui.component.material.TopBarBackButton
 import com.maplesu.core.ui.component.material.expressiveTopAppBarColors
+import com.maplesu.core.ui.component.profile.AppProfileConfig
+import com.maplesu.core.ui.component.profile.RootProfileConfig
+import com.maplesu.core.ui.component.profile.TemplateConfig
 import com.maplesu.core.ui.component.statustag.StatusTag
 import com.maplesu.core.ui.util.ownerNameForUid
 import com.maplesu.core.ui.viewmodel.SuperUserViewModel
+import dev.maplesu.manager.workmode.ModeRuntime
+import dev.maplesu.manager.workmode.WorkMode
 
 /**
  * @author weishu
@@ -130,6 +138,8 @@ fun AppProfileScreenMaterial(
             isSaving = state.isSaving,
             canRetryApply = state.canRetryApply,
             onRetryApply = actions.onRetryApply,
+            onViewTemplate = actions.onViewTemplate,
+            onManageTemplate = actions.onManageTemplate,
             onProfileChange = actions.onProfileChange,
         )
     }
@@ -152,11 +162,22 @@ private fun AppProfileInner(
     isSaving: Boolean = false,
     canRetryApply: Boolean = false,
     onRetryApply: () -> Unit = {},
+    onViewTemplate: (String) -> Unit = {},
+    onManageTemplate: () -> Unit = {},
     onProfileChange: (Natives.Profile) -> Unit,
 ) {
     val isRootGranted = !isSpecialApp && profile.allowSu
     val userId = appUid / 100000
     val appId = appUid % 100000
+    val hasRootTemplates = ModeRuntime.active == WorkMode.KSU
+    var rootMode by remember(profile, hasRootTemplates) {
+        mutableStateOf(when {
+            profile.rootUseDefault -> Mode.Default
+            hasRootTemplates && profile.rootTemplate != null -> Mode.Template
+            else -> Mode.Custom
+        })
+    }
+    val mode = if (isRootGranted) rootMode else if (profile.nonRootUseDefault) Mode.Default else Mode.Custom
 
     Column(modifier = modifier.padding(bottom = 16.dp)) {
         SegmentedColumn(
@@ -227,6 +248,39 @@ private fun AppProfileInner(
             }
         )
 
+        ProfileBox(mode = mode, hasTemplate = isRootGranted && hasRootTemplates, enabled = !isSaving) { selected ->
+            if (isRootGranted) {
+                rootMode = selected
+                if (selected != Mode.Template) {
+                    onProfileChange(profile.copy(rootUseDefault = selected == Mode.Default, rootTemplate = null))
+                }
+            } else {
+                onProfileChange(profile.copy(nonRootUseDefault = selected == Mode.Default))
+            }
+        }
+        if (isRootGranted && mode == Mode.Custom) {
+            RootProfileConfig(
+                fixedName = true,
+                enabled = !isSaving,
+                profile = profile,
+                onProfileChange = onProfileChange,
+            )
+        } else if (isRootGranted && mode == Mode.Template) {
+            TemplateConfig(
+                profile = profile,
+                onViewTemplate = onViewTemplate,
+                onManageTemplate = onManageTemplate,
+                onProfileChange = { if (!isSaving) onProfileChange(it) },
+            )
+        } else if (!isRootGranted && mode == Mode.Custom) {
+            AppProfileConfig(
+                fixedName = true,
+                enabled = !isSaving,
+                profile = profile,
+                onProfileChange = onProfileChange,
+            )
+        }
+
         if (isUidGroup) {
             val appItems = affectedApps.map<SuperUserViewModel.AppInfo, @Composable () -> Unit> { app ->
                 {
@@ -248,6 +302,31 @@ private fun AppProfileInner(
                 title = stringResource(R.string.app_profile_affects_following_apps),
                 content = appItems
             )
+        }
+    }
+}
+
+@Composable
+private fun ProfileBox(mode: Mode, hasTemplate: Boolean, enabled: Boolean, onModeChange: (Mode) -> Unit) {
+    val options = listOf(Mode.Default, Mode.Template, Mode.Custom).filter { hasTemplate || it != Mode.Template }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+    ) {
+        options.forEachIndexed { index, option ->
+            ExpressiveToggleButton(
+                checked = mode == option,
+                onCheckedChange = { if (it) onModeChange(option) },
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+                shapes = when (index) {
+                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                    options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                },
+            ) {
+                Text(option.text)
+            }
         }
     }
 }

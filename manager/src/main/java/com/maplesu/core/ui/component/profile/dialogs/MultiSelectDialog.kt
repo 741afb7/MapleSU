@@ -18,6 +18,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,8 +27,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.maplesu.core.R
 import com.maplesu.core.ui.component.material.SegmentedCheckboxItem
 import com.maplesu.core.ui.component.material.SegmentedColumn
 
@@ -41,6 +44,7 @@ fun <T> MultiSelectDialog(
     itemSubtitle: (T) -> String?,
     maxSelection: Int = Int.MAX_VALUE,
     onSelectionChange: (Set<T>) -> Unit,
+    onConfirm: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -131,6 +135,11 @@ fun <T> MultiSelectDialog(
                     }
                 }
             )
+            if (onConfirm != null) {
+                TextButton(onClick = onConfirm, modifier = Modifier.align(Alignment.End)) {
+                    Text(stringResource(R.string.confirm))
+                }
+            }
         }
     }
 }

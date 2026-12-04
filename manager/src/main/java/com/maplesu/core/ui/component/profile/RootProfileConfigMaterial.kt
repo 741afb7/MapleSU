@@ -30,10 +30,11 @@ import com.maplesu.core.profile.Groups
 import com.maplesu.core.toRootProfileFlags
 import com.maplesu.core.ui.component.material.SegmentedColumn
 import com.maplesu.core.ui.component.material.SegmentedListItem
-import com.maplesu.core.ui.component.material.SegmentedTextField
 import com.maplesu.core.ui.component.profile.dialogs.MultiSelectDialog
 import com.maplesu.core.ui.component.profile.dialogs.SingleSelectDialog
 import com.maplesu.core.ui.util.isSepolicyValid
+import dev.maplesu.manager.workmode.ModeRuntime
+import dev.maplesu.manager.workmode.WorkMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -104,11 +105,8 @@ fun RootProfileConfigMaterial(
             enabled = enabled,
             context = profile.context,
             rules = profile.rules,
-            onContextChange = { domain ->
-                onProfileChange(profile.copy(context = domain, rootUseDefault = false))
-            },
-            onRulesChange = { rules ->
-                onProfileChange(profile.copy(rules = rules, rootUseDefault = false))
+            onSELinuxChange = { domain, rules ->
+                onProfileChange(profile.copy(context = domain, rules = rules, rootUseDefault = false))
             }
         )
     }
@@ -125,26 +123,49 @@ private fun UidGidPanel(
     SegmentedColumn(
         modifier = Modifier.padding(horizontal = 16.dp),
         content = listOf(
-            {
-                SegmentedTextField(
-                    enabled = enabled,
-                    value = uid.toString(),
-                    onValueChange = { onUidChange(it.toIntOrNull() ?: 0) },
-                    label = "UID",
-                    singleLine = true
-                )
-            },
-            {
-                SegmentedTextField(
-                    enabled = enabled,
-                    value = gid.toString(),
-                    onValueChange = { onGidChange(it.toIntOrNull() ?: 0) },
-                    label = "GID",
-                    singleLine = true
-                )
-            }
+            { ProfileIdField(enabled, "UID", uid, onUidChange) },
+            { ProfileIdField(enabled, "GID", gid, onGidChange) },
         )
     )
+}
+
+@Composable
+private fun ProfileIdField(enabled: Boolean, title: String, value: Int, onValueChange: (Int) -> Unit) {
+    var showDialog by remember { mutableStateOf(false) }
+    var draft by remember(value) { mutableStateOf(value.toString()) }
+    SegmentedListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(value.toString()) },
+        onClick = if (enabled) ({ draft = value.toString(); showDialog = true }) else null,
+    )
+    if (showDialog) {
+        val parsed = draft.toIntOrNull()?.takeIf { it >= 0 }
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text(title) },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    isError = parsed == null,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = enabled && parsed != null,
+                    onClick = {
+                        parsed?.let(onValueChange)
+                        showDialog = false
+                    },
+                ) { Text(stringResource(R.string.confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDialog = false }) { Text(stringResource(android.R.string.cancel)) }
+            },
+        )
+    }
 }
 
 @Composable
@@ -154,6 +175,7 @@ private fun GroupsPanel(
     onSelectionChange: (Set<Groups>) -> Unit
 ) {
     val showDialog = remember { mutableStateOf(false) }
+    var selection by remember(selected) { mutableStateOf(selected.toSet()) }
 
     val groups = remember {
         Groups.entries.sortedWith(
@@ -172,14 +194,16 @@ private fun GroupsPanel(
     if (showDialog.value) {
         MultiSelectDialog(
             title = "Groups",
-            subtitle = "${selected.size} / 32",
+            subtitle = "${selection.size} / 32",
             items = groups,
-            selectedItems = selected.toSet(),
+            selectedItems = selection,
             itemTitle = { it.display },
             itemSubtitle = { it.desc },
             maxSelection = 32,
-            onSelectionChange = {
-                onSelectionChange(it)
+            onSelectionChange = { selection = it },
+            onConfirm = {
+                onSelectionChange(selection)
+                showDialog.value = false
             },
             onDismiss = { showDialog.value = false }
         )
@@ -198,7 +222,7 @@ private fun GroupsPanel(
                 headlineContent = { Text(stringResource(R.string.profile_groups)) },
                 supportingContent = { Text(tag) },
                 onClick = if (enabled) {
-                    { showDialog.value = true }
+                    { selection = selected.toSet(); showDialog.value = true }
                 } else null
             )
         }
@@ -274,6 +298,8 @@ private fun RootProfileFlagPanel(
         }
     }
 
+    var selection by remember(selectedFlags) { mutableStateOf(selectedFlags.toSet()) }
+
     val flags = remember {
         Natives.Profile.RootProfileFlag.entries.sortedBy { it.display }
     }
@@ -281,14 +307,16 @@ private fun RootProfileFlagPanel(
     if (showDialog.value) {
         MultiSelectDialog(
             title = stringResource(R.string.profile_flags),
-            subtitle = "${selectedFlags.size} / ${Natives.Profile.RootProfileFlag.entries.size}",
+            subtitle = "${selection.size} / ${Natives.Profile.RootProfileFlag.entries.size}",
             items = flags,
-            selectedItems = selectedFlags.toSet(),
+            selectedItems = selection,
             itemTitle = { it.display },
             itemSubtitle = { null },
             maxSelection = Int.MAX_VALUE,
-            onSelectionChange = {
-                onSelectionChange(it.toList())
+            onSelectionChange = { selection = it },
+            onConfirm = {
+                onSelectionChange(selection.toList())
+                showDialog.value = false
             },
             onDismiss = { showDialog.value = false }
         )
@@ -307,7 +335,7 @@ private fun RootProfileFlagPanel(
                 headlineContent = { Text(stringResource(R.string.profile_flags)) },
                 supportingContent = { Text(tag) },
                 onClick = if (enabled) {
-                    { showDialog.value = true }
+                    { selection = selectedFlags.toSet(); showDialog.value = true }
                 } else null
             )
         }
@@ -328,6 +356,8 @@ private fun CapsPanel(
         }
     }
 
+    var selection by remember(selectedCaps) { mutableStateOf(selectedCaps.toSet()) }
+
     val capabilities = remember {
         Capabilities.entries.sortedBy { it.display }
     }
@@ -335,14 +365,16 @@ private fun CapsPanel(
     if (showDialog.value) {
         MultiSelectDialog(
             title = "Capabilities",
-            subtitle = "${selectedCaps.size} / ${Capabilities.entries.size}",
+            subtitle = "${selection.size} / ${Capabilities.entries.size}",
             items = capabilities,
-            selectedItems = selectedCaps.toSet(),
+            selectedItems = selection,
             itemTitle = { it.display },
             itemSubtitle = { null },
             maxSelection = Int.MAX_VALUE,
-            onSelectionChange = {
-                onSelectionChange(it)
+            onSelectionChange = { selection = it },
+            onConfirm = {
+                onSelectionChange(selection)
+                showDialog.value = false
             },
             onDismiss = { showDialog.value = false }
         )
@@ -361,7 +393,7 @@ private fun CapsPanel(
                 headlineContent = { Text(stringResource(R.string.profile_capabilities)) },
                 supportingContent = { Text(tag) },
                 onClick = if (enabled) {
-                    { showDialog.value = true }
+                    { selection = selectedCaps.toSet(); showDialog.value = true }
                 } else null
             )
         }
@@ -373,8 +405,7 @@ private fun SELinuxPanel(
     enabled: Boolean,
     context: String,
     rules: String,
-    onContextChange: (String) -> Unit,
-    onRulesChange: (String) -> Unit
+    onSELinuxChange: (String, String) -> Unit
 ) {
     val showDialog = remember { mutableStateOf(false) }
 
@@ -383,8 +414,7 @@ private fun SELinuxPanel(
             domain = context,
             rules = rules,
             onConfirm = { domain, r ->
-                onContextChange(domain)
-                onRulesChange(r)
+                onSELinuxChange(domain, r)
                 showDialog.value = false
             },
             onDismiss = { showDialog.value = false }
@@ -415,15 +445,14 @@ private fun SELinuxDialog(
     var currentDomain by remember { mutableStateOf(domain) }
     var currentRules by remember { mutableStateOf(rules) }
 
-    val isDomainValid = remember(currentDomain) {
+    val usesKsuRules = ModeRuntime.active == WorkMode.KSU
+    val isDomainValid = remember(currentDomain, usesKsuRules) {
         val regex = Regex("^[a-z_]+:[a-z0-9_]+:[a-z0-9_]+(:[a-z0-9_]+)?$")
-        currentDomain.matches(regex)
+        !usesKsuRules || currentDomain.matches(regex)
     }
-    // 🔴（v2.18）同 RootProfileConfigMiuix：`isSepolicyValid()` 是 root shell 往返，
-    // 不能在组合期（主线程）跑，也不能每改一个字符就同步跑一次。
     var isRulesValid by remember { mutableStateOf(true) }
-    LaunchedEffect(currentRules) {
-        isRulesValid = withContext(Dispatchers.IO) { isSepolicyValid(currentRules) }
+    LaunchedEffect(currentRules, usesKsuRules) {
+        isRulesValid = !usesKsuRules || withContext(Dispatchers.IO) { isSepolicyValid(currentRules) }
     }
 
     AlertDialog(
@@ -443,19 +472,21 @@ private fun SELinuxDialog(
                     ),
                     singleLine = true
                 )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = currentRules,
-                    onValueChange = { currentRules = it },
-                    label = { Text(stringResource(R.string.profile_selinux_rules)) },
-                    isError = !isRulesValid,
-                    modifier = Modifier.fillMaxWidth(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Ascii
-                    ),
-                    minLines = 3,
-                    maxLines = 10
-                )
+                if (usesKsuRules) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = currentRules,
+                        onValueChange = { currentRules = it },
+                        label = { Text(stringResource(R.string.profile_selinux_rules)) },
+                        isError = !isRulesValid,
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Ascii
+                        ),
+                        minLines = 3,
+                        maxLines = 10
+                    )
+                }
             }
         },
         confirmButton = {

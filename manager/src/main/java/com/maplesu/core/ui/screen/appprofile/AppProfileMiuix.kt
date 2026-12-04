@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -43,6 +45,9 @@ import com.maplesu.core.R
 import com.maplesu.core.ui.component.AppIconImage
 import com.maplesu.core.ui.component.ListPopupDefaults
 import com.maplesu.core.ui.component.miuix.DropdownItem
+import com.maplesu.core.ui.component.profile.AppProfileConfig
+import com.maplesu.core.ui.component.profile.RootProfileConfig
+import com.maplesu.core.ui.component.profile.TemplateConfig
 import com.maplesu.core.ui.component.statustag.StatusTag
 import com.maplesu.core.ui.theme.LocalEnableBlur
 import com.maplesu.core.ui.util.BlurredBar
@@ -50,6 +55,8 @@ import com.maplesu.core.ui.util.miuixBarColor
 import com.maplesu.core.ui.util.ownerNameForUid
 import com.maplesu.core.ui.util.rememberBlurBackdrop
 import com.maplesu.core.ui.viewmodel.SuperUserViewModel
+import dev.maplesu.manager.workmode.ModeRuntime
+import dev.maplesu.manager.workmode.WorkMode
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
@@ -70,6 +77,7 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.icon.extended.MoreCircle
 import top.yukonga.miuix.kmp.overlay.OverlayListPopup
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -157,6 +165,8 @@ fun AppProfileScreenMiuix(
                         isSaving = state.isSaving,
                         canRetryApply = state.canRetryApply,
                         onRetryApply = actions.onRetryApply,
+                        onViewTemplate = actions.onViewTemplate,
+                        onManageTemplate = actions.onManageTemplate,
                         onProfileChange = actions.onProfileChange,
                     )
                     Spacer(
@@ -188,11 +198,22 @@ private fun AppProfileInner(
     isSaving: Boolean = false,
     canRetryApply: Boolean = false,
     onRetryApply: () -> Unit = {},
+    onViewTemplate: (String) -> Unit = {},
+    onManageTemplate: () -> Unit = {},
     onProfileChange: (Natives.Profile) -> Unit,
 ) {
     val isRootGranted = !isSpecialApp && profile.allowSu
     val userId = appUid / 100000
     val appId = appUid % 100000
+    val hasRootTemplates = ModeRuntime.active == WorkMode.KSU
+    var rootMode by remember(profile, hasRootTemplates) {
+        mutableStateOf(when {
+            profile.rootUseDefault -> Mode.Default
+            hasRootTemplates && profile.rootTemplate != null -> Mode.Template
+            else -> Mode.Custom
+        })
+    }
+    val mode = if (isRootGranted) rootMode else if (profile.nonRootUseDefault) Mode.Default else Mode.Custom
     Column(
         modifier = modifier
     ) {
@@ -330,6 +351,39 @@ private fun AppProfileInner(
             }
         }
 
+        ProfileBox(mode = mode, hasTemplate = isRootGranted && hasRootTemplates, enabled = !isSaving) { selected ->
+            if (isRootGranted) {
+                rootMode = selected
+                if (selected != Mode.Template) {
+                    onProfileChange(profile.copy(rootUseDefault = selected == Mode.Default, rootTemplate = null))
+                }
+            } else {
+                onProfileChange(profile.copy(nonRootUseDefault = selected == Mode.Default))
+            }
+        }
+        if (isRootGranted && mode == Mode.Custom) {
+            RootProfileConfig(
+                fixedName = true,
+                enabled = !isSaving,
+                profile = profile,
+                onProfileChange = onProfileChange,
+            )
+        } else if (isRootGranted && mode == Mode.Template) {
+            TemplateConfig(
+                profile = profile,
+                onViewTemplate = onViewTemplate,
+                onManageTemplate = onManageTemplate,
+                onProfileChange = { if (!isSaving) onProfileChange(it) },
+            )
+        } else if (!isRootGranted && mode == Mode.Custom) {
+            AppProfileConfig(
+                fixedName = true,
+                enabled = !isSaving,
+                profile = profile,
+                onProfileChange = onProfileChange,
+            )
+        }
+
         if (isUidGroup) {
             SmallTitle(
                 text = stringResource(R.string.app_profile_affects_following_apps),
@@ -361,6 +415,21 @@ private fun AppProfileInner(
                 Spacer(Modifier.height(3.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun ProfileBox(mode: Mode, hasTemplate: Boolean, enabled: Boolean, onModeChange: (Mode) -> Unit) {
+    val options = listOf(Mode.Default, Mode.Template, Mode.Custom).filter { hasTemplate || it != Mode.Template }
+    val titles = options.map { it.text }
+    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        OverlayDropdownPreference(
+            title = stringResource(R.string.profile),
+            items = titles,
+            enabled = enabled,
+            selectedIndex = options.indexOf(mode).coerceAtLeast(0),
+            onSelectedIndexChange = { onModeChange(options[it]) },
+        )
     }
 }
 

@@ -42,13 +42,7 @@ fun AppProfileConfigMaterial(
                 SegmentedSwitchItem(
                     title = stringResource(R.string.profile_umount_modules),
                     summary = stringResource(R.string.profile_umount_modules_summary),
-                    checked = if (enabled) {
-                        profile.umountModules
-                    } else {
-                        // 🟠（v2.19）组合期裸调 JNI：内核接口失效时会抛异常把整个 profile 页带崩。
-                        // 读不到按 false 显示（和"没有默认 umount"一致），比闪退安全。
-                        runCatching { Natives.isDefaultUmountModules() }.getOrDefault(false)
-                    },
+                    checked = profile.umountModules,
                     enabled = enabled,
                     onCheckedChange = {
                         onProfileChange(

@@ -35,6 +35,8 @@ import com.maplesu.core.profile.Groups
 import com.maplesu.core.toRootProfileFlags
 import com.maplesu.core.ui.component.miuix.SuperEditArrow
 import com.maplesu.core.ui.util.isSepolicyValid
+import dev.maplesu.manager.workmode.ModeRuntime
+import dev.maplesu.manager.workmode.WorkMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -451,17 +453,14 @@ private fun SELinuxPanel(
     var domain by remember(profile.context) { mutableStateOf(profile.context) }
     var rules by remember(profile.rules) { mutableStateOf(profile.rules) }
 
-    val isDomainValid = remember(domain) {
+    val usesKsuRules = ModeRuntime.active == WorkMode.KSU
+    val isDomainValid = remember(domain, usesKsuRules) {
         val regex = Regex("^[a-z_]+:[a-z0-9_]+:[a-z0-9_]+(:[a-z0-9_]+)?$")
-        domain.matches(regex)
+        !usesKsuRules || domain.matches(regex)
     }
-    // 🔴（v2.18）`isSepolicyValid()` 内部要跑 `ksud sepolicy check`（root shell 往返）。
-    // 旧写法 `remember(rules) { isSepolicyValid(rules) }` 在**组合期（主线程）**同步执行，
-    // 而且 rules 每改一个字符就重跑一次 ⇒ 打开这个面板就卡、编辑时更容易 ANR。
-    // 改成挂起侧（IO）计算，结果回来再刷新错误态。
     var isRulesValid by remember { mutableStateOf(true) }
-    LaunchedEffect(rules) {
-        isRulesValid = withContext(Dispatchers.IO) { isSepolicyValid(rules) }
+    LaunchedEffect(rules, usesKsuRules) {
+        isRulesValid = !usesKsuRules || withContext(Dispatchers.IO) { isSepolicyValid(rules) }
     }
 
     OverlayDialog(
@@ -491,25 +490,27 @@ private fun SELinuxPanel(
                         ),
                         singleLine = true
                     )
-                    TextField(
-                        value = rules,
-                        onValueChange = { rules = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        label = stringResource(id = R.string.profile_selinux_rules),
-                        colors = TextFieldDefaults.textFieldColors(
-                            borderColor = if (isRulesValid) {
-                                colorScheme.primary
-                            } else {
-                                Color.Red.copy(alpha = if (isSystemInDarkTheme()) 0.3f else 0.6f)
-                            },
-                        ),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Ascii,
-                        ),
-                        singleLine = false
-                    )
+                    if (usesKsuRules) {
+                        TextField(
+                            value = rules,
+                            onValueChange = { rules = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            label = stringResource(id = R.string.profile_selinux_rules),
+                            colors = TextFieldDefaults.textFieldColors(
+                                borderColor = if (isRulesValid) {
+                                    colorScheme.primary
+                                } else {
+                                    Color.Red.copy(alpha = if (isSystemInDarkTheme()) 0.3f else 0.6f)
+                                },
+                            ),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Ascii,
+                            ),
+                            singleLine = false
+                        )
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(
