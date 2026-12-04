@@ -450,8 +450,13 @@ internal class UltraKernelOriginalRecovery(private val assets: UltraKernelAssetS
         kernel.writeBytes(component)
         try {
             if (original.exists() && !original.delete()) throw IOException("ULTRA_KERNEL_RECOVERY_OUTPUT_DELETE_FAILED:$original")
-            BootImageRebuilder.rebuildWithPolicy(currentBoot, kernel, original, null,
+            val rebuilt = BootImageRebuilder.rebuildWithPolicy(currentBoot, kernel, original, null,
                 BootImageRebuilder.OutputPolicy.DISCARD_INVALID_AVB_IF_ZERO_TAIL)
+            // Preserve the selected image's capacity after removing its recognized obsolete tail.
+            // This padding restores neither the old kernel patch nor discarded signatures.
+            if (!rebuilt.avbFooterPresent && original.length() < report.fileSize) {
+                RandomAccessFile(original, "rw").use { it.setLength(report.fileSize) }
+            }
             check(readKernelComponent(original, BootImageInspector.inspect(original)).contentEquals(component) &&
                 BootImageRebuilder.readRecoveryRecord(original) == null) { "ULTRA_KERNEL_RECOVERY_READBACK_MISMATCH" }
             return Recovered(original, source, UltraKernelSpec.releaseOf(pristine), deploymentNamespace)
