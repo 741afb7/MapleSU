@@ -32,6 +32,12 @@ struct msu_auth_journal { u64 revision, grant_revision, tomb_revision, profile_r
 struct msu_auth_marker { u32 uid; u64 revision; bool found; };
 struct msu_auth_identity { u32 uid, member_count; struct msu_auth_span bytes; };
 struct msu_auth_json { const u8 *data; size_t size, at; };
+struct msu_auth_store_intent {
+    u64 revision;
+    char before[65], after[65];
+    struct msu_auth_span profiles;
+    bool present;
+};
 
 static int msu_auth_decimal(const u8 *text,size_t size,u64 *output)
 {
@@ -82,9 +88,10 @@ static int msu_auth_revalidate(const struct msu_auth_document *document)
     error = msu_kernel_stat_protected_path(document->path,S_ISDIR(prior->mode),&file,&stat);
     if (error) return error;
     if (msu_dynamic_file_inode(file) != msu_dynamic_file_inode(document->file) || prior->ino != stat.ino ||
-        prior->dev != stat.dev || prior->size != stat.size || prior->nlink != stat.nlink ||
+        prior->dev != stat.dev || prior->nlink != stat.nlink ||
         prior->mode != stat.mode || !uid_eq(prior->uid,stat.uid) || !gid_eq(prior->gid,stat.gid) ||
-        !timespec64_equal(&prior->mtime,&stat.mtime) || !timespec64_equal(&prior->ctime,&stat.ctime))
+        (S_ISREG(prior->mode) && (prior->size != stat.size ||
+            !timespec64_equal(&prior->mtime,&stat.mtime) || !timespec64_equal(&prior->ctime,&stat.ctime))))
         error = -EAGAIN;
     fput(file); return error;
 }
@@ -516,10 +523,69 @@ static int msu_json_migrations(struct msu_auth_json *json)
         if (!msu_json_take(json,',')) return -EBADMSG;
     }
 }
-static int msu_auth_journal_decode(const struct msu_auth_document *document,u32 uid,
+static int msu_json_digest(struct msu_auth_json *json,char *digest,bool absent)
+{
+    u32 i;
+    if (msu_json_string(json,digest,65)) return -EBADMSG;
+    if (absent && !strcmp(digest,"absent")) return 0;
+    if (strlen(digest) != 64) return -EBADMSG;
+    for (i = 0; i < 64; ++i) if (msu_auth_hex(digest[i]) < 0) return -EBADMSG;
+    return 0;
+}
+static int msu_json_store_intent(struct msu_auth_json *json,struct msu_auth_store_intent *intent)
+{
+    char key[64]; u64 version = 0; u32 fields = 0,bit; size_t start;
+    if (msu_json_literal(json,"null")) return 0;
+    if (!msu_json_take(json,'{') || msu_json_take(json,'}')) return -EBADMSG;
+    for (;;) {
+        if (msu_json_string(json,key,sizeof(key)) || !msu_json_take(json,':')) return -EBADMSG;
+        bit = !strcmp(key,"version") ? 1 : !strcmp(key,"rev") ? 2 :
+            !strcmp(key,"beforeSha256") ? 4 : !strcmp(key,"afterSha256") ? 8 :
+            !strcmp(key,"afterProfileRev") ? 16 : 0;
+        if (bit && (fields & bit)) return -EBADMSG;
+        fields |= bit;
+        if (bit == 1) { if (msu_json_number(json,&version)) return -EBADMSG; }
+        else if (bit == 2) { if (msu_json_number(json,&intent->revision)) return -EBADMSG; }
+        else if (bit == 4) { if (msu_json_digest(json,intent->before,true)) return -EBADMSG; }
+        else if (bit == 8) { if (msu_json_digest(json,intent->after,false)) return -EBADMSG; }
+        else if (bit == 16) {
+            start = json->at;
+            if (msu_json_skip(json,16)) return -EBADMSG;
+            intent->profiles.data = json->data + start; intent->profiles.size = json->at - start;
+        } else if (msu_json_skip(json,16)) return -EBADMSG;
+        if (msu_json_take(json,'}')) break;
+        if (!msu_json_take(json,',')) return -EBADMSG;
+    }
+    if (fields != 31 || version != 1 || !intent->revision) return -EBADMSG;
+    intent->present = true; return 0;
+}
+static bool msu_auth_store_matches(const struct msu_auth_document *binary,const char *digest)
+{
+    const u8 *saved; u32 i;
+    if (!strcmp(digest,"absent")) return !binary->file;
+    if (!binary->file || binary->size < 32) return false;
+    saved = (const u8 *)binary->bytes + binary->size - 32;
+    for (i = 0; i < 32; ++i)
+        if (saved[i] != ((msu_auth_hex(digest[i*2]) << 4) | msu_auth_hex(digest[i*2+1]))) return false;
+    return true;
+}
+static int msu_auth_profile_span(struct msu_auth_span span,u32 uid,
+    struct msu_auth_journal *journal,struct msu_auth_marker *markers,u32 capacity,u32 *count)
+{
+    struct msu_auth_json json = {span.data,span.size,0}; int error;
+    if (count) *count = 0;
+    if (!span.data) return 0;
+    error = msu_json_profile_map(&json,uid,journal,markers,capacity,count);
+    if (error) return error;
+    msu_json_space(&json);
+    return json.at == json.size ? 0 : -EBADMSG;
+}
+static int msu_auth_journal_decode(const struct msu_auth_document *document,
+    const struct msu_auth_document *binary,u32 uid,
     struct msu_auth_journal *journal,struct msu_auth_marker *markers,u32 capacity,u32 *count)
 {
     struct msu_auth_json json = {document->bytes,document->size,0};
+    struct msu_auth_span profiles = {0}; struct msu_auth_store_intent intent = {0};
     u64 schema = 1,pending_apply = 0,switch_revision = 0; u32 fields = 0,bit; char key[64];
     bool pending_present = false;
     memset(journal,0,sizeof(*journal));
@@ -531,7 +597,7 @@ static int msu_auth_journal_decode(const struct msu_auth_document *document,u32 
         bit = !strcmp(key,"schema") ? 1 : !strcmp(key,"rev") ? 2 : !strcmp(key,"uidRev") ? 4 :
             !strcmp(key,"tombs") ? 8 : !strcmp(key,"pendingSwitch") ? 16 : !strcmp(key,"pendingApplyRev") ? 32 :
             !strcmp(key,"applied") ? 64 : !strcmp(key,"migrated") ? 128 : !strcmp(key,"unresolved") ? 256 :
-            !strcmp(key,"profileRev") ? 512 : 0;
+            !strcmp(key,"profileRev") ? 512 : !strcmp(key,"pendingStore") ? 1024 : 0;
         if (bit && (fields & bit)) return -EBADMSG;
         fields |= bit;
         if (bit == 1) { if (msu_json_number(&json,&schema)) return -EBADMSG; }
@@ -552,22 +618,51 @@ static int msu_auth_journal_decode(const struct msu_auth_document *document,u32 
         else if (bit == 128) { if (msu_json_migrations(&json)) return -EBADMSG; }
         else if (bit == 256) { if (msu_json_metadata(&json,true)) return -EBADMSG; }
         else if (bit == 512) {
-            if (msu_json_profile_map(&json,uid,journal,markers,capacity,count)) return -EBADMSG;
-        }
+            size_t start = json.at;
+            if (msu_json_skip(&json,16)) return -EBADMSG;
+            profiles.data = json.data + start; profiles.size = json.at - start;
+        } else if (bit == 1024) { if (msu_json_store_intent(&json,&intent)) return -EBADMSG; }
         else if (msu_json_skip(&json,16)) return -EBADMSG;
         if (msu_json_take(&json,'}')) break;
         if (!msu_json_take(&json,',')) return -EBADMSG;
     }
     msu_json_space(&json);
-    if (json.at != json.size || schema != 1 || journal->max_profile_revision > journal->revision ||
+    if (json.at != json.size || schema != 1 ||
         (pending_present && (!pending_apply || pending_apply > journal->revision)) ||
         (journal->switch_pending && (switch_revision != journal->revision || pending_apply != switch_revision)))
         return -EBADMSG;
+    if (intent.present) {
+        struct msu_auth_journal alternate = {0}; struct msu_auth_span other;
+        bool before = msu_auth_store_matches(binary,intent.before);
+        if (!(fields & 512) || journal->switch_pending || intent.revision != journal->revision ||
+            !pending_present || pending_apply != intent.revision ||
+            (!before && !msu_auth_store_matches(binary,intent.after))) return -EBADMSG;
+        /* The journal's denial remains authoritative while either exact store
+         * generation is visible. A same-byte rewrite retains the before view. */
+        other = before ? intent.profiles : profiles;
+        if (!before) profiles = intent.profiles;
+        if (msu_auth_profile_span(other,~0U,&alternate,markers,capacity,count) ||
+            alternate.max_profile_revision > journal->revision) return -EBADMSG;
+    }
+    if (msu_auth_profile_span(profiles,uid,journal,markers,capacity,count) ||
+        journal->max_profile_revision > journal->revision) return -EBADMSG;
     return 0;
 }
-static int msu_auth_journal_read(const struct msu_auth_document *document,u32 uid,
+static int msu_auth_journal_read(const struct msu_auth_document *document,
+    const struct msu_auth_document *binary,u32 uid,
     struct msu_auth_journal *journal)
-{ return msu_auth_journal_decode(document,uid,journal,NULL,0,NULL); }
+{
+    struct msu_auth_marker *markers; u32 capacity,count; int error;
+    if (binary->file || !document->file)
+        return msu_auth_journal_decode(document,binary,uid,journal,NULL,0,NULL);
+    /* No binary scan follows an absent before-store. Validate every intent
+     * marker here as well, including duplicates in its after generation. */
+    capacity = min(MSU_AUTH_MAX_GRANTS,(u32)(document->size / 4 + 1));
+    markers = kvmalloc_array(capacity,sizeof(*markers),GFP_KERNEL);
+    if (!markers) return -ENOMEM;
+    error = msu_auth_journal_decode(document,binary,uid,journal,markers,capacity,&count);
+    kvfree(markers); return error;
+}
 
 static int msu_auth_profile_text(struct msu_auth_binary *binary,char *output,size_t capacity)
 {
@@ -699,14 +794,14 @@ static int msu_auth_binary_scan(struct msu_auth_document *document,
     /* Validate the complete journal even an empty/disabled binary cannot grant.
      * Relevant decision watermarks are selected separately for each full UID. */
     { struct msu_auth_journal journal;
-      error = msu_auth_journal_decode(journal_document,~0U,&journal,markers,marker_capacity,&marker_count);
+      error = msu_auth_journal_decode(journal_document,document,~0U,&journal,markers,marker_capacity,&marker_count);
       if (error) goto out;
     }
     for (i = 0; i < binary.count; ++i) {
         struct msu_auth_journal journal; struct msu_auth_binary preview = binary; u64 uid;
         bool allowed;
         if (msu_auth_number(&preview,4,&uid)) { error = -EBADMSG; goto out; }
-        error = msu_auth_journal_read(journal_document,uid,&journal);
+        error = msu_auth_journal_read(journal_document,document,uid,&journal);
         if (error) goto out;
         allowed = binary.enabled && !journal.switch_pending && journal.tomb_revision <= journal.grant_revision;
         error = msu_auth_identity_read(&binary,member,names,installation,allowed,&grants[i]);
@@ -741,7 +836,7 @@ static int msu_auth_binary_scan(struct msu_auth_document *document,
                 has_grant = true; break;
             }
             if (profile->allow_su != has_grant) { error = -EBADMSG; goto out; }
-            error = msu_auth_journal_read(journal_document,identity.uid,&journal);
+            error = msu_auth_journal_read(journal_document,document,identity.uid,&journal);
             if (error) goto out;
             if (!journal.profile_present) { error = -EBADMSG; goto out; }
             for (j = 0; j < marker_count; ++j) if (markers[j].uid == identity.uid) markers[j].found = true;
@@ -777,13 +872,13 @@ static int msu_auth_catalog_unchanged(const struct msu_auth_catalog *catalog)
         memcmp(catalog->locators,after.locators,catalog->locator_count * sizeof(u32))) error = -EAGAIN;
     msu_auth_catalog_drop(&after); return error;
 }
-static int msu_auth_one_store(struct msu_auth_catalog *catalog,u32 manager,u32 wanted,
+static int msu_auth_one_store_once(struct msu_auth_catalog *catalog,u32 manager,u32 wanted,
     const struct msu_su_verified_install *installation,u32 *uids,u32 capacity,u32 *count,
     struct msu_su_saved_grant *grant)
 {
     struct msu_auth_document *documents,*locator,*directory,*binary,*journal;
     struct msu_su_saved_grant selected = {0}; struct msu_auth_journal state;
-    char path[128]; bool found = false; int error;
+    char path[128]; bool found = false,pair_read = false; int error;
     documents = kcalloc(4,sizeof(*documents),GFP_KERNEL);
     if (!documents) return -ENOMEM;
     locator = documents; directory = documents + 1; binary = documents + 2; journal = documents + 3;
@@ -795,7 +890,13 @@ static int msu_auth_one_store(struct msu_auth_catalog *catalog,u32 manager,u32 w
     snprintf(path,sizeof(path),MSU_AUTH_ROOT "/%u/superuser-journal.json",manager);
     error = msu_auth_read(path,512U*1024U,journal);
     if (error && error != -ENOENT) goto out;
-    error = msu_auth_journal_read(journal,wanted,&state);
+    pair_read = true;
+    if (binary->file) {
+        struct msu_auth_binary checked;
+        error = msu_auth_binary_open(binary,&checked);
+        if (error) goto out;
+    }
+    error = msu_auth_journal_read(journal,binary,wanted,&state);
     if (error) goto out;
     if (!binary->file && state.max_profile_revision) { error = -EBADMSG; goto out; }
     if (binary->file) {
@@ -810,14 +911,31 @@ static int msu_auth_one_store(struct msu_auth_catalog *catalog,u32 manager,u32 w
         if (installation) memcpy(selected.installation_id,installation->installation_id,sizeof(selected.installation_id));
         found = true;
     }
-    error = msu_auth_revalidate(locator);
-    if (!error) error = msu_auth_revalidate(binary);
-    if (!error) error = msu_auth_revalidate(journal);
-    if (!error) error = msu_auth_revalidate(directory);
-    if (!error && wanted != ~0U) { if (!found) error = -ENOENT; else *grant = selected; }
+    error = 0;
 out:
+    if (pair_read) {
+        int changed = msu_auth_revalidate(locator);
+        if (!changed) changed = msu_auth_revalidate(binary);
+        if (!changed) changed = msu_auth_revalidate(journal);
+        if (!changed) changed = msu_auth_revalidate(directory);
+        /* A mixed read across actual renames is a changing snapshot, not a
+         * stable malformed authority. Do not turn its parser error durable. */
+        if (changed) error = changed;
+    }
+    if (!error && wanted != ~0U) { if (!found) error = -ENOENT; else *grant = selected; }
     msu_auth_drop(locator); msu_auth_drop(directory); msu_auth_drop(binary); msu_auth_drop(journal);
     kfree(documents); return error;
+}
+static int msu_auth_one_store(struct msu_auth_catalog *catalog,u32 manager,u32 wanted,
+    const struct msu_su_verified_install *installation,u32 *uids,u32 capacity,u32 *count,
+    struct msu_su_saved_grant *grant)
+{
+    u32 attempt; int error;
+    for (attempt = 0; attempt < 3; ++attempt) {
+        error = msu_auth_one_store_once(catalog,manager,wanted,installation,uids,capacity,count,grant);
+        if (error != -EAGAIN) return error;
+    }
+    return error;
 }
 static int msu_auth_modern_read(const struct msu_su_verified_install *installation,
     u32 *uids,u32 capacity,u32 *count,struct msu_su_saved_grant *grant)

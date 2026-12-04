@@ -31,13 +31,19 @@ final class FileAuthorizationStore {
         final boolean enabled;
         final Map<Integer, ApplicationIdentity> grants;
         final Map<Integer, StoredSuProfile> profiles;
+        final String fingerprint;
         State(boolean enabled, Map<Integer, ApplicationIdentity> grants) {
             this(enabled, grants, Collections.emptyMap());
         }
         State(boolean enabled, Map<Integer, ApplicationIdentity> grants, Map<Integer, StoredSuProfile> profiles) {
+            this(enabled, grants, profiles, null);
+        }
+        State(boolean enabled, Map<Integer, ApplicationIdentity> grants, Map<Integer, StoredSuProfile> profiles,
+                String fingerprint) {
             this.enabled = enabled;
             this.grants = Collections.unmodifiableMap(new HashMap<>(grants));
             this.profiles = Collections.unmodifiableMap(new HashMap<>(profiles));
+            this.fingerprint = fingerprint;
         }
     }
 
@@ -85,7 +91,7 @@ final class FileAuthorizationStore {
                 }
             }
             if (input.available() != 0) throw new IOException("AUTH_STORE_TRAILING_DATA");
-            State state = new State(enabled == 1, grants, profiles);
+            State state = new State(enabled == 1, grants, profiles, hex(digest(body)));
             validateProfiles(state);
             return state;
         } catch (IllegalArgumentException exception) {
@@ -93,7 +99,7 @@ final class FileAuthorizationStore {
         }
     }
 
-    void save(State state) throws IOException {
+    private static byte[] encode(State state) throws IOException {
         if (state.grants.size() > MAX_GRANTS || state.profiles.size() > MAX_GRANTS) throw new IOException("AUTH_STORE_TOO_LARGE");
         validateProfiles(state);
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -113,6 +119,15 @@ final class FileAuthorizationStore {
         }
         byte[] body = bytes.toByteArray();
         if (body.length > MAX_BYTES - 32) throw new IOException("AUTH_STORE_TOO_LARGE");
+        return body;
+    }
+
+    static String fingerprint(State state) throws IOException {
+        return hex(digest(encode(state)));
+    }
+
+    void save(State state) throws IOException {
+        byte[] body = encode(state);
         Path temporary = createTemporary(file.getParent(), "maplesu-auth-");
         Throwable failure = null;
         try {
@@ -244,5 +259,12 @@ final class FileAuthorizationStore {
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException(exception);
         }
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder value = new StringBuilder(bytes.length * 2);
+        for (byte item : bytes) value.append(Character.forDigit((item >>> 4) & 15, 16))
+                .append(Character.forDigit(item & 15, 16));
+        return value.toString();
     }
 }

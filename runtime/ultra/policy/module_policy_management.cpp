@@ -2,6 +2,7 @@
 #include "module_policy_config.h"
 #include "module_err_def.h"
 #include "maplesu_sdk/maplesu_root.h"
+#include "../../maplesu-sdk/sdk/include/maplesu_root_private.h"
 #include "../../maplesu-sdk/sdk/include/maplesu_storage_worker_private.h"
 #include <cerrno>
 #include <cstdio>
@@ -21,14 +22,30 @@ Reply failed(const char* stage, int64_t code) {
     snprintf(reply.reason, sizeof(reply.reason), "MODULE_POLICY_%s:%lld", stage, static_cast<long long>(code));
     return reply;
 }
+FailureDiagnostic capture_failure(FailureStage stage, KModErr error, int system_errno) {
+    FailureDiagnostic diagnostic;
+    diagnostic.stage = stage;
+    diagnostic.native_error = static_cast<int64_t>(error);
+    diagnostic.system_errno = system_errno;
+    diagnostic.management = kernel_module::maplesu_request_management_reply();
+    diagnostic.root_phase = default_modules::module_root::root_transition_phase_code(
+        default_modules::module_root::current_root_transition().phase);
+    return diagnostic;
+}
 Reply execute(int request) {
     Reply reply;
     storage::WorkerScope worker;
     auto result = worker.root();
     if (is_failed(result)) {
+        const int saved_errno = errno;
+        const auto diagnostic = capture_failure(FailureStage::Worker, result, saved_errno);
         reply = failed("ROOT", static_cast<int64_t>(result));
         reply.error = static_cast<int64_t>(result);
-        (void)worker.close_checked();
+        reply.diagnostic = diagnostic;
+        const auto closed = worker.close_checked();
+        reply.diagnostic.close_errno = errno;
+        reply.diagnostic.close_attempted = true;
+        reply.diagnostic.close_error = static_cast<int64_t>(closed);
         return reply;
     }
     try {
@@ -63,8 +80,11 @@ Reply manage(int request) {
         (request != -1 && request != 7 && !valid_mode(static_cast<unsigned>(request)))) return failed("INVALID", 0);
     const auto admission = kernel_module::maplesu_request_worker_admission();
     if (is_failed(admission)) {
+        const int saved_errno = errno;
+        const auto diagnostic = capture_failure(FailureStage::Admission, admission, saved_errno);
         auto rejected = failed("ROOT", static_cast<int64_t>(admission));
         rejected.error = static_cast<int64_t>(admission);
+        rejected.diagnostic = diagnostic;
         return rejected;
     }
     int pipes[2];

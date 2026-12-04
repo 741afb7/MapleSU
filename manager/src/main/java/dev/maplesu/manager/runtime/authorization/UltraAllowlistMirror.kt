@@ -95,12 +95,15 @@ internal class UltraAllowlistMirror(
         val protectedUidPackages = protectedPackages intersect setOf("android", "com.android.shell")
         val desired = linkedMapOf<Int, SuUidProfile>()
         for (tomb in snapshot.tombs) {
-            val name = tomb.packageName.takeIf { it.isNotBlank() } ?: before[tomb.uid]?.packageName ?: continue
+            val name = snapshot.profileOf(tomb.uid)?.profile?.name
+                ?: tomb.packageName.takeIf { it.isNotBlank() } ?: before[tomb.uid]?.packageName ?: continue
             desired[tomb.uid] = SuUidProfile(tomb.uid, false, name)
         }
         for (identity in snapshot.grants.values) {
             val allow = ManagerSuperuserPolicy.decide(snapshot, identity.uid, port.identity(identity.uid)).allowed
-            desired[identity.uid] = SuUidProfile(identity.uid, allow, identity.packageName)
+            // A shared UID's explicit profile may name another verified member.
+            val name = snapshot.profileOf(identity.uid)?.profile?.name ?: identity.packageName
+            desired[identity.uid] = SuUidProfile(identity.uid, allow, name)
         }
         // Preserve native system entries only while no explicit authority decision owns them.
         val protectedUids = before.values.filter {

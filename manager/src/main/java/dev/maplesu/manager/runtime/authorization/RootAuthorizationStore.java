@@ -137,11 +137,13 @@ public final class RootAuthorizationStore {
                 if (!initialized.getOk()) throw new IOException("AUTH_INSTALL_INITIALIZATION_FAILED:" +
                         initialized.getCode() + ":" + initialized.getDetail());
             }
-            Path file = RootAuthorizationMigration.prepare(directory, legacyFile, historicalUid,
+            Path file = directory.resolve("authorizations.bin");
+            SuperuserTransaction.Outcome reconciled = SuperuserTransactions.local(file).reconcileStore();
+            if (!reconciled.getOk()) throw new IOException(reconciled.getCode() + ":" + reconciled.getDetail());
+            file = RootAuthorizationMigration.prepare(directory, legacyFile, historicalUid,
                     () -> syncDirectory(directory), path -> openLegacy(path, managerUid));
             privateFile(file, 0);
             privateFile(directory.resolve("import-complete"), 0);
-            SuperuserJournalStore.read(directory.resolve(SuperuserJournalStore.FILE).toFile());
             syncDirectory(directory);
         } catch (ErrnoException error) { throw new IOException("AUTH_STORE_FILESYSTEM_FAILED", error); }
     }

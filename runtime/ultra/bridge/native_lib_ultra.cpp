@@ -2348,6 +2348,32 @@ Java_dev_maplesu_manager_runtime_ultra_bridge_NativeBridge_modulePolicySettings(
         if (state.error != 0) {
             err = static_cast<KModErr>(state.error);
             mark_bridge_error(root, -1010, "MAPLESU_MODULE_POLICY_SETTINGS", state.reason);
+            const auto& value = state.diagnostic;
+            if (value.stage != maplesu::module_policy::FailureStage::None) {
+                OwnedJson data(cJSON_CreateObject());
+                cJSON* diagnostic = data ? cJSON_AddObjectToObject(data.get(), "modulePolicyDiagnostic") : nullptr;
+                cJSON* management = diagnostic ? cJSON_AddObjectToObject(diagnostic, "lastManagement") : nullptr;
+                const char* phase = default_modules::module_root::root_transition_phase_name(value.root_phase);
+                if (management &&
+                    cJSON_AddStringToObject(diagnostic, "stage",
+                        value.stage == maplesu::module_policy::FailureStage::Admission ? "admission" : "worker") &&
+                    cJSON_AddStringToObject(diagnostic, "nativeCode", std::to_string(value.native_error).c_str()) &&
+                    cJSON_AddNumberToObject(diagnostic, "systemErrno", value.system_errno) &&
+                    cJSON_AddNumberToObject(diagnostic, "lastRootPhaseCode", value.root_phase) &&
+                    (phase ? cJSON_AddStringToObject(diagnostic, "lastRootPhase", phase) :
+                        cJSON_AddNullToObject(diagnostic, "lastRootPhase")) &&
+                    cJSON_AddNumberToObject(management, "command", value.management.command) &&
+                    cJSON_AddNumberToObject(management, "status", value.management.status) &&
+                    cJSON_AddNumberToObject(management, "effects", value.management.effects) &&
+                    cJSON_AddStringToObject(management, "result", std::to_string(value.management.result).c_str()) &&
+                    cJSON_AddStringToObject(management, "handle", std::to_string(value.management.handle).c_str()) &&
+                    cJSON_AddBoolToObject(management, "completed", value.management.completed) &&
+                    cJSON_AddBoolToObject(diagnostic, "closeAttempted", value.close_attempted) &&
+                    (!value.close_attempted ||
+                        (cJSON_AddStringToObject(diagnostic, "closeCode", std::to_string(value.close_error).c_str()) &&
+                         cJSON_AddNumberToObject(diagnostic, "closeErrno", value.close_errno))))
+                    (void)attach_owned_json(root, "data", data.release());
+            }
             return;
         }
         OwnedJson data(cJSON_CreateObject());

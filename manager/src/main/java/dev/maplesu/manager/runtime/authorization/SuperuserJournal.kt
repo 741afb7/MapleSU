@@ -23,6 +23,15 @@ data class SuperuserSwitchIntent(
     val rev: Long,
 )
 
+@Serializable
+data class SuperuserStoreIntent(
+    val version: Int = 1,
+    val rev: Long,
+    val beforeSha256: String,
+    val afterSha256: String,
+    val afterProfileRev: Map<String, Long>,
+)
+
 /**
  * The monotonic superuser journal that lives next to `authorizations.bin`
  * (design §1.1).
@@ -55,6 +64,7 @@ data class SuperuserJournal(
     val pendingSwitch: SuperuserSwitchIntent? = null,
     val pendingApplyRev: Long? = null,
     val profileRev: Map<String, Long> = emptyMap(),
+    val pendingStore: SuperuserStoreIntent? = null,
 ) {
     fun uidRevOf(uid: Int): Long = uidRev[uid.toString()] ?: 0L
 
@@ -107,6 +117,17 @@ data class SuperuserJournal(
     fun withProfileRevision(uid: Int, present: Boolean): SuperuserJournal = copy(
         profileRev = if (present) profileRev + (uid.toString() to rev) else profileRev - uid.toString(),
     )
+
+    /** Select metadata for the exact checked binary, while keeping the prepared denial. */
+    fun forStore(fingerprint: String): SuperuserJournal {
+        val intent = pendingStore ?: return this
+        val revisions = when (fingerprint) {
+            intent.beforeSha256 -> profileRev
+            intent.afterSha256 -> intent.afterProfileRev
+            else -> throw IOException("AUTH_STORE_INTENT_MISMATCH")
+        }
+        return copy(profileRev = revisions, pendingStore = null)
+    }
 
     /** Keep recent global history and the latest compact receipt for each target. */
     fun withApplied(mark: SuperuserApplied): SuperuserJournal {
@@ -200,6 +221,15 @@ object SuperuserJournalStore {
             if (parsed.profileRev.any { (key, value) ->
                     key.toIntOrNull()?.let { it.toString() != key || !ManagerSuperuserPolicy.validUserDomain(it) } != false ||
                         value <= 0 || value > parsed.rev }) throw IOException("Invalid profile revision")
+            val storeIntent = parsed.pendingStore
+            if (storeIntent != null && (storeIntent.version != 1 || storeIntent.rev <= 0 ||
+                    storeIntent.rev != parsed.rev || parsed.pendingApplyRev != storeIntent.rev ||
+                    parsed.pendingSwitch != null ||
+                    (storeIntent.beforeSha256 != "absent" && !storeIntent.beforeSha256.matches(Regex("[0-9a-f]{64}"))) ||
+                    !storeIntent.afterSha256.matches(Regex("[0-9a-f]{64}")) ||
+                    storeIntent.afterProfileRev.any { (key, value) ->
+                        key.toIntOrNull()?.let { it.toString() != key || !ManagerSuperuserPolicy.validUserDomain(it) } != false ||
+                            value <= 0 || value > parsed.rev })) throw IOException("Invalid store intent")
             parsed
         } catch (error: Exception) {
             throw IOException("SU_JOURNAL_READ_FAILED", error)

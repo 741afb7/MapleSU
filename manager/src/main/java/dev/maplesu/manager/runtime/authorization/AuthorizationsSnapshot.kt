@@ -58,7 +58,8 @@ object AuthorizationsSnapshot {
                 val before = SuperuserJournalStore.read(journalFile) ?: SuperuserJournal.fresh()
                 val state = FileAuthorizationStore(store).load()
                 val after = SuperuserJournalStore.read(journalFile) ?: SuperuserJournal.fresh()
-                if (before == after) return from(state.enabled, state.grants, after, state.profiles)
+                if (before == after) return from(state.enabled, state.grants,
+                    after.forStore(state.fingerprint ?: "absent"), state.profiles)
             }
             AuthorizationSnapshot.unreadable()
         } catch (_: Throwable) {

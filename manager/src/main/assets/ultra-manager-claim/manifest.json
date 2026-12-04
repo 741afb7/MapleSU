@@ -3,7 +3,7 @@
   "appVersion": "5.2.1",
   "versionCode": 50201,
   "inputs": {
-    ".debug\\legacy-compat-bridge-build-20261201\\r8-tool1\\CURRENT-SOURCE-SELECTION.json": "1f917fe39b94f1c8419db3c013837b43fe73c8ac67e94acadf34b2c064a97410",
+    ".debug\\legacy-compat-bridge-build-20261201\\r9-concurrent\\CURRENT-SOURCE-SELECTION.json": "28eaa595ff4595ea30d7e766c105875ba4e49ce1106b13545edd0354df5f9f6d",
     "runtime\\ultra\\identity\\kernel\\install_records.c": "e5814d41db4239bab1b7087f801c24d07a0f08e8f00c03227fd0731ac9e577b5",
     "runtime\\ultra\\identity\\kernel\\install_records.h": "f48bf7e993d5023301d37810bd0bb66b6fdb2cd8db3a145960a92476d81f1081",
     "runtime\\ultra\\identity\\kernel\\protected_install_kernel.c": "7ef1002c1abc7f25b8863f8125a6222c329b8bc1ae8be5207bccfe0b234d9a9d",
@@ -16,7 +16,7 @@
     "runtime\\ultra\\identity\\kernel\\manager_owner.c": "2bb1f2efe02127a4afcf8633064313aea448557a313f9ba77c211738be7a051b",
     "runtime\\ultra\\identity\\kernel\\manager_owner.h": "ef2ffecd726f725b1328fcc95ebcaf30b599e1a69b17f61ed0edef62d394e6c5",
     "runtime\\ultra\\identity\\kernel\\manager_owner_claim.h": "8b1048e4b59317f3a229ed09e403b08576dd6daa10b7aec50c9224b2f0224d50",
-    "runtime\\ultra\\identity\\kernel\\manager_owner_watch.c": "c4a963b801f1520f0a6d236dd13d930d83a1da2fd7d280044cdd1c576459c87e",
+    "runtime\\ultra\\identity\\kernel\\manager_owner_watch.c": "8f1b025a10da1e82024bc7c965052c5588758ba602437475c6b2fb0f59a9b16d",
     "runtime\\ultra\\identity\\kernel\\manager_owner_watch.h": "ed64d5358dbcec47a547c11c4b9dd7682cba26bdf8512146d29648176f7cfbd4",
     "runtime\\ultra\\identity\\kernel\\manager_resident_host.c": "4777eba4e1daaba9f0c08e8bd5e0bdb05d99d1b0f517b9324ffbac4d892717cc",
     "runtime\\ultra\\identity\\kernel\\manager_resident_host.h": "82a3d5d25aa4c81d660d2c1896a94c16e4a9888a17b0954081d06b7821207d60",
@@ -48,7 +48,7 @@
     "runtime\\ultra\\identity\\kernel\\su_observed_install_source.h": "41d412a5c08ed895d50046e497759a9e44a648d1be6acdb2f65fa975835650bb",
     "runtime\\ultra\\identity\\kernel\\su_durable_authority.c": "fd0a37b20589fc5199778faaf3f521d096c129ad15f2bf2173703afe5436d251",
     "runtime\\ultra\\identity\\kernel\\su_durable_authority.h": "8d7f4aa53d2f8bccec9500c0d6344e36b6d9d498f4d7b52b06e5d87dafb2e178",
-    "runtime\\ultra\\identity\\kernel\\su_durable_modern.c": "e643ea05d05770d7135501c8872f5ee6719c77a6d49cc60053012445d4bc2fe3",
+    "runtime\\ultra\\identity\\kernel\\su_durable_modern.c": "21022aa32e7183f24c3da426ca22936c31f74156fe02afd0a03aaf927a9ba631",
     "runtime\\ultra\\identity\\kernel\\su_durable_modern.h": "8c10c5f88dd1939e5b3e5f94199c420c94cefa686c3499ea572f8aa8f1c42fa0",
     "runtime\\ultra\\identity\\kernel\\manager_dynamic_layout.c": "b109a86d989518dff258477b095d944b6eb02fa06ea4088919e3202de2bd2051",
     "runtime\\ultra\\identity\\kernel\\manager_dynamic_layout.h": "e42b5d42479ef8189c59124b9492366781f99129c739b3d103604dc59339ccb6",
@@ -248,17 +248,17 @@
       "imports": [],
       "relocations": 0,
       "sourceInputsIdentity": {
-        "path": "C:\\MapleSU-SuFix-20261203\\raw-claims-r8-tool1\\support\\source-inputs.json",
-        "bytes": 82354,
-        "sha256": "71b249aac2b0ff27291b89f7af7547b9c38781767c3d6d8bfc7bc14d55d6da6f"
+        "path": "C:\\MapleSU-Native-r9-20261204\\raw\\support\\source-inputs.json",
+        "bytes": 82204,
+        "sha256": "c4a0632bf496fd1a1c55ad9ed8d7f40eb5cb2a44eb1b51138c82d187816f3193"
       },
       "retirement": {
         "sourceSelection": {
           "schema": "maplesu-claim-current-source-selection/1",
           "identity": {
-            "path": "C:\\MapleSU-Repair-20261128-main\\.debug\\legacy-compat-bridge-build-20261201\\r8-tool1\\CURRENT-SOURCE-SELECTION.json",
-            "bytes": 198489,
-            "sha256": "1f917fe39b94f1c8419db3c013837b43fe73c8ac67e94acadf34b2c064a97410"
+            "path": "C:\\MapleSU-Repair-20261128-main\\.debug\\legacy-compat-bridge-build-20261201\\r9-concurrent\\CURRENT-SOURCE-SELECTION.json",
+            "bytes": 198494,
+            "sha256": "28eaa595ff4595ea30d7e766c105875ba4e49ce1106b13545edd0354df5f9f6d"
           },
           "targetQualified": false,
           "files": [
@@ -309,9 +309,9 @@
       "imports": [],
       "relocations": 0,
       "sourceInputsIdentity": {
-        "path": "C:\\MapleSU-SuFix-20261203\\raw-claims-r8-tool1\\support\\source-inputs.json",
-        "bytes": 82354,
-        "sha256": "71b249aac2b0ff27291b89f7af7547b9c38781767c3d6d8bfc7bc14d55d6da6f"
+        "path": "C:\\MapleSU-Native-r9-20261204\\raw\\support\\source-inputs.json",
+        "bytes": 82204,
+        "sha256": "c4a0632bf496fd1a1c55ad9ed8d7f40eb5cb2a44eb1b51138c82d187816f3193"
       },
       "protocolVersion": 3,
       "sourceEntryOffset": 2428,
@@ -327,26 +327,26 @@
       "imports": [],
       "relocations": 0,
       "sourceInputsIdentity": {
-        "path": "C:\\MapleSU-SuFix-20261203\\raw-claims-r8-tool1\\support\\source-inputs.json",
-        "bytes": 82354,
-        "sha256": "71b249aac2b0ff27291b89f7af7547b9c38781767c3d6d8bfc7bc14d55d6da6f"
+        "path": "C:\\MapleSU-Native-r9-20261204\\raw\\support\\source-inputs.json",
+        "bytes": 82204,
+        "sha256": "c4a0632bf496fd1a1c55ad9ed8d7f40eb5cb2a44eb1b51138c82d187816f3193"
       }
     }
   },
   "payloads": {
     "android14-6.1": {
-      "bytes": 386336,
-      "sha256": "8ce7ae66155daabd9681bb7441dc58dfcc9a8335665a46b8e0f2bac94ebd8bb7",
+      "bytes": 389208,
+      "sha256": "f504acfc3909737a60e16786c4b7cb04288f6242b5a8336b32fe78dcd44adc1e",
       "metadataEncoding": "xz-chunks-v1",
-      "decodedBytes": 18358209,
-      "decodedSha256": "22ec595681b46c420bc8cb39e181f8d322229fe7ae1778c365e9281ec164f4a4",
-      "xzBytes": 163112,
-      "xzSha256": "1e45a6ece387455da8ba01e9e643b130ab376db976ef454488262087d82870fe",
+      "decodedBytes": 18347368,
+      "decodedSha256": "2808fe03cdd0d14e26cac9b9067fa226ba9999fbddefe4047b8c1cc7160b658e",
+      "xzBytes": 163072,
+      "xzSha256": "518fdd28364d4a19ab092dd789f6e759da132527c3de100614ac6627ef846afa",
       "chunks": [
         {
           "path": "android14-6.1/metadata-000.json.xz.part",
-          "bytes": 163112,
-          "sha256": "1e45a6ece387455da8ba01e9e643b130ab376db976ef454488262087d82870fe"
+          "bytes": 163072,
+          "sha256": "518fdd28364d4a19ab092dd789f6e759da132527c3de100614ac6627ef846afa"
         }
       ],
       "support": {
@@ -357,17 +357,17 @@
           "imports": [],
           "relocations": 0,
           "sourceInputsIdentity": {
-            "path": "C:\\MapleSU-SuFix-20261203\\raw-claims-r8-tool1\\android14-6.1\\support\\source-inputs.json",
-            "bytes": 82549,
-            "sha256": "1e9588c2cdfd448bc77b76610313ee8af6ea2c9ee82d6af50eaffe04543e98d6"
+            "path": "C:\\MapleSU-Native-r9-20261204\\raw\\android14-6.1\\support\\source-inputs.json",
+            "bytes": 82399,
+            "sha256": "e50d388a04d7e3bc10286c5b60ae74a0e31ba9330ad925e272ded9d6193ed9fb"
           },
           "retirement": {
             "sourceSelection": {
               "schema": "maplesu-claim-current-source-selection/1",
               "identity": {
-                "path": "C:\\MapleSU-Repair-20261128-main\\.debug\\legacy-compat-bridge-build-20261201\\r8-tool1\\CURRENT-SOURCE-SELECTION.json",
-                "bytes": 198489,
-                "sha256": "1f917fe39b94f1c8419db3c013837b43fe73c8ac67e94acadf34b2c064a97410"
+                "path": "C:\\MapleSU-Repair-20261128-main\\.debug\\legacy-compat-bridge-build-20261201\\r9-concurrent\\CURRENT-SOURCE-SELECTION.json",
+                "bytes": 198494,
+                "sha256": "28eaa595ff4595ea30d7e766c105875ba4e49ce1106b13545edd0354df5f9f6d"
               },
               "targetQualified": false,
               "files": [
@@ -416,7 +416,7 @@
             "normalizeIntegers": false
           },
           "nativeCommandIdentity": {
-            "path": "C:\\MapleSU-SuFix-20261203\\raw-claims-r8-tool1\\android14-6.1\\.manager_host_runtime_types.o.cmd",
+            "path": "C:\\MapleSU-Native-r9-20261204\\raw\\android14-6.1\\.manager_host_runtime_types.o.cmd",
             "bytes": 56791,
             "sha256": "c084d1c328ffd207e6337dc148912f1d694752e014b9b0af832aee9a0b5a2ff2"
           },
@@ -425,18 +425,18 @@
       }
     },
     "android15-6.6": {
-      "bytes": 382224,
-      "sha256": "fa16ebfa6e08fa7503737eac89aab90e5e86c045cf4658d6a6b999e15d9d0351",
+      "bytes": 385360,
+      "sha256": "240bd8e3a1dfc771771906d8ef98d54a4e87d1ebae65d467205d4212b14ce1ad",
       "metadataEncoding": "xz-chunks-v1",
-      "decodedBytes": 18506363,
-      "decodedSha256": "19e72990b64bfc9359cab8b8e7f56fc76562df73f5ba09a73fd75192d57258fa",
-      "xzBytes": 164496,
-      "xzSha256": "ec95cacfc35f984930f915386a104ac489a4f0cce9a08285bd6f4fb590801511",
+      "decodedBytes": 18495562,
+      "decodedSha256": "ad2290a3f04b52f6189ee5dd95ddb0fae65d2aa4010fa29c1366c043ea83c271",
+      "xzBytes": 164476,
+      "xzSha256": "4bb44e88d0da2831389524116a1df75adbd2a64d3aa802fece3de4ee056c8df0",
       "chunks": [
         {
           "path": "android15-6.6/metadata-000.json.xz.part",
-          "bytes": 164496,
-          "sha256": "ec95cacfc35f984930f915386a104ac489a4f0cce9a08285bd6f4fb590801511"
+          "bytes": 164476,
+          "sha256": "4bb44e88d0da2831389524116a1df75adbd2a64d3aa802fece3de4ee056c8df0"
         }
       ],
       "support": {
@@ -447,17 +447,17 @@
           "imports": [],
           "relocations": 0,
           "sourceInputsIdentity": {
-            "path": "C:\\MapleSU-SuFix-20261203\\raw-claims-r8-tool1\\android15-6.6\\support\\source-inputs.json",
-            "bytes": 82549,
-            "sha256": "3386d1780493b833dde59203b6517e110567f5d6d91c64c861dca866eaf308e4"
+            "path": "C:\\MapleSU-Native-r9-20261204\\raw\\android15-6.6\\support\\source-inputs.json",
+            "bytes": 82399,
+            "sha256": "4488a14327d7b4f79f8731cc8af53daeeeddba1efce0d298e942f30f1cb6af8f"
           },
           "retirement": {
             "sourceSelection": {
               "schema": "maplesu-claim-current-source-selection/1",
               "identity": {
-                "path": "C:\\MapleSU-Repair-20261128-main\\.debug\\legacy-compat-bridge-build-20261201\\r8-tool1\\CURRENT-SOURCE-SELECTION.json",
-                "bytes": 198489,
-                "sha256": "1f917fe39b94f1c8419db3c013837b43fe73c8ac67e94acadf34b2c064a97410"
+                "path": "C:\\MapleSU-Repair-20261128-main\\.debug\\legacy-compat-bridge-build-20261201\\r9-concurrent\\CURRENT-SOURCE-SELECTION.json",
+                "bytes": 198494,
+                "sha256": "28eaa595ff4595ea30d7e766c105875ba4e49ce1106b13545edd0354df5f9f6d"
               },
               "targetQualified": false,
               "files": [
@@ -506,7 +506,7 @@
             "normalizeIntegers": false
           },
           "nativeCommandIdentity": {
-            "path": "C:\\MapleSU-SuFix-20261203\\raw-claims-r8-tool1\\android15-6.6\\.manager_host_runtime_types.o.cmd",
+            "path": "C:\\MapleSU-Native-r9-20261204\\raw\\android15-6.6\\.manager_host_runtime_types.o.cmd",
             "bytes": 57788,
             "sha256": "d55ce6cbfdec822691abdfb52f402aade59d4b90cb18b79c7dff601eef699292"
           },
@@ -515,18 +515,18 @@
       }
     },
     "android16-6.12": {
-      "bytes": 420512,
-      "sha256": "c10d67327e47199777760e5f29065a485f1dc1d63b1be2bd42622b2e34093e98",
+      "bytes": 424000,
+      "sha256": "ae5f352c580dcde6835d0c0351cfa882e01a4cbd84bb806c4f752e051e447388",
       "metadataEncoding": "xz-chunks-v1",
-      "decodedBytes": 19822668,
-      "decodedSha256": "da18a98880787ed520571c4ee783cf79108d29509c700fb459e70082560bc132",
-      "xzBytes": 170836,
-      "xzSha256": "c617a244e60be769a8caf29c8108d120c75ddf760dff61452832e5de4be6b294",
+      "decodedBytes": 19811901,
+      "decodedSha256": "bddb8f2c0e0d33e6591a430e65be4199c1ef803cf6e0336a4c9a61e0ceec10fc",
+      "xzBytes": 170796,
+      "xzSha256": "bcbe193a0385a51a8c26640c7104b7264913ef1db7cb7693f7aa68d341a5a949",
       "chunks": [
         {
           "path": "android16-6.12/metadata-000.json.xz.part",
-          "bytes": 170836,
-          "sha256": "c617a244e60be769a8caf29c8108d120c75ddf760dff61452832e5de4be6b294"
+          "bytes": 170796,
+          "sha256": "bcbe193a0385a51a8c26640c7104b7264913ef1db7cb7693f7aa68d341a5a949"
         }
       ],
       "support": {
@@ -537,17 +537,17 @@
           "imports": [],
           "relocations": 0,
           "sourceInputsIdentity": {
-            "path": "C:\\MapleSU-SuFix-20261203\\raw-claims-r8-tool1\\android16-6.12\\support\\source-inputs.json",
-            "bytes": 82562,
-            "sha256": "2970aa0553e687b0c358d0a6ed87ae30b2e650b38d2a5f2ee9f2df2fcb03ef90"
+            "path": "C:\\MapleSU-Native-r9-20261204\\raw\\android16-6.12\\support\\source-inputs.json",
+            "bytes": 82412,
+            "sha256": "b4701e94cc8bc8919dfa67fb2ae988fd877f8256a04b5971e5fe4ae6385c1d98"
           },
           "retirement": {
             "sourceSelection": {
               "schema": "maplesu-claim-current-source-selection/1",
               "identity": {
-                "path": "C:\\MapleSU-Repair-20261128-main\\.debug\\legacy-compat-bridge-build-20261201\\r8-tool1\\CURRENT-SOURCE-SELECTION.json",
-                "bytes": 198489,
-                "sha256": "1f917fe39b94f1c8419db3c013837b43fe73c8ac67e94acadf34b2c064a97410"
+                "path": "C:\\MapleSU-Repair-20261128-main\\.debug\\legacy-compat-bridge-build-20261201\\r9-concurrent\\CURRENT-SOURCE-SELECTION.json",
+                "bytes": 198494,
+                "sha256": "28eaa595ff4595ea30d7e766c105875ba4e49ce1106b13545edd0354df5f9f6d"
               },
               "targetQualified": false,
               "files": [
@@ -596,7 +596,7 @@
             "normalizeIntegers": true
           },
           "nativeCommandIdentity": {
-            "path": "C:\\MapleSU-SuFix-20261203\\raw-claims-r8-tool1\\android16-6.12\\.manager_host_runtime_types.o.cmd",
+            "path": "C:\\MapleSU-Native-r9-20261204\\raw\\android16-6.12\\.manager_host_runtime_types.o.cmd",
             "bytes": 60689,
             "sha256": "e31c8a6ae4ea2980e8e42c82d52911edbb884e6451def9d9ab7d60c24a6ffc57"
           },
@@ -605,18 +605,18 @@
       }
     },
     "android17-6.18": {
-      "bytes": 411928,
-      "sha256": "8803f868ee6fa002f5b90232b9d21dea96ba7b4546061dde6669a7d8777b809d",
+      "bytes": 415312,
+      "sha256": "244817955d444b62503f9f6b02edbd299258907bbf92499dab7e94b724912cc7",
       "metadataEncoding": "xz-chunks-v1",
-      "decodedBytes": 19385474,
-      "decodedSha256": "9085feeaac77a2ac3751dcf83ec9e543536b70c3ec5fb116bc71e951124d74ae",
-      "xzBytes": 171152,
-      "xzSha256": "d29c7b141d3e5486d0639c836ce4d52b08f1c00a727db8754d27d829d60f4cad",
+      "decodedBytes": 19374705,
+      "decodedSha256": "e2671126502356aa0c92bbce2ace4de27709cfa7b018b17499e7f1e62e018490",
+      "xzBytes": 171000,
+      "xzSha256": "1a53c9613edddc299954b0f9d5e5ae861f1a2f3c2794ad4c9a110428cc3c2829",
       "chunks": [
         {
           "path": "android17-6.18/metadata-000.json.xz.part",
-          "bytes": 171152,
-          "sha256": "d29c7b141d3e5486d0639c836ce4d52b08f1c00a727db8754d27d829d60f4cad"
+          "bytes": 171000,
+          "sha256": "1a53c9613edddc299954b0f9d5e5ae861f1a2f3c2794ad4c9a110428cc3c2829"
         }
       ],
       "support": {
@@ -627,17 +627,17 @@
           "imports": [],
           "relocations": 0,
           "sourceInputsIdentity": {
-            "path": "C:\\MapleSU-SuFix-20261203\\raw-claims-r8-tool1\\android17-6.18\\support\\source-inputs.json",
-            "bytes": 82562,
-            "sha256": "7edea764da01bf5f2134e38ac8f2ede4285c306ad745892609e1ca1fc43dfd98"
+            "path": "C:\\MapleSU-Native-r9-20261204\\raw\\android17-6.18\\support\\source-inputs.json",
+            "bytes": 82412,
+            "sha256": "8b4adfcc5a203b8e4c9c87637fe753ff2e7bc80b8c8c99891afa49a6d2d3e909"
           },
           "retirement": {
             "sourceSelection": {
               "schema": "maplesu-claim-current-source-selection/1",
               "identity": {
-                "path": "C:\\MapleSU-Repair-20261128-main\\.debug\\legacy-compat-bridge-build-20261201\\r8-tool1\\CURRENT-SOURCE-SELECTION.json",
-                "bytes": 198489,
-                "sha256": "1f917fe39b94f1c8419db3c013837b43fe73c8ac67e94acadf34b2c064a97410"
+                "path": "C:\\MapleSU-Repair-20261128-main\\.debug\\legacy-compat-bridge-build-20261201\\r9-concurrent\\CURRENT-SOURCE-SELECTION.json",
+                "bytes": 198494,
+                "sha256": "28eaa595ff4595ea30d7e766c105875ba4e49ce1106b13545edd0354df5f9f6d"
               },
               "targetQualified": false,
               "files": [
@@ -686,7 +686,7 @@
             "normalizeIntegers": true
           },
           "nativeCommandIdentity": {
-            "path": "C:\\MapleSU-SuFix-20261203\\raw-claims-r8-tool1\\android17-6.18\\.manager_host_runtime_types.o.cmd",
+            "path": "C:\\MapleSU-Native-r9-20261204\\raw\\android17-6.18\\.manager_host_runtime_types.o.cmd",
             "bytes": 53464,
             "sha256": "5802fb90b7abc31722c0d8106cc245cd31341fabef0776c59cec49a7b14b7dcd"
           },
@@ -699,27 +699,27 @@
     "schema": "maplesu-claim-module-routes/2",
     "catalog": {
       "bytes": 1686,
-      "sha256": "a4677f3df83dc39bcb7cc91d08f7f334ea819d345988b1810c48cc6ddbf15981"
+      "sha256": "55f15e0024c0b586372db186ca2a9c2035eda9ede5059a6191bec249f5984798"
     },
-    "sourceGenerationSha256": "44696805fbb5dc7a734156a87dc5386236c4f37e6d26cdab4bc774c1719f03d3",
+    "sourceGenerationSha256": "2f11ad70475d66fc5431799805487f879c93e7e3478b5d98d2b32380b3ca5cc6",
     "families": {
       "android12-5.10": {
         "architecture": "arm64",
         "cfiMode": "legacy-lto-cfi",
         "kmi": "android12-5.10",
-        "manifestSha256": "d4533d38d3b9ec3af949fc3fb217c8c13712d73193795632f206613516a414a9",
+        "manifestSha256": "0398f7f356f495f5e9c5380fad28089bae8dcb3acebf8458e0af23a065c4159d",
         "pageSize": 4096,
-        "prefix": "components/d4533d38d3b9ec3af949fc3fb217c8c13712d73193795632f206613516a414a9/",
-        "proofSha256": "708c12f2cbf7f92fa138b427215bba8c6b97b5e30cc0e03de92baa6b7487d4bb"
+        "prefix": "components/0398f7f356f495f5e9c5380fad28089bae8dcb3acebf8458e0af23a065c4159d/",
+        "proofSha256": "c86a7c4b498e43eb5f7348818c3ece5d76c230a924207eab26e3c26283264fa2"
       },
       "android13-5.15": {
         "architecture": "arm64",
         "cfiMode": "legacy-lto-cfi",
         "kmi": "android13-5.15",
-        "manifestSha256": "89e07641e28304d4ee0191b1ed9b4452717b8eb92466f97bd3d2b0713ea731e6",
+        "manifestSha256": "eae605ad01b79536bf22e8bb96f32b068206626ce03b1628b373a50c59934284",
         "pageSize": 4096,
-        "prefix": "components/89e07641e28304d4ee0191b1ed9b4452717b8eb92466f97bd3d2b0713ea731e6/",
-        "proofSha256": "248b8e628b7ad6623375d75e6ef0c63dbcf66133458fa7542650d2b1a4f4bab6"
+        "prefix": "components/eae605ad01b79536bf22e8bb96f32b068206626ce03b1628b373a50c59934284/",
+        "proofSha256": "71325cb8db3844aa4435778b25e268737303807166223916c53f76c456e48b67"
       }
     }
   }

@@ -75,6 +75,7 @@ struct msu_owner_watch_mark {
     struct msu_owner_watch_name *names;
     struct inode *inode;
     bool active;
+    bool invalidated;
 };
 struct msu_manager_owner_watch {
     struct msu_manager_owner *owner;
@@ -90,6 +91,15 @@ int msu_owner_inode_event(struct fsnotify_mark *mark, u32 mask,
 void msu_owner_freeing_mark(struct fsnotify_mark *mark, struct fsnotify_group *group);
 void msu_owner_free_mark(struct fsnotify_mark *mark);
 
+static void msu_owner_watch_invalidate(struct msu_owner_watch_mark *entry)
+{
+    /* Retire before advancing the epoch so a new claim re-arms current paths.
+     * Event delivery and mark detachment may both report this same lifetime. */
+    __atomic_store_n(&entry->active, false, __ATOMIC_RELEASE);
+    if (!__atomic_exchange_n(&entry->invalidated, true, __ATOMIC_ACQ_REL))
+        msu_manager_owner_invalidate(entry->watch->owner);
+}
+
 int msu_owner_inode_event(struct fsnotify_mark *mark, u32 mask,
     struct inode *inode, struct inode *dir, const struct qstr *name, u32 cookie)
 {
@@ -99,7 +109,7 @@ int msu_owner_inode_event(struct fsnotify_mark *mark, u32 mask,
     (void)inode; (void)dir; (void)cookie;
     if ((mask & (FS_DELETE_SELF | FS_MOVE_SELF | FS_UNMOUNT)) ||
         ((mask & FS_ATTRIB) && !name)) {
-        msu_manager_owner_invalidate(entry->watch->owner);
+        msu_owner_watch_invalidate(entry);
         fsnotify_destroy_mark(mark, entry->watch->group);
         return 0;
     }
@@ -111,7 +121,7 @@ int msu_owner_inode_event(struct fsnotify_mark *mark, u32 mask,
             /* Once invalidated, no cached owner may rely on this mark. Retire
              * its old path names; the next protected verification re-arms the
              * current paths. fsnotify drains event readers before free_mark. */
-            msu_manager_owner_invalidate(entry->watch->owner);
+            msu_owner_watch_invalidate(entry);
             fsnotify_destroy_mark(mark, entry->watch->group);
             break;
         }
@@ -127,7 +137,7 @@ void msu_owner_freeing_mark(struct fsnotify_mark *mark,
     struct msu_manager_owner_watch *watch = entry->watch;
     struct msu_owner_watch_mark **link;
     (void)group;
-    __atomic_store_n(&entry->active, false, __ATOMIC_RELEASE);
+    msu_owner_watch_invalidate(entry);
     /* fsnotify invokes freeing_mark after detach, outside the group lock.
      * Registration owns the initial mark reference and every list traversal
      * holds this mutex. Unlink before dropping that reference. */
@@ -138,7 +148,6 @@ void msu_owner_freeing_mark(struct fsnotify_mark *mark,
         break;
     }
     mutex_unlock(&watch->registration);
-    msu_manager_owner_invalidate(watch->owner);
     fsnotify_put_mark(mark);
 }
 

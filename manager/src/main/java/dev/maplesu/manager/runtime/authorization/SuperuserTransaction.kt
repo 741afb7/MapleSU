@@ -22,6 +22,7 @@ data class SuperuserStoreState(
     val enabled: Boolean,
     val grants: Map<Int, ApplicationIdentity>,
     val profiles: Map<Int, StoredSuProfile> = emptyMap(),
+    val fingerprint: String? = null,
 )
 
 /**
@@ -48,7 +49,7 @@ class FileSuperuserStorePort(private val file: Path) : SuperuserStorePort {
     override fun load(): SuperuserStoreState {
         val store = FileAuthorizationStore(file)
         val state = store.load()
-        return SuperuserStoreState(state.enabled, state.grants, state.profiles)
+        return SuperuserStoreState(state.enabled, state.grants, state.profiles, state.fingerprint)
     }
 
     override fun save(state: SuperuserStoreState) {
@@ -175,9 +176,7 @@ class SuperuserTransaction(
                 else state.profiles + (resolved.uid to StoredSuProfile(resolved, profile))
             val next = journal.granted(resolved.uid, at).withProfileRevision(resolved.uid, profile != null)
             val saved = state.copy(grants = state.grants + (resolved.uid to resolved), profiles = profiles)
-            writeJournal(prepared)
-            writeStore(next, saved)
-            writeJournal(next)
+            writeDecision(state, prepared, next, saved)
             val applied = applyMirror(next, saved)
             afterCommit(applied, SuCodes.SU_AUDIT_WRITE_FAILED) {
                 audit(
@@ -202,11 +201,9 @@ class SuperuserTransaction(
         val prepared = journal.revoked(uid, revokedPackage, now())
         val profile = requested ?: state.profiles[uid]?.let { it.copy(profile = it.profile.copy(allowSu = false)) }
         val next = if (profile == null) prepared else prepared.withProfileRevision(uid, true)
-        writeJournal(prepared)
         val saved = state.copy(grants = state.grants - uid,
             profiles = if (profile == null) state.profiles else state.profiles + (uid to profile))
-        writeStore(next, saved)
-        if (profile != null) writeJournal(next)
+        writeDecision(state, prepared, next, saved)
         val applied = applyMirror(next, saved)
         afterCommit(applied, SuCodes.SU_AUDIT_WRITE_FAILED) {
             audit(
@@ -279,12 +276,14 @@ class SuperuserTransaction(
                 if (profile == null) saved.profiles - identity.uid
                 else saved.profiles + (identity.uid to StoredSuProfile(identity, profile)))
         }
-        if (prepared !== journal) writeJournal(prepared)
-        writeStore(next, saved)
         // Clear prepared denials and mark sources only after the binary commit.
         for (source in pending) next = next.withMigrated(source, next.rev)
         if (plan.unresolved.isNotEmpty()) next = next.withUnresolved(plan.unresolved)
-        if (next !== journal) writeJournal(next)
+        if (prepared !== journal) writeDecision(state, prepared, next, saved)
+        else {
+            writeStore(next, saved)
+            if (next !== journal) writeJournal(next)
+        }
         var committed = Outcome(true, next.rev,
             pendingApply = AuthorizationsSnapshot.from(saved.enabled, saved.grants, next, saved.profiles).pendingApply(),
             detail = "imported=" + plan.grants.size)
@@ -360,6 +359,49 @@ class SuperuserTransaction(
 
     // --- internals ---------------------------------------------------------
 
+    /** Reconcile only observed durable files; never re-submit an interrupted grant. */
+    fun reconcileStore(): Outcome = locked { state, journal ->
+        Outcome(true, journal.rev,
+            pendingApply = AuthorizationsSnapshot.from(state.enabled, state.grants, journal, state.profiles).pendingApply())
+    }
+
+    private fun fingerprint(state: SuperuserStoreState): String = state.fingerprint ?:
+        if (store.isAbsent()) "absent" else encodedFingerprint(state)
+
+    private fun encodedFingerprint(state: SuperuserStoreState): String = FileAuthorizationStore.fingerprint(
+        FileAuthorizationStore.State(state.enabled, state.grants, state.profiles))
+
+    private fun writeDecision(before: SuperuserStoreState, prepared: SuperuserJournal,
+                              committed: SuperuserJournal, saved: SuperuserStoreState) {
+        val intent = SuperuserStoreIntent(rev = prepared.rev, beforeSha256 = fingerprint(before),
+            afterSha256 = encodedFingerprint(saved), afterProfileRev = committed.profileRev)
+        writeJournal(prepared.copy(pendingStore = intent))
+        writeStore(committed, saved)
+        writeJournal(committed)
+    }
+
+    private fun recoverStore(state: SuperuserStoreState, journal: SuperuserJournal): SuperuserJournal {
+        if (journal.pendingStore != null) {
+            val repaired = journal.forStore(fingerprint(state))
+            if (repaired.profileRev.keys.map { it.toInt() }.toSet() != state.profiles.keys)
+                throw IOException(SuCodes.SU_STORE_READ_FAILED, IOException("AUTH_STORE_PROFILE_MISSING"))
+            writeJournal(repaired)
+            return repaired
+        }
+        val keys = journal.profileRev.keys.map { it.toInt() }.toSet()
+        val changed = (keys - state.profiles.keys) + (state.profiles.keys - keys)
+        if (changed.isEmpty()) return journal
+        // Older writers had no explicit intent. Repair only their current denied UID;
+        // unrelated or unproved corruption remains a real store read failure.
+        if (journal.pendingApplyRev != journal.rev || changed.any {
+                journal.tombRev(it) != journal.rev || !journal.revoked(it) })
+            throw IOException(SuCodes.SU_STORE_READ_FAILED, IOException("AUTH_STORE_PROFILE_MISSING"))
+        var repaired = journal
+        for (uid in changed) repaired = repaired.withProfileRevision(uid, uid in state.profiles)
+        writeJournal(repaired)
+        return repaired
+    }
+
     /** Runs the mirror and records its watermark; a failing mirror never fails the decision. */
     private fun applyMirror(journal: SuperuserJournal, state: SuperuserStoreState): Outcome {
         val active = mirror
@@ -419,6 +461,7 @@ class SuperuserTransaction(
                     var journal = SuperuserJournalStore.read(journalFile) ?: SuperuserJournal.fresh()
                     knownRev = journal.rev
                     val state = readStore()
+                    journal = recoverStore(state, journal)
                     if (journal.profileRev.keys.map { it.toInt() }.toSet() != state.profiles.keys)
                         throw IOException(SuCodes.SU_STORE_READ_FAILED, IOException("AUTH_STORE_PROFILE_MISSING"))
                     val intent = journal.pendingSwitch
