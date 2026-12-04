@@ -46,10 +46,11 @@ class HttpHiddenManagerRemoval : HiddenManagerRemoval {
             ) {
                 HiddenManagerRemovalResult(true)
             } else {
-                // Keep only fixed daemon codes; arbitrary response bodies may contain secrets.
+                // Only the fixed manager-only daemon command supplies this failure detail.
                 val code = (receipt["code"] as? JsonPrimitive)?.content
                 val known = receipt["ok"] == JsonPrimitive(false) && code in FAILURE_CODES
-                if (known) HiddenManagerRemovalResult(false, code.orEmpty()) else unconfirmed
+                if (known) HiddenManagerRemovalResult(false, code.orEmpty(),
+                    (receipt["detail"] as? JsonPrimitive)?.content.orEmpty()) else unconfirmed
             }
         } finally {
             connection.disconnect()

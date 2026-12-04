@@ -27,22 +27,28 @@ internal object UltraKernelHeaderRetention {
         fun addresses(range: IntRange, stop: Int) = (range.first until stop step 4).mapNotNull { at ->
             address(kernel, at, minOf(stop, range.last + 1))
         }
-        fun reference(range: IntRange, stop: Int, register: Int, values: Set<Int>): Address? =
-            addresses(range, stop).filter { it.register == register && it.value in values &&
-                held(kernel, register, it.at + it.bytes, stop) &&
-                dominates(kernel, range, it.at, stop) }.singleOrNull()
+        val flows = hashMapOf<IntRange, Map<Int, List<Int>>>()
+        fun reference(range: IntRange, stop: Int, register: Int, values: Set<Int>): Address? {
+            val incoming = flows.getOrPut(range) { predecessors(kernel, range) }
+            return addresses(range, stop).filter { origin ->
+                origin.value in values && source(kernel, range.first, incoming, stop, register, origin)
+            }.singleOrNull()
+        }
 
         val mappingStarts = if (symbols.offsetOf("map_kernel_segment") == null &&
             symbols.offsetOf("__pi_map_kernel") != null) {
             val mapping = body("__pi_map_kernel")
             val mapper = symbol("__pi_map_range")
             val mapCall = (mapping step 4).firstOrNull { call(it, mapper) } ?: fail("pi_map_call")
-            val first = reference(mapping, mapCall, 3, setOf(text)) ?: fail("pi_map_start")
-            val last = addresses(mapping, mapCall).filter { it.value == start }.singleOrNull()
+            val first = reference(mapping, mapCall, 3, setOf(text, start)) ?: fail("pi_map_start")
+            val last = addresses(mapping, mapCall).filter {
+                it.value == if (first.value == text) start else symbol("_etext")
+            }.singleOrNull()
                 ?: fail("pi_map_end")
-            // PI maps the header separately, before the text remap. Both virtual bounds
-            // must use the same relocation and physical-address mask at this actual call.
-            fun bound(origin: Address, argument: Int): Pair<Int, Int> {
+            // PI either maps the header separately or starts with the text range.
+            // Both virtual bounds must share the relocation and virtual-index mask.
+            data class Bound(val relocation: Int, val mask: Int, val register: Int, val at: Int)
+            fun bound(origin: Address, argument: Int): Bound {
                 val add = (origin.at + origin.bytes until mapCall step 4).filter { at ->
                     val w = word(at)
                     w and 0xffe0fc00.toInt() == 0x8b000000.toInt() &&
@@ -61,12 +67,35 @@ internal object UltraKernelHeaderRetention {
                         held(kernel, value, add + 4, at) && held(kernel, argument, at + 4, mapCall) &&
                         dominates(kernel, mapping, add, at) && dominates(kernel, mapping, at, mapCall)
                 }.singleOrNull() ?: fail("pi_map_mask=$argument")
-                return relocation to (word(mask) and 0xfffffc00.toInt())
+                return Bound(relocation, word(mask) and 0xfffffc00.toInt(), value, add)
             }
-            val relocation = bound(first, 1)
-            if (relocation != bound(last, 2) ||
-                !held(kernel, relocation.first, minOf(first.at, last.at), mapCall)) fail("pi_map_relocation")
-            emptyList()
+            val firstBound = bound(first, 1)
+            val lastBound = bound(last, 2)
+            if (firstBound.relocation != lastBound.relocation || firstBound.mask != lastBound.mask ||
+                !held(kernel, firstBound.relocation, minOf(first.at, last.at), mapCall)) fail("pi_map_relocation")
+            if (first.value == text) emptyList() else {
+                fun sharedBound(stop: Int, argument: Int, bound: Bound) =
+                    (mapCall + 4 until stop step 4).any { at ->
+                        val w = word(at)
+                        w and 0xfffffc00.toInt() == bound.mask && (w and 31) == argument &&
+                            ((w ushr 5) and 31) == bound.register &&
+                            held(kernel, bound.register, bound.at + 4, at) &&
+                            held(kernel, argument, at + 4, stop) &&
+                            dominates(kernel, mapping, bound.at, at) && dominates(kernel, mapping, at, stop)
+                    }
+                // Later text clear/remap calls reuse the virtual bounds. Their separately
+                // constructed physical start must move with those bounds to avoid aliasing.
+                val remaps = (mapCall + 4 until mapping.last + 1 step 4).mapNotNull { at ->
+                    if (!call(at, mapper)) return@mapNotNull null
+                    val sameStart = sharedBound(at, 1, firstBound)
+                    val physical = reference(mapping, at, 3, setOf(start))
+                    if (!sameStart && physical == null) return@mapNotNull null
+                    if (!sameStart || physical == null) fail("pi_remap_start=${at.toString(16)}")
+                    if (!sharedBound(at, 2, lastBound)) fail("pi_remap_end=${at.toString(16)}")
+                    "mapping_remap_${at.toString(16)}" to physical
+                }
+                (listOf("mapping" to first) + remaps).distinctBy { it.second.at }
+            }
         } else {
             val mapping = body(if (symbols.offsetOf("map_kernel") != null) "map_kernel" else "paging_init")
             val segment = symbol("map_kernel_segment")
@@ -146,23 +175,94 @@ internal object UltraKernelHeaderRetention {
         word and 0xff000010.toInt() == 0x54000000 || word and 0x7e000000 == 0x34000000 ||
         word and 0x7e000000 == 0x36000000 || word and 0xfe000000.toInt() == 0xd6000000.toInt()
 
-    /** Reject local entries that bypass construction, including back edges from after the call. */
-    private fun dominates(kernel: ByteArray, range: IntRange, origin: Int, stop: Int): Boolean {
+    /** Only live instruction paths contribute; RET, BR and BRK end the current path. */
+    private fun predecessors(kernel: ByteArray, range: IntRange): Map<Int, List<Int>> {
+        val incoming = hashMapOf<Int, MutableList<Int>>()
+        val outgoing = hashMapOf<Int, MutableList<Int>>()
+        fun edge(from: Int, target: Int) {
+            if (target in range && target % 4 == 0) {
+                incoming.getOrPut(target) { arrayListOf() }.add(from)
+                outgoing.getOrPut(from) { arrayListOf() }.add(target)
+            }
+        }
         for (at in range step 4) {
             val w = UltraKernelA64.le32Bits(kernel, at)
-            val target = when {
-                UltraKernelA64.isBl(w) -> continue
+            when {
                 w and 0xfc000000.toInt() == 0x14000000 ->
-                    at + UltraKernelA64.signExtend((w and 0x03ffffff).toLong(), 26) * 4
-                w and 0xff000010.toInt() == 0x54000000 || w and 0x7e000000 == 0x34000000 ->
-                    at + UltraKernelA64.signExtend(((w ushr 5) and 0x7ffff).toLong(), 19) * 4
-                w and 0x7e000000 == 0x36000000 ->
-                    at + UltraKernelA64.signExtend(((w ushr 5) and 0x3fff).toLong(), 14) * 4
-                else -> continue
+                    edge(at, at + ((w shl 6) shr 4))
+                w and 0xff000010.toInt() == 0x54000000 || w and 0x7e000000 == 0x34000000 -> {
+                    edge(at, at + (((w ushr 5 and 0x7ffff) shl 13) shr 11))
+                    edge(at, at + 4)
+                }
+                w and 0x7e000000 == 0x36000000 -> {
+                    edge(at, at + (((w ushr 5 and 0x3fff) shl 18) shr 16))
+                    edge(at, at + 4)
+                }
+                w and 0xfffffc1f.toInt() == 0xd65f0000.toInt() ||
+                    w and 0xfffffc1f.toInt() == 0xd61f0000.toInt() ||
+                    w and 0xffe0001f.toInt() == 0xd4200000.toInt() -> Unit
+                else -> edge(at, at + 4)
             }
-            if ((at < origin || at >= stop) && target > origin && target <= stop) return false
         }
-        return true
+        val reachable = hashSetOf<Int>()
+        val pending = java.util.ArrayDeque<Int>()
+        pending.add(range.first)
+        while (pending.isNotEmpty()) {
+            val at = pending.removeFirst()
+            if (!reachable.add(at)) continue
+            outgoing[at].orEmpty().forEach { pending.add(it) }
+        }
+        return reachable.associateWith { at -> incoming[at].orEmpty().filter { it in reachable } }
+    }
+
+    /** Every live predecessor must pass the construction, including out-of-line cold blocks. */
+    private fun dominates(kernel: ByteArray, range: IntRange, origin: Int, stop: Int): Boolean {
+        val incoming = predecessors(kernel, range)
+        if (origin !in incoming || stop !in incoming) return false
+        val pending = java.util.ArrayDeque<Int>()
+        val visited = hashSetOf<Int>()
+        var reached = false
+        pending.add(stop)
+        while (pending.isNotEmpty()) {
+            val at = pending.removeFirst()
+            if (!visited.add(at)) continue
+            if (at == origin) { reached = true; continue }
+            val previous = incoming[at].orEmpty()
+            if (at == range.first || previous.isEmpty()) return false
+            previous.forEach { pending.add(it) }
+        }
+        return reached
+    }
+
+    /** Trace exact MOV save/restore chains on every live path to the same address construction. */
+    private fun source(kernel: ByteArray, entry: Int, incoming: Map<Int, List<Int>>, stop: Int,
+                       register: Int, origin: Address): Boolean {
+        if (register == 31 || stop !in incoming) return false
+        val last = origin.at + origin.bytes - 4
+        if (origin.bytes == 8 && incoming[last] != listOf(origin.at)) return false
+        val pending = java.util.ArrayDeque<Pair<Int, Int>>()
+        val visited = hashSetOf<Pair<Int, Int>>()
+        var reached = false
+        pending.add(stop to register)
+        while (pending.isNotEmpty()) {
+            val state = pending.removeFirst()
+            if (!visited.add(state)) continue
+            if (visited.size > 65536 || state.first == entry) return false
+            val previous = incoming[state.first].orEmpty()
+            if (previous.isEmpty()) return false
+            for (at in previous) {
+                if (at == last && state.second == origin.register) { reached = true; continue }
+                val w = UltraKernelA64.le32Bits(kernel, at)
+                val value = if (w and 0xffe0ffe0.toInt() == 0xaa0003e0.toInt() &&
+                    w and 31 == state.second) w ushr 16 and 31 else {
+                    if (!held(kernel, state.second, at, at + 4)) return false
+                    state.second
+                }
+                if (value == 31) return false
+                pending.add(at to value)
+            }
+        }
+        return reached
     }
 
     /** Calls preserve the existing callee-saved address registers; all other writes must classify. */
@@ -173,7 +273,11 @@ internal object UltraKernelHeaderRetention {
             val rn = (w ushr 5) and 31
             when {
                 UltraKernelA64.isBl(w) -> if (register !in 19..28) return false
+                // A compiler-scheduled ADD Xr, Xr, #0 preserves the page address.
+                w and 0xfffffc00.toInt() == 0x91000000.toInt() && rd == rn -> Unit
                 branches(w) || w and 0xfffff01f.toInt() == 0xd503201f.toInt() ||
+                    w and 0xfffff01f.toInt() == 0xd503301f.toInt() ||
+                    w and 0xfff80000.toInt() == 0xd5080000.toInt() ||
                     w and 0xffe0001f.toInt() == 0xd4200000.toInt() -> Unit
                 w and 0x3a000000 == 0x28000000 -> {
                     if (w and (1 shl 22) != 0 && (rd == register || ((w ushr 10) and 31) == register)) return false

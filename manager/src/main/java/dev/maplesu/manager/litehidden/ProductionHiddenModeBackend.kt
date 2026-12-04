@@ -69,7 +69,7 @@ fun interface HiddenDaemonProbe {
 }
 
 /** Keep the daemon's fixed failure code instead of flattening it into a Boolean. */
-data class HiddenManagerRemovalResult(val removed: Boolean, val code: String = "")
+data class HiddenManagerRemovalResult(val removed: Boolean, val code: String = "", val detail: String = "")
 
 /** The root recovery daemon performs and verifies removal independently of the manager process. */
 fun interface HiddenManagerRemoval {
@@ -249,7 +249,8 @@ class ProductionHiddenModeBackend(
                 .getOrElse { HiddenManagerRemovalResult(false) }
             if (!removal.removed) {
                 val removalCode = removal.code.ifEmpty { HiddenFailure.MANAGER_REMOVAL_FAILED.wire }
-                steps += step(HiddenActivateStep.MANAGER_REMOVAL.wire, false, removalCode, "manager_removal")
+                val removalDetail = "manager_removal" + removal.detail.takeIf { it.isNotEmpty() }?.let { ";$it" }.orEmpty()
+                steps += step(HiddenActivateStep.MANAGER_REMOVAL.wire, false, removalCode, removalDetail)
                 // A lost HTTP response says nothing about PM's committed side effects.
                 // Stop recovery only after a fresh query proves the manager still exists.
                 val presence = runCatching { plan.root.run(
@@ -259,11 +260,11 @@ class ProductionHiddenModeBackend(
                 ) }.getOrNull()
                 val marker = presence?.takeIf { it.code == 0 }?.output?.trim()
                 if (marker == "MAPLESU_MANAGER_PRESENT") {
-                    return failed(steps, removalCode, "manager_removal", host, rollback)
+                    return failed(steps, removalCode, removalDetail, host, rollback)
                 }
                 if (marker != "MAPLESU_MANAGER_ABSENT") {
                     lastHostPackage = host
-                    steps[steps.lastIndex] = steps.last().copy(detail = "manager_presence=unknown;recovery=retained")
+                    steps[steps.lastIndex] = steps.last().copy(detail = "$removalDetail;manager_presence=unknown;recovery=retained")
                     logger("hidden.activate failed host=$host code=$removalCode " +
                         "step=${HiddenActivateStep.MANAGER_REMOVAL.wire} detail=manager_presence_unknown;recovery=retained")
                     return HiddenActivateResult(

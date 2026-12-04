@@ -6,6 +6,8 @@ import dev.maplesu.manager.recovery.RecoveryPaths
 import java.io.File
 import dev.maplesu.manager.litehidden.RecoveryIdentity
 import dev.maplesu.manager.runtime.ultra.UltraRuntimeClient
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** Fixed manager-only operation. Runs in the recovery daemon, never the app being removed. */
 class DaemonManagerUninstall(
@@ -29,12 +31,16 @@ class DaemonManagerUninstall(
         val lines = result.output.lineSequence().map(String::trim).filter { it.startsWith(MARKER) }.toList()
         val success = result.code == 0 && lines.size == 1 && RECEIPT.matches(lines.single())
         return if (success) """{"ok":true,"state":"absent","data":"retained"}"""
-        else failure("MANAGER_UNINSTALL_UNVERIFIED")
+        else failure("MANAGER_UNINSTALL_UNVERIFIED", "exit=${result.code};${result.output}")
     }
 
-    private fun failure(code: String): String {
+    private fun failure(code: String, detail: String = ""): String {
         logger("MAPLESU_MANAGER_UNINSTALL code=$code")
-        return """{"ok":false,"code":"$code"}"""
+        return buildJsonObject {
+            put("ok", false)
+            put("code", code)
+            if (detail.isNotEmpty()) put("detail", detail)
+        }.toString()
     }
 
     companion object {
@@ -48,15 +54,17 @@ class DaemonManagerUninstall(
             require(receiptPath.startsWith('/') && !receiptPath.contains('\''))
             return """
                 umask 077
-                fail() { printf '%s\n' '$MARKER FAILED'; exit 1; }
+                STAGE=initial_packages
+                fail() { CODE=${'$'}{1:-${'$'}?}; printf '%s\n' "$MARKER FAILED stage=${'$'}STAGE exit=${'$'}CODE"; exit 1; }
                 DATA='/data/user/0/$PACKAGE'
                 RECEIPT='$receiptPath'
                 save_receipt() {
                   printf '%s\n' "${'$'}VALUE" > "${'$'}RECEIPT.tmp" && chmod 0600 "${'$'}RECEIPT.tmp" && mv -f "${'$'}RECEIPT.tmp" "${'$'}RECEIPT" || fail
                   [ "${'$'}(cat "${'$'}RECEIPT")" = "${'$'}VALUE" ] || fail
                 }
-                PACKAGES=${'$'}(pm list packages --user 0 '$PACKAGE' 2>/dev/null) || fail
+                PACKAGES=${'$'}(pm list packages --user 0 '$PACKAGE' 2>&1) || { CODE=${'$'}?; printf '%s\n' "${'$'}PACKAGES"; fail "${'$'}CODE"; }
                 if ! printf '%s\n' "${'$'}PACKAGES" | grep -qx 'package:$PACKAGE'; then
+                  STAGE=existing_receipt
                   [ -r "${'$'}RECEIPT" ] || fail
                   OLD=${'$'}(cat "${'$'}RECEIPT") || fail
                   UID_SAVED=${'$'}{OLD#*uid=}; UID_SAVED=${'$'}{UID_SAVED%% *}
@@ -65,23 +73,35 @@ class DaemonManagerUninstall(
                   VALUE='$MARKER ABSENT uid='"${'$'}UID_SAVED"' data=retained'
                   PREPARED='$MARKER PREPARED uid='"${'$'}UID_SAVED"' data=retained'
                   [ "${'$'}OLD" = "${'$'}VALUE" ] || [ "${'$'}OLD" = "${'$'}PREPARED" ] || fail
-                  [ -d "${'$'}DATA" ] && [ "${'$'}(stat -c '%u' "${'$'}DATA" 2>/dev/null)" = "${'$'}UID_SAVED" ] || fail
+                  STAGE=retained_data
+                  [ -d "${'$'}DATA" ] && [ "${'$'}(stat -c '%u' "${'$'}DATA")" = "${'$'}UID_SAVED" ] || fail
+                  STAGE=absent_receipt
                   save_receipt
                   printf '%s\n' "${'$'}VALUE"
                   exit 0
                 fi
+                STAGE=manager_data
                 [ -d "${'$'}DATA" ] || fail
-                UID_SAVED=${'$'}(stat -c '%u' "${'$'}DATA" 2>/dev/null) || fail
+                UID_SAVED=${'$'}(stat -c '%u' "${'$'}DATA") || fail
                 case "${'$'}UID_SAVED" in ''|*[!0-9]*) fail ;; esac
                 [ "${'$'}UID_SAVED" -ge 10000 ] && [ "${'$'}UID_SAVED" -lt 100000 ] || fail
                 VALUE='$MARKER PREPARED uid='"${'$'}UID_SAVED"' data=retained'
+                STAGE=prepared_receipt
                 save_receipt
-                RESULT=${'$'}(pm uninstall -k '$PACKAGE' 2>&1) || fail
+                STAGE=pm_uninstall
+                RESULT=${'$'}(pm uninstall -k '$PACKAGE' 2>&1)
+                CODE=${'$'}?
+                printf '%s\n' "${'$'}RESULT"
+                [ "${'$'}CODE" -eq 0 ] || fail "${'$'}CODE"
+                STAGE=pm_uninstall_reply
                 printf '%s\n' "${'$'}RESULT" | grep -qx 'Success' || fail
-                PACKAGES=${'$'}(pm list packages --user 0 '$PACKAGE' 2>/dev/null) || fail
+                STAGE=package_readback
+                PACKAGES=${'$'}(pm list packages --user 0 '$PACKAGE' 2>&1) || { CODE=${'$'}?; printf '%s\n' "${'$'}PACKAGES"; fail "${'$'}CODE"; }
                 if printf '%s\n' "${'$'}PACKAGES" | grep -qx 'package:$PACKAGE'; then fail; fi
-                [ -d "${'$'}DATA" ] && [ "${'$'}(stat -c '%u' "${'$'}DATA" 2>/dev/null)" = "${'$'}UID_SAVED" ] || fail
+                STAGE=retained_data
+                [ -d "${'$'}DATA" ] && [ "${'$'}(stat -c '%u' "${'$'}DATA")" = "${'$'}UID_SAVED" ] || fail
                 VALUE='$MARKER ABSENT uid='"${'$'}UID_SAVED"' data=retained'
+                STAGE=absent_receipt
                 save_receipt
                 printf '%s\n' "${'$'}VALUE"
             """.trimIndent()
