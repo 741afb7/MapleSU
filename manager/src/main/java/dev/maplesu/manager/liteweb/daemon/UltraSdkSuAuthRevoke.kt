@@ -32,11 +32,14 @@ class UltraSdkSuAuthRevoke(
             // The durable revoke and its full-UID mirror/readback are one existing
             // authority flow. A user-0 package projection cannot verify other users.
             val revoked = DaemonBootSuperuserAuthority.production(shell, recoveryRoot, managerPackage, sdk.client)
-                ?.setAllowed(hostPackage, false) == true
-            if (revoked) DaemonRevokeResult(true, detail = "authority=revoked;mirror=verified;id=${sdk.source}")
-            else DaemonRevokeResult(false, LiteWebUnhideCodes.SU_AUTH_REVOKE_FAILED, "authority_sync_pending")
+                ?.setAllowedDetailed(hostPackage, false)
+            if (revoked?.ok == true) DaemonRevokeResult(true,
+                detail = "authority=revoked;mirror=verified;id=${sdk.source};${revoked.detail}")
+            else DaemonRevokeResult(false, LiteWebUnhideCodes.SU_AUTH_REVOKE_FAILED,
+                "authority_sync_pending;${revoked?.detail ?: "authority_unavailable"}")
         }.getOrElse {
-            DaemonRevokeResult(false, LiteWebUnhideCodes.SU_AUTH_REVOKE_FAILED, it.javaClass.simpleName)
+            DaemonRevokeResult(false, LiteWebUnhideCodes.SU_AUTH_REVOKE_FAILED,
+                "${it.javaClass.simpleName}: ${it.message.orEmpty()}")
         }
     }
 }

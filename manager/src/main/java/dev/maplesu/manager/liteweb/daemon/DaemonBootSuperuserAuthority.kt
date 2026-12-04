@@ -17,6 +17,7 @@ internal class DaemonBootSuperuserAuthority(
     private val identityOf: (Int) -> ApplicationIdentity?,
     private val uidOfPackage: (String) -> Int?,
     private val mirror: SuperuserMirror,
+    private val mirrorForTarget: (Int) -> SuperuserMirror = { mirror },
 ) {
     private fun snapshot(): AuthorizationSnapshot? = runCatching {
         val wire = execute("snapshot", emptyList()).substringAfter("wire=", "").substringBefore(' ')
@@ -27,45 +28,78 @@ internal class DaemonBootSuperuserAuthority(
         val current = snapshot() ?: return null
         val last = current.appliedOf(mirror.backend)
         if (mirror !is NoSuperuserMirror &&
-            (current.pendingApply() || last == null || !last.ok || last.rev != current.rev) && !sync(current)) return null
+            (current.pendingApply() || last == null || !last.ok || last.rev != current.rev) && !sync(current).ok) return null
         return current.grants.values.filter { record ->
             ManagerSuperuserPolicy.decide(current, record.uid, identityOf(record.uid)).allowed
         }.flatMap { it.members.keys }.toSet()
     }
 
-    fun setAllowed(packageName: String, allowed: Boolean): Boolean = runCatching {
-        val before = snapshot() ?: return false
-        val installedUid = uidOfPackage(packageName)
-        val targets = if (allowed) {
-            val uid = installedUid ?: return false
-            if (identityOf(uid)?.members?.containsKey(packageName) != true) return false
-            listOf(uid)
-        } else {
-            (listOfNotNull(installedUid) +
-                before.grants.values.filter { packageName in it.members }.map { it.uid } +
-                before.tombs.filter { it.packageName == packageName }.map { it.uid }).distinct()
-        }
-        var current = before
-        for (uid in targets) {
-            val result = SuperuserControl.parseOutcome(execute(if (allowed) "grant" else "revoke", listOf(uid.toString())))
-            if (!result.ok) return false
-            current = snapshot() ?: return false
-            if (current.rev != result.rev) return false
-            if (allowed) {
-                if (!ManagerSuperuserPolicy.decide(current, uid, identityOf(uid)).allowed) return false
-            } else if (current.grantOf(uid) != null && !current.revoked(uid)) return false
-        }
-        sync(current)
-    }.getOrDefault(false)
+    fun setAllowed(packageName: String, allowed: Boolean): Boolean = setAllowedDetailed(packageName, allowed).ok
 
-    private fun sync(current: AuthorizationSnapshot): Boolean = runCatching {
-        val outcome = runCatching { mirror.apply(current) }
-            .getOrElse { MirrorOutcome.failure(it.javaClass.simpleName) }
-        val reply = execute("mark-applied", listOf(mirror.backend, current.rev.toString(), if (outcome.ok) "1" else "0",
-            Base64.getEncoder().encodeToString(outcome.detail.toByteArray(Charsets.UTF_8))))
-        val recorded = SuperuserControl.parseOutcome(reply)
-        outcome.ok && recorded.ok && !recorded.pendingApply && recorded.rev == current.rev
-    }.getOrDefault(false)
+    fun setAllowedDetailed(packageName: String, allowed: Boolean): MirrorOutcome {
+        val receipts = mutableListOf<String>()
+        fun failed(detail: String) = MirrorOutcome.failure((receipts + detail).joinToString("; "))
+        return runCatching {
+            val before = snapshot() ?: return MirrorOutcome.failure("AUTHORITY_UNREADABLE")
+            val installedUid = uidOfPackage(packageName)
+            val targets = if (allowed) {
+                val uid = installedUid ?: return MirrorOutcome.failure("AUTHORITY_TARGET_UID_UNAVAILABLE")
+                if (identityOf(uid)?.members?.containsKey(packageName) != true)
+                    return MirrorOutcome.failure("AUTHORITY_TARGET_IDENTITY_MISMATCH")
+                listOf(uid)
+            } else {
+                (listOfNotNull(installedUid) +
+                    before.grants.values.filter { packageName in it.members }.map { it.uid } +
+                    before.tombs.filter { it.packageName == packageName }.map { it.uid }).distinct()
+            }
+            var current = before
+            var applied = MirrorOutcome.success()
+            for (uid in targets) {
+                val reply = execute(if (allowed) "grant" else "revoke", listOf(uid.toString()))
+                receipts += "uid=$uid authorityReceipt=$reply"
+                val result = SuperuserControl.parseOutcome(reply)
+                if (!result.ok) return failed("AUTHORITY_DECISION_FAILED")
+                current = snapshot() ?: return failed("AUTHORITY_READBACK_UNREADABLE")
+                if (current.rev != result.rev) return failed("AUTHORITY_REVISION_CHANGED expected=${result.rev} observed=${current.rev}")
+                if (allowed) {
+                    if (!ManagerSuperuserPolicy.decide(current, uid, identityOf(uid)).allowed)
+                        return failed("AUTHORITY_GRANT_READBACK_MISMATCH uid=$uid")
+                } else if (current.grantOf(uid) != null && !current.revoked(uid)) {
+                    return failed("AUTHORITY_REVOKE_READBACK_MISMATCH uid=$uid")
+                }
+                applied = sync(current, uid)
+                receipts += applied.detail
+                if (!applied.ok) return failed("AUTHORITY_TARGET_SYNC_FAILED uid=$uid")
+            }
+            if (targets.isEmpty()) sync(current) else applied.copy(detail = receipts.joinToString("; "))
+        }.getOrElse { failed("${it.javaClass.simpleName}: ${it.message.orEmpty()}") }
+    }
+
+    private fun sync(current: AuthorizationSnapshot, targetUid: Int? = null): MirrorOutcome {
+        val receipts = mutableListOf<String>()
+        return runCatching {
+            val selected = targetUid?.let(mirrorForTarget) ?: mirror
+            val mirrored = runCatching { selected.apply(current) }
+                .getOrElse { MirrorOutcome.failure("${it.javaClass.simpleName}: ${it.message.orEmpty()}") }
+            val outcome = SuperuserControl.targetMirrorWatermark(current, selected.backend, targetUid, current.rev, mirrored)
+            val args = mutableListOf(selected.backend, current.rev.toString(), if (outcome.globalApplied) "1" else "0",
+                Base64.getEncoder().encodeToString(outcome.detail.toByteArray(Charsets.UTF_8)))
+            if (targetUid != null) {
+                args += listOf(targetUid.toString(), SuperuserTargetReceipt.revision(current, targetUid).toString(),
+                    if (outcome.ok) "1" else "0")
+            }
+            receipts += "targetUid=$targetUid globalPending=${!outcome.globalApplied}; ${outcome.detail}"
+            val reply = execute("mark-applied", args)
+            receipts += "markReceipt=$reply"
+            val recorded = SuperuserControl.parseOutcome(reply)
+            val detail = receipts.joinToString("; ")
+            if (outcome.ok && recorded.ok && recorded.code == null && recorded.rev == current.rev &&
+                recorded.pendingApply == !outcome.globalApplied) outcome.copy(detail = detail)
+            else MirrorOutcome.failure(detail)
+        }.getOrElse {
+            MirrorOutcome.failure((receipts + "${it.javaClass.simpleName}: ${it.message.orEmpty()}").joinToString("; "))
+        }
+    }
 
     companion object {
         fun production(shell: DaemonShell, root: String, managerPackage: String, client: UltraRuntimeClient): DaemonBootSuperuserAuthority? {
@@ -80,7 +114,7 @@ internal class DaemonBootSuperuserAuthority(
                 val result = shell.run("pm list packages -U --user all")
                 if (result.code == 0) DaemonSuPackageCatalog.parse(result.output) else null
             }
-            val mirror = UltraAllowlistMirror(object : UltraAllowlistPort {
+            val port = object : UltraAllowlistPort {
                 override val supportsUidProfiles: Boolean = true
                 private var observedIdentities: Map<Int, ApplicationIdentity>? = null
                 override fun beginIdentityRead(revision: Long): Boolean {
@@ -116,7 +150,8 @@ internal class DaemonBootSuperuserAuthority(
                 }
                 override fun setAllowed(packageName: String, allowed: Boolean): UltraAuthorizationAttempt =
                     UltraAuthorizationAttempt.from(if (allowed) client.addSuAuth(packageName) else client.removeSuAuth(packageName))
-            }, setOf(managerPackage, "android", "com.android.shell"))
+            }
+            val protectedPackages = setOf(managerPackage, "android", "com.android.shell")
             return DaemonBootSuperuserAuthority(
                 execute = ::execute,
                 identityOf = identities::read,
@@ -125,7 +160,8 @@ internal class DaemonBootSuperuserAuthority(
                     if (result.code != 0) null else DaemonSuPackageCatalog.parse(result.output)
                         ?.filter { it.packageName == pkg }?.singleOrNull()?.uid
                 },
-                mirror = mirror,
+                mirror = UltraAllowlistMirror(port, protectedPackages),
+                mirrorForTarget = { UltraAllowlistMirror(port, protectedPackages, targetUid = it) },
             )
         }
     }
