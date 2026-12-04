@@ -21,8 +21,16 @@ import dev.maplesu.manager.recovery.RecoveryRestoreService
 import dev.maplesu.manager.recovery.RecoveryCleanupResult
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.File
+import java.io.FileOutputStream
 import java.net.InetAddress
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 
@@ -452,6 +460,45 @@ object LiteWebDaemonRestore {
     }
     private const val COMPLETION_GRACE_MILLIS = 120_000L
 
+    private fun sdkRunner(phase: String): RecoveryCommandRunner {
+        val access = DaemonUltraSdkAccess(DaemonRuntimeShell)
+        val receipts = mutableListOf<JsonObject>()
+        return RecoveryCommandRunner { script ->
+            val result = PageReadDeadline.onWorker(PageReadDeadline.limitNanos(60_000L)) {
+                when (val opened = access.open()) {
+                    is DaemonUltraSdkResult.Ready -> UltraEnvRootRunner(opened.client).run(script)
+                    is DaemonUltraSdkResult.Unavailable -> RecoveryCommandResult(
+                        -1, "", "${opened.code};${opened.detail}", notSubmitted = true,
+                    )
+                }
+            }
+            val saved = runCatching {
+                receipts += buildJsonObject {
+                    put("code", result.code)
+                    put("output", result.output)
+                    put("detail", result.detail)
+                    put("notSubmitted", result.notSubmitted)
+                    result.nativeReceipt?.let { put("nativeReceipt", it) }
+                }
+                val directory = File(RecoveryPaths.DIR).toPath()
+                val temp = Files.createTempFile(directory, ".manager-restore-$phase-", ".tmp",
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+                try {
+                    FileOutputStream(temp.toFile()).use { output ->
+                        output.write(JsonArray(receipts.toList()).toString().toByteArray(Charsets.UTF_8))
+                        output.fd.sync()
+                    }
+                    Files.move(temp, directory.resolve("manager-restore-$phase-commands.json"),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                } finally {
+                    Files.deleteIfExists(temp)
+                }
+            }
+            if (saved.isFailure) runCatching { System.err.println("MAPLESU_RESTORE receipt_save_failed") }
+            result
+        }
+    }
+
     fun status(): DaemonResponse {
         val report = progress.status()
         return DaemonResponse(200, json.encodeToString(RecoveryRestoreReport.serializer(), report),
@@ -463,18 +510,20 @@ object LiteWebDaemonRestore {
         if (LiteWebDaemonConfig.load()?.workMode != "LITE") {
             return DaemonResponse(409, """{"ok":false,"code":"RECOVERY_MODE_UNVERIFIED"}""")
         }
+        val runner = sdkRunner("confirm")
+        val shell = DaemonShell { script -> runner.run(script).let { DaemonShellResult(it.code, it.output) } }
         val details = mutableListOf<String>()
         val result = handover.confirm(nonce,
             managerReady = {
-                val probe = RuntimeRecoveryCommandRunner.run(
+                val probe = runner.run(
                     "pm path 'dev.maplesu.manager' && " +
                         "[ \"\$(cat '${RecoveryPaths.HIDDEN_STATE}' 2>/dev/null)\" = 0 ]",
                 )
                 probe.code == 0 && probe.output.lineSequence().any { it.startsWith("package:/data/app/") }
             },
             finalize = {
-                val unhide = DaemonParasiteUnhide(DaemonRuntimeShell,
-                    DaemonLiteHiddenPort(RecoveryPaths.HIDDEN_STATE), UltraSdkSuAuthRevoke(DaemonRuntimeShell),
+                val unhide = DaemonParasiteUnhide(shell,
+                    DaemonLiteHiddenPort(RecoveryPaths.HIDDEN_STATE), UltraSdkSuAuthRevoke(shell),
                     selfStop = { true }, clearIdentityOnSuccess = false)
                 val restored = unhide.deactivate()
                 details += restored.mapNotNull { step ->
@@ -504,7 +553,7 @@ object LiteWebDaemonRestore {
         return DaemonResponse(200, json.encodeToString(RecoveryRestoreReport.serializer(),
             report),
             afterResponse = if (result.ok) ({
-                DaemonRuntimeShell.run(dev.maplesu.manager.litehidden.RecoveryIdentityScripts.remove())
+                shell.run(dev.maplesu.manager.litehidden.RecoveryIdentityScripts.remove())
             }) else null,
         )
     }
@@ -533,10 +582,12 @@ object LiteWebDaemonRestore {
     @Synchronized
     private fun restore(mode: String?): RecoveryRestoreReport {
         val bundle = RecoveryBundle(LocalRecoveryFs(), locationPolicy = { true })
+        val runner = if (mode == "LITE") sdkRunner("install") else RuntimeRecoveryCommandRunner
+        val shell = DaemonShell { script -> runner.run(script).let { DaemonShellResult(it.code, it.output) } }
         val unhide = if (mode == "LITE") DaemonParasiteUnhide(
-            shell = DaemonRuntimeShell,
+            shell = shell,
             hiddenState = DaemonLiteHiddenPort(RecoveryPaths.HIDDEN_STATE),
-            revokeSuAuth = UltraSdkSuAuthRevoke(DaemonRuntimeShell),
+            revokeSuAuth = UltraSdkSuAuthRevoke(shell),
             selfStop = { true },
             clearIdentityOnSuccess = false,
         ) else null
@@ -545,7 +596,7 @@ object LiteWebDaemonRestore {
             uninstall = { """{"ok":false}""" },
         ) else null
         val service = RecoveryRestoreService(
-            bundle, RuntimeRecoveryCommandRunner,
+            bundle, runner,
             cleanup = {
                 if (normal != null) normal.restoreKernel()
                 else {

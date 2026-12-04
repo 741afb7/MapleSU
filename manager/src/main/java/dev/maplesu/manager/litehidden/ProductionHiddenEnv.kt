@@ -37,7 +37,7 @@ import java.util.Base64
  */
 object ProductionHiddenEnv {
 
-    fun create(context: Context): HiddenModeBackend? = runCatching {
+    fun create(context: Context, isCurrent: () -> Boolean = { true }): HiddenModeBackend? = runCatching {
         val app = context.applicationContext
         val apkPath = app.applicationInfo?.sourceDir?.takeIf { it.isNotBlank() } ?: return null
         val versionCode = runCatching {
@@ -47,14 +47,16 @@ object ProductionHiddenEnv {
         // 没有 loader（未打包/未解压）→ 注入必然失败，先 fail-closed，不把用户带进半隐藏。
         if (!loaderPath.isFile || loaderPath.length() <= 0L) return null
 
-        val ultraClient = UltraSdkCredentials.client(app)
+        val ultraClient = UltraSdkCredentials.client(app, isCurrent)
         val ultraSdkRoot = UltraEnvRootRunner(ultraClient)
         val routerRoot = RouterRootRunner(app)
         // Stop, activity launch and loader readiness share the same 60s budget as the SDK route.
         val hiddenHook = HookRootExecutor.production(app, timeoutMillis = 60_000)
         val rootReceipts = mutableListOf<RecoveryCommandResult>()
         val ultraRoot = HiddenRootRunner { script ->
-            val receipt = if (hiddenHook.available()) {
+            val receipt = if (!isCurrent()) {
+                RecoveryCommandResult(-1, "", "SDK_IDENTITY_SCOPE_CHANGED", notSubmitted = true)
+            } else if (hiddenHook.available()) {
                 val result = hiddenHook.run(script)
                 RecoveryCommandResult(result.code, result.output.ifEmpty { result.detail })
             } else ultraSdkRoot.run(script)
@@ -88,7 +90,7 @@ object ProductionHiddenEnv {
         val ultraDeps = HiddenModeDeps(
             mode = WorkMode.LITE,
             root = ultraRoot,
-            suAuth = UltraEnvSuAuth(app),
+            suAuth = UltraEnvSuAuth(app, isCurrent),
             state = RootFileHiddenState(ultraRoot),
             identity = identity,
             prepareBoot = {
@@ -288,8 +290,9 @@ class UltraEnvSuAuth internal constructor(
     private val read: (String) -> Boolean?,
     private val write: (String, Boolean) -> Boolean,
 ) : HiddenSuAuth {
-    constructor(context: Context) : this(
+    constructor(context: Context, isCurrent: () -> Boolean = { true }) : this(
         read = { pkg ->
+            check(isCurrent()) { "SDK_IDENTITY_SCOPE_CHANGED" }
             if (ManagerAuthorizations.usesManagerAuthority(context)) {
                 val uid = runCatching { context.packageManager.getApplicationInfo(pkg, 0).uid }.getOrNull()
                 if (uid == null) null else {
@@ -316,6 +319,7 @@ class UltraEnvSuAuth internal constructor(
             } else if (UltraAuthorization.refresh(context)) UltraAuthorization.isGranted(pkg) else null
         },
         write = { pkg, allow ->
+            check(isCurrent()) { "SDK_IDENTITY_SCOPE_CHANGED" }
             if (ManagerAuthorizations.usesManagerAuthority(context)) {
                 val uid = runCatching { context.packageManager.getApplicationInfo(pkg, 0).uid }.getOrNull()
                 if (uid == null) false
