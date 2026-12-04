@@ -27,6 +27,11 @@
 #include "su_nonroot_transition_work.h"
 #include "su_exec_session.h"
 #include "boot_events.h"
+#if defined(MSU_LEGACY_RAW_OWNER)
+#include "native_legacy_raw_owner.h"
+static u64 msu_resident_raw_generation;
+static const struct msu_resident_slot *msu_resident_raw_slot;
+#endif
 static bool msu_resident_raw_targets_bound;
 static bool msu_resident_boot_events_stopped;
 #endif
@@ -102,6 +107,9 @@ int msu_manager_resident_init(const struct msu_resident_config *config)
     if (!msu_runtime_layout_ready()) return -EPROTO;
     if (!msu_resident_sleepable()) return -EWOULDBLOCK;
     if (!config || host.initialized) return -EINVAL;
+#if defined(MSU_LEGACY_RAW_OWNER)
+    if (config->version != 3) return -EOPNOTSUPP;
+#endif
     if (config->version == 1) {
         image = config->image;
         append = config->append;
@@ -150,6 +158,24 @@ int msu_manager_resident_init(const struct msu_resident_config *config)
         const struct msu_resident_config_v3 *config3 = (const void *)config;
         error = msu_resident_retirement_prepare(config3);
         if (error) return error;
+#if defined(MSU_LEGACY_RAW_OWNER)
+        /* Keep the external retry owner before publishing any tree/checker
+         * entry. Every subsequent startup failure can then drain the same
+         * allocation without leaving a published owner in a freed mapping. */
+        error = msu_legacy_raw_publish_mapping(image, config3->memory,
+            config3->allocation_bytes, (u64)(unsigned long)config3->slot);
+        if (error) {
+            /* Nothing was published and this job has never been queued.
+             * Retire synchronously: a foreign work callback must not call
+             * back into an allocation that has no registered CFI owner. */
+            void *retire = (void *)(unsigned long)config3->slot->reserved[0];
+            config3->slot->reserved[0] = 0;
+            kfree(retire);
+            return error;
+        }
+        msu_resident_raw_generation = (u64)(unsigned long)config3->slot;
+        msu_resident_raw_slot = config3->slot;
+#endif
 #ifdef MSU_RAW_RESIDENT_LOOKUP
         error = msu_su_nonroot_work_bind_boot_resident(config3->slot,
             config3->memory, config3->allocation_bytes);
@@ -293,9 +319,28 @@ int msu_manager_resident_helper_metadata(u32 principal_uid, u32 epoch,
 int msu_manager_resident_discard(void)
 {
     int error = 0;
+#if defined(MSU_LEGACY_RAW_OWNER)
+    /* All native side effects follow successful raw-owner publication.
+     * Failed parameter/layout/job/publish stages leave nothing to drain;
+     * their original error remains with the Image loader's initiating call. */
+    if (!READ_ONCE(msu_resident_raw_generation)) return 0;
+#endif
     if (!msu_runtime_layout_ready()) return -EPROTO;
     if (!msu_resident_sleepable()) return -EWOULDBLOCK;
     if (!mutex_trylock(&msu_resident_discard_mutex)) return -EINPROGRESS;
+#if defined(MSU_LEGACY_RAW_OWNER)
+    /* READY retains all callback return paths until reboot. This discard is
+     * only the failed-startup/quarantine path owned by the Image loader. */
+    if (msu_resident_raw_slot &&
+        smp_load_acquire(&msu_resident_raw_slot->state) == MSU_RESIDENT_READY) {
+        error = -EBUSY;
+        goto out;
+    }
+    if (msu_resident_raw_generation) {
+        error = msu_legacy_raw_begin_close(msu_resident_raw_generation);
+        if (error) goto out;
+    }
+#endif
 #ifdef MSU_RAW_RESIDENT_LOOKUP
     if (!msu_resident_boot_events_stopped) {
         error = msu_boot_events_stop();
@@ -331,6 +376,10 @@ int msu_manager_resident_discard(void)
         memset(&host, 0, sizeof(host));
         ++msu_resident_discard_stage;
     }
+#if defined(MSU_LEGACY_RAW_OWNER)
+    if (msu_resident_discard_stage == 5 && msu_resident_raw_generation)
+        error = msu_legacy_raw_withdraw(msu_resident_raw_generation);
+#endif
 out:
     mutex_unlock(&msu_resident_discard_mutex);
     return error;
@@ -664,6 +713,9 @@ int msu_manager_resident_dispatch(const char *name)
     if (!msu_runtime_layout_ready()) return -EPROTO;
     if (!msu_resident_sleepable()) return -EWOULDBLOCK;
     if (!host.initialized || !name) return 0;
+#if defined(MSU_LEGACY_RAW_OWNER)
+    if (msu_legacy_raw_ready()) return -ESHUTDOWN;
+#endif
     if (strncmp(name, MAPLESU_OWNER_ENVELOPE_PREFIX, MAPLESU_OWNER_ENVELOPE_PREFIX_BYTES))
         return msu_manager_claim_entry(&host.legacy, name);
     if (strnlen(name, 86) != 84) return -EINVAL;

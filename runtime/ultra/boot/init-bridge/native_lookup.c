@@ -9,7 +9,9 @@
 #include <linux/uaccess.h>
 #include "native_cfi.h"
 #include "native_lookup.h"
-#if MSU_INIT_BRIDGE_CFI_LEGACY && defined(MODULE)
+#if MSU_INIT_BRIDGE_CFI_LEGACY && defined(MSU_LEGACY_RAW_OWNER)
+#include "native_legacy_raw_owner.h"
+#elif MSU_INIT_BRIDGE_CFI_LEGACY && defined(MODULE)
 #include "native_legacy_cfi.h"
 #endif
 
@@ -58,7 +60,10 @@ int msu_init_bridge_resolve_cfi(const char *name, const void *prototype,
 
     if (!name || !prototype || !address) return -EINVAL;
 #if MSU_INIT_BRIDGE_CFI_LEGACY
-#if defined(MODULE)
+#if defined(MSU_LEGACY_RAW_OWNER)
+    if (!msu_legacy_raw_text(prototype, sizeof(u32))) return -ESTALE;
+    return msu_legacy_raw_resolve_entry(READ_ONCE(native_lookup), name, address);
+#elif defined(MODULE)
     /* Canonical identity is established here. Each actual typed import call
      * retains compiler-generated legacy CFI; a void* prototype is no type ID. */
     if (!msu_legacy_module_text(prototype, sizeof(u32))) return -ESTALE;
@@ -81,6 +86,7 @@ int msu_init_bridge_resolve_cfi(const char *name, const void *prototype,
 #endif
 }
 
+#if !MSU_INIT_BRIDGE_CFI_LEGACY || !defined(MSU_LEGACY_RAW_OWNER)
 static noinline int native_size_prototype(unsigned long address,
     unsigned long *bytes, unsigned long *offset)
 {
@@ -89,23 +95,32 @@ static noinline int native_size_prototype(unsigned long address,
 }
 _Static_assert(__builtin_types_compatible_p(typeof(&native_size_prototype),
     typeof(&kallsyms_lookup_size_offset)), "target symbol size prototype");
+#endif
 
 int msu_init_bridge_lookup_size(const char *name, unsigned long *address,
     unsigned long *bytes)
 {
+    unsigned long entry, size = 0, offset = 0;
+#if !MSU_INIT_BRIDGE_CFI_LEGACY || !defined(MSU_LEGACY_RAW_OWNER)
     typeof(&kallsyms_lookup_size_offset) size_of;
-    unsigned long entry, function, size = 0, offset = 0;
+    unsigned long function;
     int error;
+#endif
 
     if (!name || !*name || !address || !bytes) return -EINVAL;
     entry = msu_init_bridge_lookup(name);
     if (!entry) return -ENOENT;
+#if MSU_INIT_BRIDGE_CFI_LEGACY && defined(MSU_LEGACY_RAW_OWNER)
+    if (!msu_legacy_raw_lookup_size_offset(entry, &size, &offset) ||
+        offset || !size || size > ~0UL - entry) return -EOPNOTSUPP;
+#else
     error = msu_init_bridge_resolve_cfi("kallsyms_lookup_size_offset",
         (void *)native_size_prototype, &function);
     if (error) return error;
     size_of = (typeof(size_of))function;
     if (!size_of(entry, &size, &offset) || offset || !size || size > ~0UL - entry)
         return -EOPNOTSUPP;
+#endif
     *address = entry; *bytes = size;
     return 0;
 }
@@ -133,12 +148,16 @@ static unsigned long native_symbol_entry(unsigned long address)
 int msu_init_bridge_lookup_init(void)
 {
 #if MSU_INIT_BRIDGE_CFI_LEGACY
-#if defined(MODULE)
+#if defined(MSU_LEGACY_RAW_OWNER) || defined(MODULE)
     typeof(native_lookup) lookup;
     int error;
 
     if (READ_ONCE(native_lookup)) return -EALREADY;
+#if defined(MSU_LEGACY_RAW_OWNER)
+    error = msu_legacy_raw_bootstrap_lookup(&lookup);
+#else
     error = msu_legacy_bootstrap_lookup(&lookup);
+#endif
     if (error) return error;
     WRITE_ONCE(native_lookup, lookup);
     return 0;
