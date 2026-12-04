@@ -244,6 +244,7 @@ private fun GroupsPanel(
         title = stringResource(R.string.profile_groups),
         summary = tag,
         onClick = {
+            currentSelection.value = selected.toSet()
             showDialog.value = true
         }
     )
@@ -350,6 +351,7 @@ private fun RootProfileFlagPanel(
         title = stringResource(R.string.profile_flags),
         summary = tag,
         onClick = {
+            currentSelection.value = selected.toSet()
             showDialog.value = true
         }
     )
@@ -436,6 +438,7 @@ private fun CapsPanel(
         title = stringResource(R.string.profile_capabilities),
         summary = tag,
         onClick = {
+            currentSelection.value = selected.toSet()
             showDialog.value = true
         }
     )
@@ -541,6 +544,10 @@ private fun SELinuxPanel(
         enabled = enabled,
         title = stringResource(R.string.profile_selinux_context),
         summary = profile.context,
-        onClick = { showDialog.value = true }
+        onClick = {
+            domain = profile.context
+            rules = profile.rules
+            showDialog.value = true
+        }
     )
 }
