@@ -11,6 +11,7 @@ internal class HookAppListSnapshot private constructor(
     private val identities: Map<Int, ApplicationIdentity?>,
 ) {
     val pendingApply: Boolean get() = authority.pendingApply()
+    val authorityEnabled: Boolean get() = authority.enabled
 
     // Keep a stored grant visible while the master switch is off. Execution still uses
     // ManagerSuperuserPolicy, including its switch, tombstone and live identity checks.

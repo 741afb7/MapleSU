@@ -231,11 +231,15 @@ class SuperUserViewModel(
     private suspend fun readSuEnabled(
         mode: WorkMode?,
         delivery: ManagerAuthorizations.CurrentDeliveryRead?,
+        suReadRevision: Long,
     ): Pair<Long, Boolean?> {
         val revision = suStateRevision.get()
         val enabled = withContext(Dispatchers.IO) {
             PageReadDeadline.onWorker(PageReadDeadline.limitNanos(5_000L)) {
-                if (mode == WorkMode.LITE && UltraEnvironmentProbe.usesUltraBackend(ksuApp) &&
+                if (mode == WorkMode.LITE && ManagerAuthorizations.usesManagerAuthority(ksuApp) &&
+                    suReadRevision == revision && delivery?.isCurrent() == true && delivery.authorityEnabled != null) {
+                    delivery.authorityEnabled
+                } else if (mode == WorkMode.LITE && UltraEnvironmentProbe.usesUltraBackend(ksuApp) &&
                     !ManagerAuthorizations.usesManagerAuthority(ksuApp)) {
                     // The page already obtained this current UID/entry result. Missing proof is
                     // unknown, rather than a disabled global switch or another environment read.
@@ -623,6 +627,7 @@ class SuperUserViewModel(
             if (BuildConfig.DEBUG) Log.i("MapleSUStartup", "superusers_fetch begin")
             _uiState.update { it.copy(isRefreshing = true, error = null) }
 
+            val suReadRevision = suStateRevision.get()
             repo.getAppList().onSuccess { (newApps, ids) ->
                 val delivery = newApps.firstNotNullOfOrNull { it.currentDeliveryRead }
                 val deliveryError = deliveryFailure(delivery)
@@ -633,7 +638,7 @@ class SuperUserViewModel(
                     cached to withSuStates(visible, delivery)
                 }
 
-                val (suRevision, enabled) = readSuEnabled(mode, delivery)
+                val (suRevision, enabled) = readSuEnabled(mode, delivery, suReadRevision)
                 val visible = projectVisibleApps(grouped)
                 currentCoroutineContext().ensureActive()
                 if (!currentListRequest(mode, revision, activation)) {
@@ -698,6 +703,7 @@ class SuperUserViewModel(
             val currentApps = apps
             if (currentApps.isEmpty()) return
 
+            val suReadRevision = suStateRevision.get()
             repo.refreshProfiles(currentApps).onSuccess { updatedApps ->
                 val delivery = updatedApps.firstNotNullOfOrNull { it.currentDeliveryRead }
                 val deliveryError = deliveryFailure(delivery)
@@ -717,7 +723,7 @@ class SuperUserViewModel(
                     }
                     cached to withSuStates(result, delivery)
                 }
-                val (suRevision, enabled) = readSuEnabled(mode, delivery)
+                val (suRevision, enabled) = readSuEnabled(mode, delivery, suReadRevision)
                 val visible = projectVisibleApps(grouped, resort)
                 currentCoroutineContext().ensureActive()
                 if (!currentListRequest(mode, revision, activation)) {

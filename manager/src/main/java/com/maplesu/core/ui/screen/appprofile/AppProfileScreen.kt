@@ -65,6 +65,7 @@ internal data class AppProfileObservation(
     val code: String? = null,
     val detail: String = "",
     val entryConfirmed: Boolean? = null,
+    val authorityEnabled: Boolean? = null,
 ) {
     val readFailed: Boolean get() = profile == null || code != SuCodes.SU_AUTH_APPLY_PENDING &&
         (deliveryConfirmed == false || code != null)
@@ -108,7 +109,8 @@ private fun readProfileObservation(
             stateFor(context, packageName, granted, stale)
         }
     }
-    return AppProfileObservation(profile, state, read.deliveryConfirmed, read.code, read.detail, read.entryConfirmed)
+    return AppProfileObservation(profile, state, read.deliveryConfirmed, read.code, read.detail, read.entryConfirmed,
+        read.authorityEnabled)
 }
 
 private fun captureProfileScope(context: Context): () -> Boolean {
@@ -170,7 +172,8 @@ internal fun performAppProfileWrite(
         progress.observed = readProfileObservation(context, profileToSave.name, profileToSave.currentUid,
             special, requestedMode, operation)
         operation.ensureActive()
-        if (progress.written?.succeeded == true && profileToSave.allowSu) progress.enabled = Natives.isSuEnabled()
+        if (current() && progress.written?.succeeded == true && profileToSave.allowSu)
+            progress.enabled = progress.observed?.authorityEnabled ?: Natives.isSuEnabled()
     }
 }
 

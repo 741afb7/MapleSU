@@ -237,9 +237,7 @@ class SuperUserRepositoryImpl : SuperUserRepository {
     /** Hook publishes a restricted SU endpoint; application discovery uses PackageManager. */
     private suspend fun loadHookAppList(): Pair<List<AppInfo>, List<Int>> {
         val (grants, delivery) = PageReadDeadline.onWorker(PageReadDeadline.limitNanos(5_000L)) {
-            val grants = readHookSnapshot()
-            grants to if (HookRootExecutor.production(ksuApp).available()) null
-                else ManagerAuthorizations.currentDeliveryRead(ksuApp)
+            readHookPageSnapshot()
         }
         val scan = currentCoroutineContext()
         val activation = ModeRuntime.activation
@@ -259,11 +257,23 @@ class SuperUserRepositoryImpl : SuperUserRepository {
         return apps to listOf(ksuApp.applicationInfo.uid / 100_000)
     }
 
-    private fun readHookSnapshot(): HookAppListSnapshot {
+    private fun readHookPageSnapshot(): Pair<HookAppListSnapshot, ManagerAuthorizations.CurrentDeliveryRead?> {
+        val hookBackend = HookRootExecutor.production(ksuApp).available()
+        val scope = if (hookBackend) null else UltraAuthorization.captureScope(ksuApp)
+        val grants = readHookSnapshot(scope)
+        val delivery = when {
+            hookBackend -> null
+            scope != null -> ManagerAuthorizations.currentDeliveryRead(scope, scope.client.suUidProfiles(), grants.authorityEnabled)
+            else -> ManagerAuthorizations.currentDeliveryRead(ksuApp)
+        }
+        return grants to delivery
+    }
+
+    private fun readHookSnapshot(scope: UltraAuthorization.Scope?): HookAppListSnapshot {
         val identities = AndroidApplicationIdentities(ksuApp)
         return HookAppListSnapshot.read(
             snapshot = {
-                val read = SuperuserControl.snapshotDetailed(ksuApp)
+                val read = SuperuserControl.snapshotDetailed(ksuApp, scope)
                 read.snapshot ?: throw HookAuthorityReadException(
                     listOf(read.code ?: "HOOK_AUTHORITY_UNAVAILABLE", read.detail)
                         .filter { it.isNotEmpty() }.joinToString("\n")
@@ -407,9 +417,7 @@ class SuperUserRepositoryImpl : SuperUserRepository {
             if (currentApps.isEmpty()) return@runCatching emptyList()
 
             if (ModeRuntime.active == WorkMode.LITE && dev.maplesu.manager.runtime.authorization.ManagerAuthorizations.usesManagerAuthority(ksuApp)) {
-                val grants = readHookSnapshot()
-                val delivery = if (HookRootExecutor.production(ksuApp).available()) null
-                    else ManagerAuthorizations.currentDeliveryRead(ksuApp)
+                val (grants, delivery) = readHookPageSnapshot()
                 return@runCatching currentApps.map { app ->
                     app.copy(profile = grants.profile(app.profileKey, app.uid),
                         authorizationStale = grants.isStale(app.profileKey, app.uid), authorizationPending = grants.pendingApply)

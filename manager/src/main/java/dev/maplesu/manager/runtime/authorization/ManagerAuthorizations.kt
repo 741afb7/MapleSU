@@ -65,6 +65,7 @@ internal object ManagerAuthorizations {
         val entryConfirmed: Boolean? = null,
         val entryCode: String? = null,
         val entryDetail: String = "",
+        val authorityEnabled: Boolean? = null,
         private val current: () -> Boolean,
     ) {
         fun isCurrent(): Boolean = current()
@@ -97,11 +98,13 @@ internal object ManagerAuthorizations {
 
     /** Reuse the caller's same live UID read, without issuing a second SDK request. */
     internal fun currentDeliveryRead(scope: UltraAuthorization.Scope,
-                                     read: UltraRuntimeClient.SuUidProfilesSnapshot): CurrentDeliveryRead {
+                                     read: UltraRuntimeClient.SuUidProfilesSnapshot,
+                                     authorityEnabled: Boolean? = null): CurrentDeliveryRead {
         val deadline = PageReadDeadline.limitNanos(5_000L)
         if (!read.ok) return CurrentDeliveryRead(read, current = scope.current)
         val completed = scope.current() && deadline - System.nanoTime() > 0L
-        return CurrentDeliveryRead(read, current = { completed && scope.current() })
+        return CurrentDeliveryRead(read, authorityEnabled = authorityEnabled,
+            current = { completed && scope.current() })
     }
 
     /** One fresh read keeps the stored decision separate from its mirror watermark. */
@@ -181,7 +184,7 @@ internal object ManagerAuthorizations {
             snapshot.unresolved.none { it.uid == identity.uid || (it.uid == null && it.packageName in identity.members) }
         if (newDefault && uidRead?.ok == true && uidRead.profiles.none { it.uid == identity.uid } && stillCurrent)
             return Natives.ProfileReadResult(profile, detail = listOfNotNull(currentDetail,
-                current.entryDetail.takeIf { it.isNotEmpty() }).joinToString("\n"))
+                current.entryDetail.takeIf { it.isNotEmpty() }).joinToString("\n"), authorityEnabled = snapshot.enabled)
         val confirmed = applied && runtimeConfirmed && stillCurrent
         val targetRows = uidRead?.profiles?.filter { it.uid == identity.uid }.orEmpty()
         val code = currentCode ?: when {
@@ -205,7 +208,8 @@ internal object ManagerAuthorizations {
                 latest?.detail?.takeIf { !applied && it.isNotEmpty() },
             ).takeUnless { code == null }?.joinToString("; ").orEmpty(),
             entryConfirmed = current?.entryConfirmed?.takeIf { current.isCurrent() }
-                ?: (currentState == State.WIRED).takeIf { currentState != null })
+                ?: (currentState == State.WIRED).takeIf { currentState != null },
+            authorityEnabled = snapshot.enabled.takeIf { stillCurrent })
     }
 
     fun saveProfile(context: Context, profile: Natives.Profile): Boolean =

@@ -169,6 +169,7 @@ object Natives {
         val code: String? = null,
         val detail: String = "",
         val entryConfirmed: Boolean? = null,
+        val authorityEnabled: Boolean? = null,
     )
 
     internal fun getAppProfileFresh(key: String?, uid: Int): Profile? =
