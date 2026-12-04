@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "sdk_build_id": "maplesu-ultra-source-9ee5040dcf89bf16",
-  "sdk_archive_sha256": "9ee5040dcf89bf16b1de384bfbf5f191b7cf975b06aac6c44e92ef907bf85d5e",
-  "helper_sha256": "1d13a7e44a4d467c3cd4821ecdf2b28cf0be59df436ec221ba262f302e95c810",
-  "policy_backend_sha256": "81ba6747f45472b6b4ff6b0994cdcadacdeabe53f99441287445485109cc4f1d",
+  "sdk_build_id": "maplesu-ultra-source-a03a3866802b49df",
+  "sdk_archive_sha256": "a03a3866802b49df6456050fa9e6d8f4e3309657aaaa4d09fd778cf7f68fa1bc",
+  "helper_sha256": "f031da08235687b93187bb960f408c8790001bfed757e5048f93ddd0b9b61f67",
+  "policy_backend_sha256": "6d616594adb416ec22b5515f4869eec584a40bee89af718dfc935e93b40c38a3",
   "files": [
     {
       "path": ".deps/selinux/.circleci/config.yml",
@@ -15252,8 +15252,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/kernel_request/module_base_kernel_request.cpp",
-      "bytes": 147960,
-      "sha256": "4db8b9da8ad4530a1dc52011d5423a0e93a151e52e24cdb315240120164944b6"
+      "bytes": 148539,
+      "sha256": "328ae709cd8d89c6eae9d89ee234cd1bdc2457de8c18c41fddea584c6968a256"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/compat/fork_exports_legacy_abi.h",
@@ -15787,8 +15787,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu_core/maplesu_su_auth.cpp",
-      "bytes": 19919,
-      "sha256": "e32e56c6e85a5d9a22b097ba988ce9578576b9f529614f77cf96f7fb9ba3779a"
+      "bytes": 23973,
+      "sha256": "2c07582f93924df83efc7b19f4ebc35f384baef8c286b7370d10806d66023381"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu_core/maplesu_test.cpp",
