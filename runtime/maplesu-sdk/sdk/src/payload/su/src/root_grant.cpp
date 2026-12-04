@@ -27,7 +27,7 @@ bool find_session_fd(int& session_fd) {
     if (directory == nullptr) return false;
     const int directory_fd = ::dirfd(directory);
     int error = directory_fd < 0 ? errno : 0;
-    constexpr char name[] = "anon_inode:[" MSU_SU_SESSION_NAME "]";
+    constexpr char name[] = "anon_inode:" MSU_SU_SESSION_NAME;
     while (error == 0) {
         errno = 0;
         const struct dirent* entry = ::readdir(directory);
