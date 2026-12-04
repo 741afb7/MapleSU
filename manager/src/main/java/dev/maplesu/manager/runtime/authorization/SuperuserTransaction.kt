@@ -305,14 +305,23 @@ class SuperuserTransaction(
     }
 
     /** A delayed mirror may have changed the SDK after a newer decision was applied. */
-    fun markApplied(backend: String, rev: Long, outcome: MirrorOutcome): Outcome = locked { _, journal ->
+    fun markApplied(backend: String, rev: Long, outcome: MirrorOutcome, targetUid: Int? = null,
+                    targetRevision: Long? = null, targetApplied: Boolean = false): Outcome = locked { state, journal ->
         val matches = rev == journal.rev
         val ok = matches && outcome.ok
         val detail = if (matches) outcome.detail else "STALE_MIRROR_REVISION:$rev:${journal.rev}"
+        val snapshot = AuthorizationsSnapshot.from(state.enabled, state.grants, journal, state.profiles)
+        val targetCurrent = matches && backend == "ULTRA_ALLOWLIST" && targetUid != null &&
+            targetRevision != null && targetRevision > 0 && !snapshot.switchPending &&
+            SuperuserTargetReceipt.revision(snapshot, targetUid) == targetRevision
+        val fingerprint = if (targetApplied && targetCurrent)
+            SuperuserTargetReceipt.fingerprint(snapshot, requireNotNull(targetUid)) else null
+        val mark = SuperuserApplied(backend, journal.rev, now(), ok, detail,
+            targetUid, targetRevision, targetApplied && targetCurrent && fingerprint != null, fingerprint)
         val committed = Outcome(true, journal.rev, pendingApply = !ok, detail = detail)
         val recorded = afterCommit(Outcome(false, journal.rev, pendingApply = true, detail = detail),
             SuCodes.SU_JOURNAL_WRITE_FAILED) {
-            writeJournal(journal.withApplied(SuperuserApplied(backend, journal.rev, now(), ok, detail)))
+            writeJournal(journal.withApplied(mark))
             committed
         }
         if (!recorded.ok) return@locked recorded

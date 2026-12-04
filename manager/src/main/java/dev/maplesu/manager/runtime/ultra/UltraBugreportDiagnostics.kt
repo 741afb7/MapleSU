@@ -9,6 +9,7 @@ import org.json.JSONObject
 internal object UltraBugreportDiagnostics {
     interface Port {
         fun sdkBuildIdentity(): NativeReceipt
+        fun suRuntimeStatus(): NativeReceipt? = null
         fun environment(): NativeReceipt
         fun authorizations(): UltraRuntimeClient.SuAuthSnapshot
         fun rootCommand(command: String): NativeReceipt
@@ -22,9 +23,10 @@ internal object UltraBugreportDiagnostics {
         val report = StringBuilder(
             "Package-list readback and Manager-only su probe; not a target-app execution proof.\n",
         )
-        fun record(label: String, read: () -> NativeReceipt): NativeReceipt? =
+        fun record(label: String, read: () -> NativeReceipt?): NativeReceipt? =
             runCatching(read).fold(
                 onSuccess = { receipt ->
+                    if (receipt == null) return@fold null
                     report.append("$label: ok=${receipt.succeeded} sdkError=${receipt.sdkError} sdkErrorCode=${receipt.sdkErrorCode}\n")
                     receipt.obj("rootCommand")?.let { root ->
                         fun appendFields(values: JSONObject, fields: List<String>, prefix: String = "") {
@@ -66,6 +68,17 @@ internal object UltraBugreportDiagnostics {
             if (identity.succeeded) {
                 for (field in listOf("buildId", "sdkSha256", "helperBuildId")) {
                     report.append("$field=${identity.string(field)}\n")
+                }
+            }
+        }
+        record("su_runtime_status", port::suRuntimeStatus)?.let { receipt ->
+            report.append("su_runtime_status.rawReceipt=${UltraSdkLogging.redact(receipt.raw)}\n")
+            val flags = receipt.obj("suRuntimeResult")?.optJSONObject("factory")?.opt("flags")
+                ?.toString()?.toLongOrNull()
+            if (flags != null) {
+                // MAPLESU_SU_RUNTIME_* flags are 1, 2, 4 and 8 in request_protocol.h.
+                for ((bit, name) in listOf("initialized", "bound", "started", "published").withIndex()) {
+                    report.append("su_runtime_status.$name=${flags and (1L shl bit) != 0L}\n")
                 }
             }
         }

@@ -392,7 +392,9 @@ object UltraEnvironmentUpgrade {
                     Result.REFUSED
                 } else preflightRefused(context, "preflight", reason)
             }) {
-                dev.maplesu.manager.installer.InstallerServiceClient.withActionScope {
+                dev.maplesu.manager.installer.InstallerServiceClient.withActionScope(
+                    rootTarget = dev.maplesu.manager.installer.InstallTargetMode.ULTRA,
+                ) {
                     submitExclusive(context, repairFault, fullInstall)
                 }
             }

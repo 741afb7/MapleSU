@@ -293,7 +293,7 @@ int msu_su_registry_rows(struct msu_su_registry *registry,
 {
     maplesu_uid_record_v3 *rows;
     unsigned long irq;
-    u32 total = 0, i;
+    u32 total = 0, used = 0, i;
     int error;
     if (!registry || !records || !count || capacity > MSU_SU_REGISTRY_MAX_UIDS) return -EINVAL;
     if (!msu_su_sleepable()) return -EWOULDBLOCK;
@@ -301,12 +301,22 @@ int msu_su_registry_rows(struct msu_su_registry *registry,
     if (!rows) return -ENOMEM;
     error = msu_su_producer_begin(registry, &total);
     if (error) { kvfree(rows); return error; }
-    if (capacity < total) { error = -ENOSPC; goto out; }
     for (i = 0; i < total; ++i) {
         struct msu_su_install_entry *entry = registry->entries[i];
-        maplesu_uid_record_v3 *row = &rows[i];
-        memset(row, 0, sizeof(*row));
+        maplesu_uid_record_v3 *row;
         raw_spin_lock_irqsave(&registry->lock, irq);
+        /* A first failed refresh leaves a revoked entry without an observed
+         * installation. Keep it denied, but export no invented package row. */
+        if (!entry->installation.pin || !entry->installation.member_count) {
+            raw_spin_unlock_irqrestore(&registry->lock, irq);
+            continue;
+        }
+        if (used == capacity) {
+            raw_spin_unlock_irqrestore(&registry->lock, irq);
+            error = -ENOSPC; goto out;
+        }
+        row = &rows[used];
+        memset(row, 0, sizeof(*row));
         row->full_uid = entry->full_uid;
         row->decision = entry->granted && !entry->revoked;
         row->installation_generation = entry->generation;
@@ -314,13 +324,14 @@ int msu_su_registry_rows(struct msu_su_registry *registry,
         msu_su_record_package(entry, row);
         raw_spin_unlock_irqrestore(&registry->lock, irq);
         if (!row->installation_generation) { error = -ESTALE; goto out; }
+        ++used;
     }
     raw_spin_lock_irqsave(&registry->lock, irq);
     if (registry->closed) error = -ESHUTDOWN;
     raw_spin_unlock_irqrestore(&registry->lock, irq);
     if (!error) {
-        memcpy(records, rows, (size_t)total * sizeof(*rows));
-        *count = total;
+        memcpy(records, rows, (size_t)used * sizeof(*rows));
+        *count = used;
     }
 out:
     kvfree(rows);

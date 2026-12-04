@@ -134,6 +134,7 @@ fun getBugreportFile(context: Context, includePrivileged: Boolean = true,
             val client = UltraRuntimeClient()
             object : UltraBugreportDiagnostics.Port {
                 override fun sdkBuildIdentity() = client.sdkBuildIdentity()
+                override fun suRuntimeStatus() = client.suRuntimeStatus()
                 override fun environment() = client.environmentState()
                 override fun authorizations() = client.suAuthSnapshot()
                 override fun rootCommand(command: String) = client.runRootCommand(command)

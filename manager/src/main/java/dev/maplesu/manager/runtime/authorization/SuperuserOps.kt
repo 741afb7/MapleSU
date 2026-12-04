@@ -129,7 +129,7 @@ internal object SuperuserOps {
                     ?: throw IllegalArgumentException("SU_MIGRATION_PLAN_INVALID")
                 outcome(transaction().import(plan, origin = "migrate"))
             }
-            operation == "mark-applied" && args.size == 4 -> {
+            operation == "mark-applied" && args.size in setOf(4, 7) -> {
                 val backend = args[0]
                 val rev = args[1].toLongOrNull()?.takeIf { it >= 0 }
                     ?: throw IllegalArgumentException("AUTH_TOOL_ARGUMENTS")
@@ -137,7 +137,18 @@ internal object SuperuserOps {
                 val detail = runCatching {
                     String(java.util.Base64.getDecoder().decode(args[3]), Charsets.UTF_8)
                 }.getOrDefault("")
-                outcome(transaction().markApplied(backend, rev, MirrorOutcome(ok, detail)))
+                val targetUid = if (args.size == 7) args[4].toIntOrNull()
+                    ?.takeIf { ManagerSuperuserPolicy.validUserDomain(it) }
+                    ?: throw IllegalArgumentException("AUTH_TOOL_ARGUMENTS") else null
+                val targetRevision = if (args.size == 7) args[5].toLongOrNull()?.takeIf { it >= 0 }
+                    ?: throw IllegalArgumentException("AUTH_TOOL_ARGUMENTS") else null
+                val targetApplied = if (args.size == 7) when (args[6]) {
+                    "1" -> true
+                    "0" -> false
+                    else -> throw IllegalArgumentException("AUTH_TOOL_ARGUMENTS")
+                } else false
+                outcome(transaction().markApplied(backend, rev, MirrorOutcome(ok, detail),
+                    targetUid, targetRevision, targetApplied))
             }
             else -> throw IllegalArgumentException("AUTH_TOOL_UNKNOWN_OPERATION")
         }

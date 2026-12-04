@@ -52,7 +52,7 @@ struct msu_observed_pin {
     struct msu_observed_member members[];
 };
 struct msu_observed_uid { u32 uid; struct msu_observed_pin *pin;
-    struct msu_su_saved_grant *grant; int error; bool dirty; };
+    struct msu_su_saved_grant *grant; int error, last_error; bool dirty; };
 struct msu_observed_mark {
     struct fsnotify_mark mark;
     struct msu_observed_mark *next;
@@ -645,7 +645,7 @@ out:
 }
 /* operation serializes observation/cache only; never hold it while entering
  * registry/gateway because their source callbacks acquire this same mutex. */
-static int msu_observed_scan(struct msu_su_observed_provider *provider,u32 uid,bool force,
+static int msu_observed_scan_one(struct msu_su_observed_provider *provider,u32 uid,bool force,
     int (*validate)(void *),void *context,struct msu_su_observed_sync_receipt *detail)
 {
     struct msu_observed_pin *fresh = NULL,*old = NULL;
@@ -653,17 +653,22 @@ static int msu_observed_scan(struct msu_su_observed_provider *provider,u32 uid,b
     maplesu_uid_record_v3 record = {0};
     u32 i;
     int error,read_error,publication_error;
+    bool absent;
     /* A retained publication must not block an installation revocation. */
     publication_error = provider->uncertain ? -EUCLEAN :
         provider->candidate ? -EINPROGRESS : 0;
-    read_error = msu_observed_capture(uid,&fresh);
+    mutex_lock(&provider->operation);
+    read_error = provider->closed ? -ESHUTDOWN :
+        msu_observed_watch(provider,uid / 100000U,0);
+    mutex_unlock(&provider->operation);
+    if (!read_error) read_error = msu_observed_capture(uid,&fresh);
     error = msu_observed_validate(validate,context);
     if (error) { msu_observed_put(fresh); return error; }
     mutex_lock(&provider->operation);
     if (provider->closed) { error = -ESHUTDOWN; goto unlock; }
     for (i = 0; i < provider->count; ++i) if (provider->uids[i].uid == uid) break;
     if (i == provider->count) { error = -ENOENT; goto unlock; }
-    if (!read_error && !provider->uids[i].error && msu_observed_same(provider->uids[i].pin,fresh)) {
+    if (!read_error && fresh->count && !provider->uids[i].error && msu_observed_same(provider->uids[i].pin,fresh)) {
         struct msu_su_saved_grant *previous;
         struct msu_su_saved_grant *observed_grant;
         struct msu_su_verified_install install = {0};
@@ -717,8 +722,11 @@ static int msu_observed_scan(struct msu_su_observed_provider *provider,u32 uid,b
     mutex_lock(&provider->operation);
     if (provider->closed) { error = -ESHUTDOWN; goto unlock; }
     old = provider->uids[i].pin;
+    absent = !read_error && fresh && !fresh->count;
     provider->uids[i].pin = fresh; fresh = NULL;
     provider->uids[i].error = read_error;
+    if (read_error) provider->uids[i].dirty = true;
+    if (absent) { kfree(provider->uids[i].grant); provider->uids[i].grant = NULL; }
     mutex_unlock(&provider->operation);
     msu_observed_put(old);
     if (read_error) return read_error;
@@ -727,10 +735,14 @@ static int msu_observed_scan(struct msu_su_observed_provider *provider,u32 uid,b
     mutex_unlock(&provider->operation);
     error = msu_observed_validate(validate,context);
     if (error) goto dirty;
-    error = msu_su_registry_refresh(provider->registry,uid,&record);
-    if (detail) {
-        detail->refresh_attempted = true; detail->refresh_status = error;
-        detail->refreshed = record;
+    /* Only a complete stable capture with no members proves this UID absent.
+     * Its old entry is already revoked; do not create an unbound refresh row. */
+    if (!absent) {
+        error = msu_su_registry_refresh(provider->registry,uid,&record);
+        if (detail) {
+            detail->refresh_attempted = true; detail->refresh_status = error;
+            detail->refreshed = record;
+        }
     }
     if (!error) error = msu_observed_publish(provider,validate,context,
         detail ? &detail->publication : NULL);
@@ -742,6 +754,22 @@ dirty:
     return error;
 unlock:
     mutex_unlock(&provider->operation); msu_observed_put(fresh); return error;
+}
+static int msu_observed_scan(struct msu_su_observed_provider *provider,u32 uid,bool force,
+    int (*validate)(void *),void *context,struct msu_su_observed_sync_receipt *detail)
+{
+    u32 i;
+    int previous = 0,error = msu_observed_scan_one(provider,uid,force,validate,context,detail);
+    mutex_lock(&provider->operation);
+    for (i = 0; i < provider->count; ++i) if (provider->uids[i].uid == uid) {
+        previous = provider->uids[i].last_error;
+        provider->uids[i].last_error = error;
+        break;
+    }
+    mutex_unlock(&provider->operation);
+    if (error && error != previous)
+        pr_warn("MapleSU native SU uid=%u source failed: %d\n",uid,error);
+    return error;
 }
 static int msu_observed_track(struct msu_su_observed_provider *provider,u32 uid)
 {
@@ -952,7 +980,8 @@ out:
 int msu_su_observed_start(struct msu_su_observed_provider *provider,const u32 *uids,u32 count)
 {
     u32 i;
-    int error;
+    int error,first_error = 0;
+    bool retry = false;
     if (!provider || (!uids && count) || count > MSU_SU_REGISTRY_MAX_UIDS) return -EINVAL;
     if (!mutex_trylock(&provider->scan)) return -EINPROGRESS;
     mutex_lock(&provider->operation);
@@ -963,13 +992,40 @@ int msu_su_observed_start(struct msu_su_observed_provider *provider,const u32 *u
     if (error) goto out;
     provider->started = true;
     mutex_unlock(&provider->operation);
-    error = msu_observed_reload(provider);
-    for (i = 0; !error && i < count; ++i) error = msu_observed_track(provider,uids[i]);
-    for (i = 0; !error && i < provider->count; ++i)
+    if (provider->uncertain) { error = -EUCLEAN; goto unlock; }
+    if (provider->candidate) {
+        error = msu_observed_cancel(provider,&provider->publication);
+        if (error) goto unlock;
+    }
+    /* The factory just read these UIDs from the sole durable authority. Track
+     * all of them; an individual capture/Profile error keeps only that UID denied. */
+    for (i = 0; i < count; ++i) {
+        error = msu_observed_track(provider,uids[i]);
+        if (error && !first_error) first_error = error;
+    }
+    for (i = 0; i < provider->count && !READ_ONCE(provider->closed); ++i) {
         error = msu_observed_scan(provider,provider->uids[i].uid,true,NULL,NULL,NULL);
+        if (error && !first_error) first_error = error;
+        if (error == -EAGAIN || error == -EINPROGRESS) retry = true;
+        if (provider->uncertain) { error = -EUCLEAN; goto unlock; }
+    }
+    if (READ_ONCE(provider->closed)) { error = -ESHUTDOWN; goto unlock; }
+    /* A known pending candidate is cancelled, never replayed. Publish the real
+     * final registry, including revocations for failed/absent UIDs, before ready. */
+    if (provider->candidate) {
+        error = msu_observed_cancel(provider,&provider->publication);
+        if (error) goto unlock;
+    }
+    error = msu_observed_publish(provider,NULL,NULL,NULL);
+unlock:
+    WRITE_ONCE(provider->last_error,error ? error : first_error);
+    if (!READ_ONCE(provider->closed) && !provider->uncertain && retry)
+        schedule_delayed_work(&provider->work,msecs_to_jiffies(100));
     mutex_unlock(&provider->scan); return error;
 out:
-    mutex_unlock(&provider->operation); mutex_unlock(&provider->scan); return error;
+    mutex_unlock(&provider->operation);
+    WRITE_ONCE(provider->last_error,error);
+    mutex_unlock(&provider->scan); return error;
 }
 int msu_su_observed_create(const maplesu_host_instance *host,u64 controller,
     const struct msu_su_observed_authority *authority,

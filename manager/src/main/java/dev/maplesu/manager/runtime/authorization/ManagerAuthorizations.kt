@@ -158,32 +158,16 @@ internal object ManagerAuthorizations {
         val profile = ManagerSuProfiles.read(snapshot, name, identity)
         val latest = snapshot.applied.asReversed().maxByOrNull { it.rev }
         val uidConfirmed = current?.confirms(identity.uid, identity.members.keys, profile.allowSu) == true
-        // A fresh default decision may outlive a failed historical read of its already applied revision.
-        // UID-only readback cannot confirm custom Profile fields or complete an explicit pending transaction.
-        val currentDefault = uidConfirmed && latest?.backend == "ULTRA_ALLOWLIST" &&
-            snapshot.applied.any { it.backend == latest.backend && it.ok && it.rev >= snapshot.rev } &&
-            profile.rules.isEmpty() && ManagerSuProfiles.fromNative(profile) == SuProfile.legacy(name, identity.uid, profile.allowSu)
-        // A later decision for another UID does not invalidate this UID's complete application.
-        // Keep the last result at each revision; a later failed mark supersedes its success.
-        val previous = snapshot.applied.asReversed().distinctBy { it.rev }.firstOrNull {
-            it.backend == "ULTRA_ALLOWLIST" && it.ok && it.rev < snapshot.rev
+        val targetReceipt = snapshot.applied.asReversed().firstOrNull {
+            it.backend == UltraAllowlistMirror.BACKEND && it.targetUid == identity.uid
         }
         val targetRev = maxOf(snapshot.uidRevOf(identity.uid), snapshot.tombRev(identity.uid),
             snapshot.profileRev[identity.uid] ?: 0L)
-        val otherRevisions = (snapshot.uidRev.filterKeys { it != identity.uid }.values +
-            snapshot.profileRev.filterKeys { it != identity.uid }.values +
-            snapshot.tombs.filter { it.uid != identity.uid }.map { it.rev })
-            .filter { previous != null && it > previous.rev && it <= snapshot.rev }.toSet()
-        val onlyOtherDecisions = previous != null &&
-            otherRevisions.size.toLong() == snapshot.rev - previous.rev &&
-            snapshot.applied.drop(snapshot.applied.lastIndexOf(previous) + 1)
-                .all { it.backend == "ULTRA_ALLOWLIST" }
-        val unchangedApplied = uidConfirmed && snapshot.enabled && !snapshot.switchPending &&
-            latest?.backend == "ULTRA_ALLOWLIST" && previous?.backend == "ULTRA_ALLOWLIST" && previous.ok &&
-            targetRev > 0 && targetRev <= previous.rev && onlyOtherDecisions &&
-            (snapshot.pendingApplyRev == null || snapshot.pendingApplyRev == snapshot.rev)
-        val applied = !snapshot.pendingApply() && latest?.ok == true && latest.rev >= snapshot.rev ||
-            !snapshot.switchPending && snapshot.pendingApplyRev == null && currentDefault || unchangedApplied
+        val targetApplied = uidConfirmed && !snapshot.switchPending &&
+            latest?.backend == UltraAllowlistMirror.BACKEND && targetReceipt?.targetApplied == true &&
+            targetRev > 0 && targetReceipt.targetRevision == targetRev && targetReceipt.targetFingerprint != null &&
+            targetReceipt.targetFingerprint == SuperuserTargetReceipt.fingerprint(snapshot, identity.uid, identity)
+        val applied = !snapshot.pendingApply() && latest?.ok == true && latest.rev >= snapshot.rev || targetApplied
         val runtimeConfirmed = uidConfirmed ||
             currentState == State.WIRED || currentState == State.DELIVERED
         val currentCode = current?.code

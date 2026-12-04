@@ -83,7 +83,7 @@ object SuperuserControl {
     }
 
     private fun RootToolOutcome.Failed.result(): Result =
-        Result(false, rev, code, pendingApply, detail)
+        Result(false, rev, code, pendingApply, detail, submissionPrevented = submissionPrevented)
 
     /** The authority as the current process may see it; null means "no root transport". */
     @JvmStatic
@@ -407,7 +407,9 @@ object SuperuserControl {
             .getOrElse { MirrorOutcome.failure(it.javaClass.simpleName) }
         val outcome = targetMirrorWatermark(current, mirror.backend, sdkTargetUid, current.rev, mirrored)
         if (!scopeCurrent(scope)) return@withPageDeadline Result.failure("SU_AUTH_SCOPE_CHANGED", outcome.detail)
-        val recorded = markApplied(context, mirror.backend, current.rev, outcome, scope)
+        val recorded = markApplied(context, mirror.backend, current.rev, outcome, scope,
+            targetUid = sdkTargetUid,
+            targetRevision = sdkTargetUid?.let { SuperuserTargetReceipt.revision(current, it) })
         val recordedCurrent = recorded.ok && recorded.code == null && recorded.rev == current.rev &&
             recorded.pendingApply == !outcome.globalApplied
         val applied = recordedCurrent && outcome.ok
@@ -504,7 +506,8 @@ object SuperuserControl {
             else SuperuserMirrors.forSdkScope(context, transactionScope, sdkTargetUid)
         if (snapshot == null) {
             val recorded = markApplied(context, mirror.backend, outcome.rev, MirrorOutcome.failure("snapshot-unavailable"),
-                scope = transactionScope, decision = outcome, mirrorDetail = "snapshot-unavailable")
+                scope = transactionScope, decision = outcome, mirrorDetail = "snapshot-unavailable",
+                targetUid = sdkTargetUid, targetRevision = sdkTargetUid?.let { outcome.rev })
             markPending(context)
             if (!recorded.ok) return@withPageDeadline recorded
             return@withPageDeadline outcome.copy(pendingApply = true, code = recorded.code ?: outcome.code,
@@ -516,7 +519,9 @@ object SuperuserControl {
             .getOrElse { MirrorOutcome.failure(it.javaClass.simpleName + ":" + it.message) }
         val completed = targetMirrorWatermark(snapshot, mirror.backend, sdkTargetUid, outcome.rev, mirrored)
         val recorded = markApplied(context, mirror.backend, snapshot.rev, completed,
-            scope = transactionScope, decision = outcome, mirrorDetail = completed.detail)
+            scope = transactionScope, decision = outcome, mirrorDetail = completed.detail,
+            targetUid = sdkTargetUid,
+            targetRevision = sdkTargetUid?.let { SuperuserTargetReceipt.revision(snapshot, it) })
         val recordedCurrent = recorded.ok && recorded.code == null && recorded.rev == snapshot.rev &&
             recorded.pendingApply == !completed.globalApplied && scopeCurrent(transactionScope)
         val applied = recordedCurrent && completed.ok && snapshot.rev == outcome.rev
@@ -556,21 +561,30 @@ object SuperuserControl {
         scope: UltraAuthorization.Scope? = null,
         decision: Result? = null,
         mirrorDetail: String = "",
+        targetUid: Int? = null,
+        targetRevision: Long? = null,
     ): Result {
         fun failedMark(failed: Result, known: Boolean): Result {
             if (decision == null) return failed
+            val markState = when {
+                failed.submissionPrevented -> "not-submitted"
+                known -> "failed"
+                else -> "unknown"
+            }
             val detail = listOf(failed.detail,
-                "decisionRev=${decision.rev} markApplied=${if (known) "failed" else "unknown"}",
+                "decisionRev=${decision.rev} markApplied=$markState",
                 if (known) "markRev=${failed.rev} markPending=${failed.pendingApply}" else "",
                 decision.detail, mirrorDetail).filter { it.isNotEmpty() }.joinToString("; ")
             // A later delivery receipt does not erase this invocation's confirmed decision.
             return failed.copy(ok = decision.ok, rev = decision.rev, pendingApply = true, detail = detail)
         }
         val detail = Base64.getEncoder().encodeToString(outcome.detail.toByteArray(Charsets.UTF_8))
-        val reply = when (val reply = runTool(
-            context, scope, "mark-applied", backend, rev.toString(),
-            if (outcome.globalApplied) "1" else "0", detail,
-        )) {
+        val arguments = mutableListOf("mark-applied", backend, rev.toString(),
+            if (outcome.globalApplied) "1" else "0", detail)
+        if (targetUid != null && targetRevision != null) {
+            arguments += listOf(targetUid.toString(), targetRevision.toString(), if (outcome.ok) "1" else "0")
+        }
+        val reply = when (val reply = runTool(context, scope, *arguments.toTypedArray())) {
             is RootToolOutcome.Ok -> reply
             is RootToolOutcome.Failed -> return failedMark(reply.result(), reply.receiptKnown)
         }
@@ -647,10 +661,10 @@ object SuperuserControl {
         runTool(context, null, *arguments)
 
     private fun runTool(context: Context, scope: UltraAuthorization.Scope?, vararg arguments: String): RootToolOutcome {
-        if (!scopeCurrent(scope)) return RootToolOutcome.Failed("SU_AUTH_SCOPE_CHANGED")
+        if (!scopeCurrent(scope)) return RootToolOutcome.Failed("SU_AUTH_SCOPE_CHANGED", submissionPrevented = true)
         val outcome = if (scope != null) {
             val command = command(context, *arguments, hook = false)
-            if (!scope.current()) return RootToolOutcome.Failed("SU_AUTH_SCOPE_CHANGED")
+            if (!scope.current()) return RootToolOutcome.Failed("SU_AUTH_SCOPE_CHANGED", submissionPrevented = true)
             runSdkTool(scope.client, command)
         } else {
             val resolution = resolve(context)
@@ -666,7 +680,7 @@ object SuperuserControl {
                 }
                 is Resolution.BootSdk -> runSdkTool(UltraSdkSession.client(context, resolution.session), command)
                 is Resolution.OwnerSdk -> {
-                    if (!resolution.scope.current()) RootToolOutcome.Failed("SU_AUTH_SCOPE_CHANGED")
+                    if (!resolution.scope.current()) RootToolOutcome.Failed("SU_AUTH_SCOPE_CHANGED", submissionPrevented = true)
                     else runSdkTool(resolution.scope.client, command).let {
                         if (resolution.scope.current()) it else RootToolOutcome.Failed("SU_AUTH_SCOPE_CHANGED")
                     }

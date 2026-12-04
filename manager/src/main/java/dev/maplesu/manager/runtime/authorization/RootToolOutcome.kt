@@ -40,6 +40,8 @@ internal sealed interface RootToolOutcome {
         val pendingApply: Boolean = false,
         /** Default state fields carry no mark receipt; only the strict decoder sets this. */
         val receiptKnown: Boolean = false,
+        /** True only when this invocation stopped before dispatching the tool. */
+        val submissionPrevented: Boolean = false,
     ) : RootToolOutcome
 
     companion object {

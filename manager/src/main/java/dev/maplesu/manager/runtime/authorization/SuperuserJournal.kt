@@ -97,7 +97,8 @@ data class SuperuserJournal(
     fun preparedSwitch(target: Boolean): SuperuserJournal {
         check(pendingSwitch == null && rev < Long.MAX_VALUE)
         val next = touched()
-        return next.copy(pendingSwitch = SuperuserSwitchIntent(target = target, rev = next.rev))
+        return next.copy(pendingSwitch = SuperuserSwitchIntent(target = target, rev = next.rev),
+            applied = next.applied.takeLast(APPLIED_LIMIT).map { it.withoutTarget() })
     }
 
     /** The bin is authoritative; recovery never replays a requested enable. */
@@ -107,11 +108,23 @@ data class SuperuserJournal(
         profileRev = if (present) profileRev + (uid.toString() to rev) else profileRev - uid.toString(),
     )
 
-    /** Replace the backend's watermark; keeps at most 32 marks so the file stays bounded. */
-    fun withApplied(mark: SuperuserApplied): SuperuserJournal =
-        copy(applied = (applied + mark).takeLast(APPLIED_LIMIT),
-            pendingApplyRev = if (pendingSwitch == null && mark.ok && mark.rev == rev) null
-                else pendingApplyRev)
+    /** Keep recent global history and the latest compact receipt for each target. */
+    fun withApplied(mark: SuperuserApplied): SuperuserJournal {
+        val all = applied + mark
+        val latest = all.withIndex().filter { it.value.targetUid != null }
+            .associate { (index, value) -> (value.backend to value.targetUid) to index }
+        val recent = (all.size - APPLIED_LIMIT).coerceAtLeast(0)
+        val retained = all.mapIndexedNotNull { index, value ->
+            val lastTarget = value.targetUid != null && latest[value.backend to value.targetUid] == index
+            when {
+                index >= recent -> if (lastTarget) value else value.withoutTarget()
+                lastTarget -> value.copy(detail = "")
+                else -> null
+            }
+        }
+        return copy(applied = retained,
+            pendingApplyRev = if (pendingSwitch == null && mark.ok && mark.rev == rev) null else pendingApplyRev)
+    }
 
     fun withMigrated(source: String, atRev: Long): SuperuserJournal =
         copy(migrated = migrated + (source to atRev))
@@ -204,7 +217,40 @@ object SuperuserJournalStore {
         // mis-owned) directory into a successful write, which is exactly the
         // "failed persistence published a grant" defect the legacy test covers.
         if (!directory.isDirectory) throw IOException("SU_JOURNAL_DIRECTORY_MISSING")
-        val bytes = json.encodeToString(SuperuserJournal.serializer(), journal).toByteArray(Charsets.UTF_8)
+        var bytes = json.encodeToString(SuperuserJournal.serializer(), journal).toByteArray(Charsets.UTF_8)
+        if (bytes.size > SuperuserJournal.MAX_BYTES && journal.applied.any { it.targetUid != null }) {
+            // Proof is expendable; it must never prevent a real decision from being saved.
+            // Retire every older receipt for a target before budgeting its latest one.
+            val all = journal.applied
+            val latest = all.withIndex().filter { it.value.targetUid != null }
+                .associate { (index, value) -> (value.backend to value.targetUid) to index }
+            val recent = (all.size - SuperuserJournal.APPLIED_LIMIT).coerceAtLeast(0)
+            val mandatory = all.drop(recent).map { it.withoutTarget() }
+            val retained = mutableListOf<SuperuserApplied>()
+            bytes = json.encodeToString(SuperuserJournal.serializer(), journal.copy(applied = mandatory))
+                .toByteArray(Charsets.UTF_8)
+            var budget = SuperuserJournal.MAX_BYTES - bytes.size
+            for (index in all.indices.reversed()) {
+                val value = all[index]
+                if (value.targetUid == null || latest[value.backend to value.targetUid] != index) continue
+                val compact = value.copy(detail = if (index < recent) "" else value.detail)
+                val extra = if (index < recent)
+                    json.encodeToString(SuperuserApplied.serializer(), compact).toByteArray(Charsets.UTF_8).size + 1
+                else json.encodeToString(SuperuserApplied.serializer(), compact).toByteArray(Charsets.UTF_8).size -
+                    json.encodeToString(SuperuserApplied.serializer(), compact.withoutTarget()).toByteArray(Charsets.UTF_8).size
+                if (extra > budget) continue
+                budget -= extra
+                retained += compact
+            }
+            val targets = retained.associateBy { it.backend to it.targetUid }
+            val bounded = all.mapIndexedNotNull { index, value ->
+                val target = targets[value.backend to value.targetUid]
+                    ?.takeIf { latest[value.backend to value.targetUid] == index }
+                target ?: value.withoutTarget().takeIf { index >= recent }
+            }
+            bytes = json.encodeToString(SuperuserJournal.serializer(), journal.copy(applied = bounded))
+                .toByteArray(Charsets.UTF_8)
+        }
         if (bytes.size > SuperuserJournal.MAX_BYTES) throw IOException("SU_JOURNAL_TOO_LARGE")
         val staging = FileAuthorizationStore.createTemporary(directory.toPath(), "superuser-journal-").toFile()
         try {

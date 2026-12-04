@@ -43,7 +43,15 @@ data class SuperuserApplied(
     val at: Long,
     val ok: Boolean,
     val detail: String = "",
-)
+    /** Independent target application receipt; [ok] remains the global watermark. */
+    val targetUid: Int? = null,
+    val targetRevision: Long? = null,
+    val targetApplied: Boolean = false,
+    val targetFingerprint: String? = null,
+) {
+    internal fun withoutTarget(): SuperuserApplied = copy(targetUid = null, targetRevision = null,
+        targetApplied = false, targetFingerprint = null)
+}
 
 /**
  * A legacy grant that could not be mapped to a current installation.

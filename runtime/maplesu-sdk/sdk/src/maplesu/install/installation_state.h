@@ -111,7 +111,7 @@ public:
     Mutation(const Mutation&) = delete;
     Mutation& operator=(const Mutation&) = delete;
     Result open() { return open_directory(nullptr); }
-    Result open_vendor(const maplesu_installation_state_v3& value) {
+    Result open_vendor(const maplesu_installation_state_v3& value, bool bounded = false) {
         if (value.magic != MAPLESU_INSTALLATION_STATE_MAGIC ||
             value.schema != MAPLESU_INSTALLATION_STATE_SCHEMA || value.bytes != sizeof(value))
             return {EINVAL, Phase::Validate, false};
@@ -120,7 +120,7 @@ public:
             return {ESTALE, Phase::Identity, false};
         const std::string path = std::string("/data/") +
             std::string(reinterpret_cast<const char*>(value.name), sizeof(value.name));
-        return open_directory(path.c_str(), true);
+        return open_directory(path.c_str(), true, bounded);
     }
     Result open_retired(const std::string& path) {
         // Only the existing /data retirement enumeration supplies this path.
@@ -129,7 +129,7 @@ public:
         return open_directory(path.c_str());
     }
 private:
-    Result open_directory(const char* retired_path, bool vendor_path = false) {
+    Result open_directory(const char* retired_path, bool vendor_path = false, bool bounded = false) {
         ErrnoGuard restore;
         close();
         auth_ = kernel_module::maplesu_request_auth_state();
@@ -153,9 +153,11 @@ private:
         struct stat st{};
         if (fstat(directory_, &st) != 0) return fail(errno, Phase::Stat);
         if (!S_ISDIR(st.st_mode) || st.st_uid != 0) return fail(EPERM, Phase::Owner);
+        if (bounded && !deadline::available()) return fail(errno, Phase::Lock);
         while (flock(directory_, LOCK_EX | LOCK_NB) != 0) {
-            if (errno != EINTR) return fail(errno, Phase::Lock);
+            if (errno != EINTR || bounded) return fail(errno, Phase::Lock);
         }
+        if (bounded && !deadline::available()) return fail(errno, Phase::Lock);
         device_ = st.st_dev; inode_ = st.st_ino;
         if (!vendor_scope_ && !(auth_ & 1)) {
             HostGuard guard{};
@@ -391,7 +393,10 @@ class VendorAttempt final {
 public:
     Result begin(const char* boot) {
         ErrnoGuard restore;
-        selected_ = false;
+        selected_ = begin_pending_ = false;
+        begin_reply_ = {};
+        begin_auth_ = kernel_module::maplesu_request_auth_state();
+        begin_process_ = getpid(); begin_uid_ = getuid(); begin_euid_ = geteuid();
         if (!valid_boot(boot)) return {EINVAL, Phase::Identity, false};
         const auto enrolled = kernel_module::maplesu_request_helper_vendor(MAPLESU_INSTALLATION_READ, 0, gateway_);
         if (enrolled != KModErr::OK) {
@@ -417,17 +422,124 @@ public:
         if (result.code) return result;
         std::memcpy(&gateway_.record, &next, sizeof(next));
         const auto sent = kernel_module::maplesu_request_helper_vendor(MAPLESU_VENDOR_BEGIN, 0, gateway_);
+        begin_reply_ = observe("vendor-begin", sent);
+        snapshot_ = next; device_ = mutation.device(); inode_ = mutation.inode();
         if (sent != KModErr::OK) {
-            const auto receipt = kernel_module::maplesu_request_management_reply();
-            return {receipt.completed && receipt.status < 0 ? -receipt.status :
-                static_cast<int64_t>(sent), Phase::Gateway, true};
+            begin_error_ = failure(sent, begin_reply_);
+            begin_pending_ = begin_current() && begin_reply_.completed &&
+                begin_reply_.command == MAPLESU_REQUEST_VENDOR_STATE &&
+                (begin_reply_.effects & MAPLESU_EFFECT_COMMITTED) &&
+                !(begin_reply_.effects & ~(MAPLESU_EFFECT_COMMITTED | MAPLESU_EFFECT_PENDING)) &&
+                (begin_reply_.status == -EAGAIN || begin_reply_.status == -EINPROGRESS);
+            return begin_error_;
         }
-        snapshot_ = next; device_ = mutation.device(); inode_ = mutation.inode(); selected_ = true;
+        selected_ = true;
         return result;
+    }
+    bool begin_pending() const { return begin_pending_; }
+    Result resume_begin() {
+        ErrnoGuard restore;
+        if (!begin_pending_) return begin_error_;
+        const auto expected = gateway_;
+        uint64_t fence = 0;
+        bool have_fence = false;
+        const auto read = [&](const char* label) -> Result {
+            if (!begin_current()) return stale("vendor-begin-caller");
+            auto current = expected;
+            const auto error = kernel_module::maplesu_request_helper_vendor(MAPLESU_INSTALLATION_READ, 0, current);
+            const auto reply = observe(label, error);
+            if (is_failed(error)) return failure(error, reply);
+            std::fprintf(stderr, "MapleSU installation-state %s revision=%llu expected=%llu active=%u flags=%u\n",
+                label, static_cast<unsigned long long>(current.revision),
+                static_cast<unsigned long long>(expected.revision + 1), current.record.active, current.flags);
+            if (!begin_current() || current.host.low != expected.host.low || current.host.high != expected.host.high ||
+                std::memcmp(current.name, expected.name, sizeof(current.name)) || current.flags ||
+                current.device != expected.device || current.inode != expected.inode ||
+                current.revision != expected.revision + 1 || std::memcmp(&current.record, &snapshot_, sizeof(snapshot_)))
+                return stale("vendor-begin-installation");
+            gateway_ = current;
+            return {};
+        };
+        for (;;) {
+            if (!deadline::available()) return {errno, Phase::Gateway, true};
+            auto result = read("vendor-begin-read-before");
+            if (result.code) return result;
+            Mutation mutation;
+            result = mutation.open_vendor(gateway_, true);
+            if (result.code) { result.applied = true; return result; }
+            if (mutation.device() != device_ || mutation.inode() != inode_ ||
+                std::memcmp(&mutation.record(), &snapshot_, sizeof(snapshot_)))
+                return stale("vendor-begin-disk");
+            kernel_module::RequestSuRuntimeStatus runtime{};
+            const auto error = kernel_module::maplesu_request_owner_su_runtime(runtime);
+            const auto reply = observe("vendor-begin-runtime", error);
+            const auto& state = runtime.record;
+            std::fprintf(stderr, "MapleSU installation-state vendor-begin-runtime flags=%u fence=%llu "
+                "start_error=%d target_error=%d installation_flags=%u\n", state.flags,
+                static_cast<unsigned long long>(state.installation_fence), state.start_error,
+                state.target_error, state.installation_flags);
+            if (!reply.completed || reply.command != MAPLESU_REQUEST_SU_RUNTIME_READ ||
+                reply.result != sizeof(state) || reply.effects ||
+                state.schema != MAPLESU_SU_RUNTIME_STATUS_SCHEMA || state.bytes != sizeof(state))
+                return failure(error, reply);
+            if (!begin_current() || !kernel_module::maplesu_request_owner_binding_matches(runtime.binding) ||
+                state.host.low != expected.host.low || state.host.high != expected.host.high ||
+                std::memcmp(state.installation_generation, snapshot_.generation, 16) ||
+                (nonzero(state.runtime_generation) && std::memcmp(state.runtime_generation, snapshot_.generation, 16)) ||
+                (have_fence && state.installation_fence != fence)) return stale("vendor-begin-runtime-identity");
+            fence = state.installation_fence; have_fence = true;
+            constexpr uint32_t active = MAPLESU_SU_RUNTIME_INITIALIZED | MAPLESU_SU_RUNTIME_BOUND |
+                MAPLESU_SU_RUNTIME_STARTED | MAPLESU_SU_RUNTIME_PUBLISHED;
+            const bool pending = is_failed(error) && (reply.status == -EAGAIN || reply.status == -EINPROGRESS) &&
+                !(state.flags & (MAPLESU_SU_RUNTIME_CLOSED | MAPLESU_SU_RUNTIME_INSTALLATION_CLOSED)) &&
+                !state.installation_flags && !state.target_error &&
+                (!state.start_error || state.start_error == -EAGAIN || state.start_error == -EINPROGRESS);
+            if (is_failed(error) && !pending) return failure(error, reply);
+            const bool ready = is_ok(error) && !state.status && state.flags == active && !state.start_error &&
+                !state.target_error && !state.installation_flags &&
+                !std::memcmp(state.runtime_generation, snapshot_.generation, 16);
+            if (!pending && !ready) return stale("vendor-begin-runtime-state");
+            result = read("vendor-begin-read-after");
+            if (result.code) return result;
+            if (!kernel_module::maplesu_request_owner_binding_matches(runtime.binding))
+                return stale("vendor-begin-runtime-binding");
+            if (!deadline::available()) return {errno, Phase::Gateway, true};
+            if (ready) { selected_ = true; begin_pending_ = false; return {0, Phase::None, true}; }
+            // A caller must supply one absolute budget; a missing budget never creates an endless new poll.
+            if (!maplesu_request_operation_deadline_nanos()) return begin_error_;
+            timespec remaining{}, pause{0, 100000000};
+            if (!deadline::remaining(remaining)) return {errno, Phase::Gateway, true};
+            if (!remaining.tv_sec && remaining.tv_nsec < pause.tv_nsec) pause = remaining;
+            if (ppoll(nullptr, 0, &pause, nullptr) < 0 || !deadline::available())
+                return {errno, Phase::Gateway, true};
+        }
     }
     Result before(unsigned index) { return mark(index, false, 0); }
     Result complete(unsigned index, int64_t code) { return mark(index, true, code); }
 private:
+    bool begin_current() const {
+        return kernel_module::maplesu_request_auth_helper(begin_auth_) &&
+            begin_auth_ == kernel_module::maplesu_request_auth_state() && begin_process_ == getpid() &&
+            begin_uid_ == getuid() && begin_euid_ == geteuid();
+    }
+    static kernel_module::RequestManagementReply observe(const char* label, KModErr error) {
+        ErrnoGuard restore;
+        const auto reply = kernel_module::maplesu_request_management_reply();
+        std::fprintf(stderr, "MapleSU installation-state %s error=%lld errno=%d completed=%u command=%u "
+            "status=%d effects=%u result=%llu handle=%llu\n", label, static_cast<long long>(error), errno,
+            reply.completed ? 1u : 0u, reply.command, reply.status, reply.effects,
+            static_cast<unsigned long long>(reply.result), static_cast<unsigned long long>(reply.handle));
+        return reply;
+    }
+    static Result stale(const char* label) {
+        const Result result{ESTALE, Phase::Identity, true};
+        diagnose(label, result);
+        return result;
+    }
+    static Result failure(KModErr error, const kernel_module::RequestManagementReply& reply) {
+        return {reply.completed && reply.status < 0 ? -reply.status :
+            is_failed(error) ? static_cast<int64_t>(error) : EPROTO, Phase::Gateway, true};
+    }
     Result mark(unsigned index, bool completed, int64_t code) {
         ErrnoGuard restore;
         if (!selected_) return {};
@@ -461,7 +573,12 @@ private:
         }
         return result;
     }
-    bool selected_ = false;
+    bool selected_ = false, begin_pending_ = false;
+    uint64_t begin_auth_ = 0;
+    pid_t begin_process_ = 0;
+    uid_t begin_uid_ = 0, begin_euid_ = 0;
+    Result begin_error_{};
+    kernel_module::RequestManagementReply begin_reply_{};
     dev_t device_ = 0;
     ino_t inode_ = 0;
     Record snapshot_{};

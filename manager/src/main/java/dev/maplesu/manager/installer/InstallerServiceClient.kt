@@ -26,7 +26,9 @@ import dev.maplesu.manager.runtime.HookRootExecutor
 import dev.maplesu.manager.runtime.PageReadDeadline
 import dev.maplesu.manager.runtime.RootServiceBootstrap
 import dev.maplesu.manager.runtime.SuRootCandidates
+import dev.maplesu.manager.runtime.UltraRootCommandReceipt
 import dev.maplesu.manager.runtime.ultra.ProcessSuExec
+import dev.maplesu.manager.runtime.ultra.UltraSdkCredentials
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -65,9 +67,16 @@ internal object InstallerServiceClient {
     }
 
     private val actionBindings = InstallerServiceActionScope<ServiceBindingKey, IBinder>()
+    private val actionTarget = ThreadLocal<InstallTargetMode?>()
 
     /** Call only around one explicit action, without changing its synchronous worker. */
-    fun <T> withActionScope(action: () -> T): T = actionBindings.run(action)
+    fun <T> withActionScope(rootTarget: InstallTargetMode? = null, action: () -> T): T {
+        val previous = actionTarget.get()
+        if (rootTarget != null) actionTarget.set(rootTarget)
+        return try { actionBindings.run(action) } finally {
+            if (previous == null) actionTarget.remove() else actionTarget.set(previous)
+        }
+    }
 
     fun observeBootChain(context: Context): InstallerSnapshot =
         withService(context) { decode(observe(it)) }
@@ -544,10 +553,11 @@ internal object InstallerServiceClient {
         var phase = "BIND"
         try {
             installerServiceWaitNanos(20_000L, PageReadDeadline.currentNanos())
-            val route = installerServiceLaunchRoute(ModeRuntime.active, rootTarget,
-                rootTarget == InstallTargetMode.ULTRA && HookRootExecutor.production(context).available(),
+            val target = rootTarget ?: actionTarget.get()
+            val route = installerServiceLaunchRoute(ModeRuntime.active, target,
+                target == InstallTargetMode.ULTRA && HookRootExecutor.production(context).available(),
                 dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.usesUltraBackend(context))
-            val key = ServiceBindingKey(context.applicationContext, ModeRuntime.activation, persistent, rootTarget, route)
+            val key = ServiceBindingKey(context.applicationContext, ModeRuntime.activation, persistent, target, route)
             return actionBindings.withBinding(key, { openService(context, persistent, route) }) { binder ->
                 phase = "IPC"
                 installerServiceWaitNanos(20_000L, PageReadDeadline.currentNanos())
@@ -622,6 +632,18 @@ internal object InstallerServiceClient {
         }
         try {
             val candidates = buildList {
+                if (route == InstallerServiceLaunchRoute.ROOT_EXEC) {
+                    add(RootServiceBootstrap.Candidate("sdk") { script ->
+                        runBlocking(PageReadDeadline.context(5_000L)) {
+                            val client = UltraSdkCredentials.client(context)
+                            val command = UltraRootCommandReceipt(script)
+                            val receipt = client.runRootCommand(command.command)
+                            val result = command.decodeSdk(receipt, client::decodeText)
+                            RootServiceBootstrap.Result(result.code, result.output, result.detail)
+                        }
+                    })
+                    return@buildList
+                }
                 if (route == InstallerServiceLaunchRoute.HOOK) {
                     add(RootServiceBootstrap.Candidate("hook") { script ->
                         runBlocking(PageReadDeadline.context(5_000L)) {
@@ -640,13 +662,7 @@ internal object InstallerServiceClient {
                             result.output, result.failure ?: if (result.timedOut) "SU_TIMEOUT" else "")
                     })
                 }
-                if (route == InstallerServiceLaunchRoute.ROOT_EXEC) {
-                    add(RootServiceBootstrap.Candidate("runtime") { script ->
-                        runBlocking(PageReadDeadline.context(5_000L)) {
-                            RootServiceBootstrap.Result(RootExec.execute(context, script))
-                        }
-                    })
-                } else if (route == InstallerServiceLaunchRoute.SHELL) {
+                if (route == InstallerServiceLaunchRoute.SHELL) {
                     add(RootServiceBootstrap.Candidate("installer-shell") { script ->
                         InstallerRootSession.open(context).use { session ->
                             // Keep libsu's interactive shell alive for its own job receipt.

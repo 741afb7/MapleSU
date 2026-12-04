@@ -111,12 +111,27 @@ KModErr initialize_core(helper_context& context, std::optional<storage::WorkerSc
         helper_log_error(&context, "vendor-state phase=", static_cast<uint32_t>(value.phase));
         helper_log_error(&context, "vendor-state applied=", value.applied ? 1 : 0);
     };
-    const auto begin = vendor.begin(context.boot_id);
+    auto begin = vendor.begin(context.boot_id);
     if (begin.code != ENODATA) observation("vendor-state-begin error=", begin);
     if (helper) {
+        if (vendor.begin_pending()) {
+            timespec now{};
+            if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) begin = {errno, install::state::Phase::Gateway, true};
+            else {
+                const int64_t limit = int64_t(now.tv_sec) * 1000000000 + now.tv_nsec + 30000000000LL;
+                const int64_t previous = maplesu_request_operation_deadline_nanos();
+                const int64_t deadline = previous && previous < limit ? previous : limit;
+                struct RestoreDeadline {
+                    int64_t previous;
+                    ~RestoreDeadline() { maplesu_request_set_operation_deadline_nanos(previous); }
+                } restore{maplesu_request_set_operation_deadline_nanos(deadline)};
+                begin = vendor.resume_begin();
+            }
+            observation("vendor-state-resume error=", begin);
+        }
         if (begin.code) {
-            // BEGIN may have committed before native startup failed. Keep that
-            // same CORE receipt and raw errno; never replay or select Legacy.
+            // Unknown or final BEGIN failures retain their original receipt.
+            // A completed BEGIN is only coordinated by reads, never replayed.
             if (begin.code > 0 && begin.code <= 4095) errno = static_cast<int>(begin.code);
             return begin.code < -4095 ? static_cast<KModErr>(begin.code) : KModErr::ERR_MODULE_TEST_CHANNEL;
         }

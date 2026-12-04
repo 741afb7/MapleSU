@@ -51,31 +51,37 @@ static struct {
     struct msu_su_nonroot_mount_source *mount_source;
     struct msu_su_runtime_entry entries[MSU_SU_RUNTIME_MAX_HOOKS];
     u64 controller, service, installation_fence;
+    u64 start_fence, start_device, start_inode;
     u32 count, users, producers, controller_effects;
     int target_error, cleanup_error, start_error, mount_source_error;
-    unsigned char generation[16];
+    unsigned char generation[16], start_generation[16];
     maplesu_response_owner_v3 last_operation;
     bool initialized, bound, closed, started, published, work_initialized;
-    bool installation_bound, installation_closed;
-    struct work_struct start_work;
+    bool installation_bound, installation_closed, start_pending;
+    struct delayed_work start_work;
     char system_directory[25]; /* /data/ + 17 bytes + slash + NUL */
 } runtime;
 static DEFINE_MUTEX(msu_su_runtime_mutex);
 static DEFINE_RAW_SPINLOCK(msu_su_runtime_lock);
 
+static int msu_su_runtime_start(bool resume);
 static void msu_su_runtime_start_work(struct work_struct *work)
 {
     int error;
-    if (work != &runtime.start_work) return;
-    error = msu_su_runtime_post_fs_data();
-    if (error) pr_warn("MapleSU native SU post-fs-data failed: %d\n", error);
+    if (work != &runtime.start_work.work) return;
+    error = msu_su_runtime_start(true);
+    if (error && error != -EAGAIN && error != -EINPROGRESS)
+        pr_warn("MapleSU native SU post-fs-data failed: %d\n", error);
 }
 void msu_su_runtime_post_fs_data_event(void)
 {
     /* Existing helper-authenticated event; queue on the system workqueue,
      * never spawn a persistent process or perform slow I/O under its mutex. */
-    if (READ_ONCE(runtime.work_initialized) && !READ_ONCE(runtime.closed))
-        schedule_work(&runtime.start_work);
+    unsigned long irq;
+    raw_spin_lock_irqsave(&msu_su_runtime_lock, irq);
+    if (runtime.work_initialized && !runtime.closed && runtime.start_pending)
+        schedule_delayed_work(&runtime.start_work, 0);
+    raw_spin_unlock_irqrestore(&msu_su_runtime_lock, irq);
 }
 
 static bool sleepable(void)
@@ -830,7 +836,7 @@ int msu_su_runtime_init(const maplesu_host_instance *host,
     mutex_lock(&msu_su_runtime_mutex);
     if (runtime.initialized || runtime.controller || runtime.provider) { error = -EALREADY; goto out; }
     runtime.host = *host;
-    INIT_WORK(&runtime.start_work, msu_su_runtime_start_work);
+    INIT_DELAYED_WORK(&runtime.start_work, msu_su_runtime_start_work);
     runtime.work_initialized = true;
     memcpy(runtime.system_directory, "/data/", 6);
     memcpy(runtime.system_directory + 6, deployment->name, 16);
@@ -886,22 +892,22 @@ out:
     return error;
 }
 
-int msu_su_runtime_post_fs_data(void)
+static int msu_su_runtime_start(bool resume)
 {
-    u32 *uids, count = 0, effects = 0;
+    u32 *uids = NULL, count = 0, effects = 0;
     maplesu_installation_state_v3 installation, final_installation;
     unsigned long irq;
     u64 fence;
     int error, cleanup;
-    bool trace_opened = false;
+    bool trace_opened = false, source_pending = false;
     if (!sleepable()) return -EWOULDBLOCK;
-    uids = kvmalloc_array(MSU_SU_REGISTRY_MAX_UIDS, sizeof(*uids), GFP_KERNEL);
-    if (!uids) { WRITE_ONCE(runtime.start_error, -ENOMEM); return -ENOMEM; }
     mutex_lock(&msu_su_runtime_mutex);
+    /* A retired timer must not overwrite a later explicit attempt's result. */
+    if (resume && !READ_ONCE(runtime.start_pending)) {
+        mutex_unlock(&msu_su_runtime_mutex);
+        return -ESTALE;
+    }
     if (!runtime.initialized || !runtime.bound || runtime.closed) { error = -ESHUTDOWN; goto out; }
-    trace_opened = true;
-    error = msu_task_profile_trace_open();
-    if (error) goto out;
     if (runtime.started && !runtime.installation_closed) {
         /* Explicit post-fs-data event retries source-only failures, no polling.
          * This mutex keeps source ownership while close returns PENDING. */
@@ -921,11 +927,33 @@ int msu_su_runtime_post_fs_data(void)
         error = -ESTALE;
         goto finish;
     }
+    raw_spin_lock_irqsave(&msu_su_runtime_lock, irq);
+    if (runtime.closed || runtime.installation_fence != fence ||
+        (runtime.start_pending && (runtime.start_fence != fence ||
+         runtime.start_device != installation.device || runtime.start_inode != installation.inode ||
+         memcmp(runtime.start_generation, installation.record.generation, 16)))) error = -ESTALE;
+    else if (resume && !runtime.start_pending) error = -ESTALE;
+    else {
+        runtime.start_fence = fence;
+        runtime.start_device = installation.device;
+        runtime.start_inode = installation.inode;
+        memcpy(runtime.start_generation, installation.record.generation, 16);
+        runtime.start_pending = true;
+    }
+    raw_spin_unlock_irqrestore(&msu_su_runtime_lock, irq);
+    if (error) goto finish;
+    source_pending = true;
+    uids = kvmalloc_array(MSU_SU_REGISTRY_MAX_UIDS, sizeof(*uids), GFP_KERNEL);
+    if (!uids) { error = -ENOMEM; goto finish; }
+    trace_opened = true;
+    error = msu_task_profile_trace_open();
+    if (error) goto finish;
     error = msu_su_durable_authority_load(&runtime.authority, uids, MSU_SU_REGISTRY_MAX_UIDS, &count);
     if (error == -ENOENT) { error = 0; count = 0; }
     if (error) goto finish;
     error = msu_su_observed_start(runtime.provider, uids, count);
     if (error) goto finish;
+    source_pending = false;
     if (runtime.mount_source)
         runtime.mount_source_error = msu_su_nonroot_mount_source_refresh(runtime.mount_source);
     if (runtime.mount_source_error)
@@ -933,7 +961,6 @@ int msu_su_runtime_post_fs_data(void)
     /* Source errors invalidate only explicit Enabled actions. A missing or
      * invalid mount ledger is not a new prerequisite for ordinary SU startup. */
     /* Observer start owns the SAME registry's real prepare/commit receipt. */
-    WRITE_ONCE(runtime.started, true);
     if (runtime.installation_closed) {
         /* The old generation's service actually drained before the installed
          * helper could enroll/BEGIN the new generation. Keep app grants/source. */
@@ -960,7 +987,7 @@ int msu_su_runtime_post_fs_data(void)
             error = -ESTALE;
         raw_spin_lock_irqsave(&msu_su_runtime_lock, irq);
         if (!error && (runtime.installation_fence != fence || runtime.closed)) error = -ESTALE;
-        if (!error) runtime.published = true;
+        if (!error) { runtime.started = true; runtime.published = true; }
         raw_spin_unlock_irqrestore(&msu_su_runtime_lock, irq);
     }
     if (error) {
@@ -978,9 +1005,20 @@ out:
         if (cleanup) runtime.cleanup_error = cleanup;
     }
     WRITE_ONCE(runtime.start_error, error);
+    raw_spin_lock_irqsave(&msu_su_runtime_lock, irq);
+    if (source_pending && runtime.start_pending && runtime.work_initialized && !runtime.closed &&
+        runtime.installation_fence == runtime.start_fence &&
+        (error == -EAGAIN || error == -EINPROGRESS || error == -ENOMEM || error == -ENOENT))
+        schedule_delayed_work(&runtime.start_work, msecs_to_jiffies(100));
+    else runtime.start_pending = false;
+    raw_spin_unlock_irqrestore(&msu_su_runtime_lock, irq);
     mutex_unlock(&msu_su_runtime_mutex);
     kvfree(uids);
     return error;
+}
+int msu_su_runtime_post_fs_data(void)
+{
+    return msu_su_runtime_start(false);
 }
 int msu_su_runtime_refresh(u32 full_uid, maplesu_response_owner_v3 *response)
 {
@@ -1011,6 +1049,7 @@ int msu_su_runtime_close(void)
      * a queued producer: report PENDING until it has returned on its own. */
     raw_spin_lock_irqsave(&msu_su_runtime_lock, irq);
     runtime.closed = true;
+    runtime.start_pending = false;
     users = runtime.users;
     producers = runtime.producers;
     raw_spin_unlock_irqrestore(&msu_su_runtime_lock, irq);
@@ -1028,8 +1067,8 @@ int msu_su_runtime_close(void)
         msu_installation_helper_close(&runtime.host, &helper_effects) : 0;
     if (helper_error && !error) error = helper_error;
     if (runtime.work_initialized) {
-        cancel_work(&runtime.start_work);
-        if (work_busy(&runtime.start_work) && !error) error = -EINPROGRESS;
+        cancel_delayed_work(&runtime.start_work);
+        if (work_busy(&runtime.start_work.work) && !error) error = -EINPROGRESS;
     }
     if (runtime.provider) msu_su_observed_close(runtime.provider);
     if (runtime.service) {
@@ -1059,6 +1098,7 @@ int msu_su_runtime_revoke_install(void *context, const maplesu_host_instance *ho
     if (context != &runtime || !host || !effects || !generation || !host_equal(host)) return -ESTALE;
     raw_spin_lock_irqsave(&msu_su_runtime_lock, irq);
     runtime.installation_closed = true;
+    runtime.start_pending = false;
     if (runtime.installation_fence == ~0ULL) {
         raw_spin_unlock_irqrestore(&msu_su_runtime_lock, irq);
         return -EOVERFLOW;

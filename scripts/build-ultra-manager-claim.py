@@ -6520,12 +6520,14 @@ def collect_task_profile_implementation(target, payload, record, policy):
     result["relocations"]["targetBind"] = qualification_object_references(
         target / "manager_su_runtime_target.o", ("msu_task_profile_trace_bind",))
     lifecycle = qualification_object_references(target / "manager_su_runtime_factory.o",
-        ("msu_task_profile_trace_open", "msu_task_profile_trace_close"))
-    expected = {"msu_task_profile_trace_open": {"msu_su_runtime_post_fs_data"},
-        "msu_task_profile_trace_close": {"msu_su_runtime_post_fs_data", "msu_su_runtime_close",
-            "msu_su_runtime_revoke_install", "msu_su_runtime_discarded"}}
+        ("msu_task_profile_trace_open", "msu_task_profile_trace_close", "msu_su_runtime_start"))
+    expected = {"msu_task_profile_trace_open": {"msu_su_runtime_start"},
+        "msu_task_profile_trace_close": {"msu_su_runtime_start", "msu_su_runtime_close",
+            "msu_su_runtime_revoke_install", "msu_su_runtime_discarded"},
+        "msu_su_runtime_start": {"msu_su_runtime_post_fs_data", "msu_su_runtime_start_work"}}
     for name, callers in expected.items():
-        observed = {caller for row in lifecycle[name] for caller in row["callers"]}
+        observed = {caller for row in lifecycle[name] if row["type"] in (282, 283)
+            for caller in row["callers"]}
         if not callers <= observed:
             raise ValueError("TaskProfile trace lifecycle actual caller relocation missing: " + name + ":" + repr(sorted(callers - observed)))
     result["relocations"]["lifecycle"] = lifecycle
