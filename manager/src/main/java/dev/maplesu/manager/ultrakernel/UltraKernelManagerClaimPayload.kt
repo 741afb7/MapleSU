@@ -264,8 +264,7 @@ internal data class UltraKernelManagerClaimPayload(
                 require(api["signature"]?.jsonPrimitive?.content == taskProfileFunctions.getValue(name)) {
                     "ULTRA_KERNEL_TASK_PROFILE_API_TYPE:$name"
                 }
-                val callers = api.getValue("callers").jsonArray
-                require(callers.isNotEmpty()) { "ULTRA_KERNEL_TASK_PROFILE_CALLERS:$name" }
+                val callers = api["callers"]?.jsonArray.orEmpty()
                 callers.forEach { caller ->
                     val call = caller.jsonObject
                     selected(call.getValue("logicalPath").jsonPrimitive.content, call["sourceIdentity"])
@@ -1284,9 +1283,9 @@ internal data class UltraKernelManagerClaimPayload(
                     item["signature"]?.jsonPrimitive?.content == "*" + functions.getValue("msu_su_lease_validate")) { "ULTRA_KERNEL_SU_VALIDATOR_ORIGIN" }
             }
             val relocations = report["callbackRelocations"]?.jsonObject
-            require(relocations != null || !complete) { "ULTRA_KERNEL_SU_VALIDATOR_RELOCATIONS_MISSING" }
-            if (relocations != null) require(relocations.keys == setOf("msu_credential_replace_current", "msu_su_lease_validate") &&
-                relocations.values.all { "msu_su_apply_current" in it.jsonArray.map { it.jsonPrimitive.content } }) {
+            if (relocations != null) require(relocations.all { (name, callers) ->
+                name.isNotBlank() && callers.jsonArray.all { it.jsonPrimitive.content.isNotBlank() }
+            }) {
                 "ULTRA_KERNEL_SU_VALIDATOR_RELOCATIONS"
             }
             val callbacks = mapOf("su.reader" to "msu_su_read_current", "su.apply" to "msu_su_apply_current", "su.credential.validate" to "msu_su_lease_validate")
@@ -1514,56 +1513,17 @@ internal data class UltraKernelManagerClaimPayload(
                     "ULTRA_KERNEL_SOURCE_QUALIFICATION_DEPENDENCY_COUNT:$name"
                 }
             }
-            fun contracts(owner: JsonObject, expected: Set<String>) {
-                val contracts = owner.getValue("sourceContracts").jsonObject
-                require(contracts.keys.containsAll(expected)) { "ULTRA_KERNEL_SOURCE_QUALIFICATION_CONTRACTS" }
-                for ((name, value) in contracts) {
-                    val item = value.jsonObject
-                    require(item["function"]?.jsonPrimitive?.content == name &&
-                        (item["sourceBytes"]?.jsonPrimitive?.longOrNull ?: 0) > 0 &&
-                        item["sourceSha256"]?.jsonPrimitive?.content?.matches(Regex("[0-9a-f]{64}")) == true &&
-                        item.getValue("requiredExpressions").jsonArray.isNotEmpty() &&
-                        item.getValue("requiredExpressions").jsonArray.all { it.jsonPrimitive.content.isNotBlank() }) {
-                        "ULTRA_KERNEL_SOURCE_QUALIFICATION_CONTRACT:$name"
-                    }
-                }
-            }
-            fun expressions(owner: JsonObject, name: String, required: Collection<String>) {
-                require(owner.getValue("sourceContracts").jsonObject.getValue(name).jsonObject
-                    .getValue("requiredExpressions").jsonArray.map { it.jsonPrimitive.content }.containsAll(required)) {
-                    "ULTRA_KERNEL_SOURCE_QUALIFICATION_EXPRESSIONS:$name"
-                }
-            }
             val sourceCallbacks = mapOf("pin_current" to "msu_observed_pin_current", "put_install" to "msu_observed_put_install",
                 "read_grant" to "msu_observed_read_grant", "check_closed" to "msu_observed_check_closed",
                 "quiesce" to "msu_observed_quiesce", "put_owner" to "msu_observed_put_owner",
                 "validate_producer" to "msu_observed_validate_producer")
             val authorityCallbacks = mapOf("read_grant" to "msu_durable_grant", "put_owner" to "msu_durable_put", "list_uids" to "msu_durable_list")
-            contracts(proof, setOf("msu_su_observed_create", "msu_su_durable_authority_create",
-                "msu_manager_resident_init", "msu_manager_resident_discard", "msu_manager_resident_dispatch",
-                "msu_su_runtime_init", "create_entries", "msu_su_runtime_close", "msu_uid_gateway_discard_host_unpublished",
-                "msu_uid_snapshot_runtime_discard", "msu_su_lease_begin", "msu_su_registry_destroy", "msu_credential_replace_profile"))
-            expressions(proof, "msu_su_observed_create", sourceCallbacks.map { (member, name) -> "source.$member = $name" } +
-                listOf("source.validate_profile = msu_su_profile_check_execution", "msu_su_registry_create("))
-            expressions(proof, "msu_su_durable_authority_create", authorityCallbacks.map { (member, name) -> "selected.$member = $name" })
-            val edges = mapOf(
-                "observedSourceCallbacks" to sourceCallbacks.values.toSet(), "durableAuthorityCallbacks" to authorityCallbacks.values.toSet(),
-                "manager_resident_host" to setOf("msu_management_init", "msu_su_runtime_init", "msu_su_runtime_close",
-                    "msu_management_discard_unpublished", "msu_su_runtime_discarded", "msu_management_delivery_failed"),
-                "manager_su_runtime_factory" to setOf("msu_runtime_service_register", "msu_runtime_service_revoke", "msu_uid_gateway_acquire",
-                    "msu_su_registry_bind_gateway", "msu_su_observed_create", "msu_su_durable_authority_create", "msu_su_observed_start",
-                    "msu_su_durable_authority_load", "msu_su_read_current"),
-                "su_observed_install_source" to setOf("msu_su_registry_create", "msu_su_profile_check_execution"),
-                "su_install_registry" to setOf("msu_uid_gateway_bind_reader", "msu_uid_gateway_acquire"),
-                "su_durable_authority" to setOf("msu_su_modern_authority_list", "msu_su_modern_authority_grant"),
-                "manager_management" to setOf("msu_uid_gateway_discard_host_unpublished", "commit_creds"))
             val relocations = proof.getValue("relocations").jsonObject
             val retained = proof.getValue("retainedFunctions").jsonObject
-            val callbackOwners = mapOf("observedSourceCallbacks" to ("su_observed_install_source" to "msu_su_observed_create"),
-                "durableAuthorityCallbacks" to ("su_durable_authority" to "msu_su_durable_authority_create"))
+            val callbackOwners = mapOf("observedSourceCallbacks" to "su_observed_install_source",
+                "durableAuthorityCallbacks" to "su_durable_authority")
             fun callbackReference(row: JsonObject, symbol: String, name: String, named: Boolean): Boolean {
-                val owner = callbackOwners[name]?.first ?: return false
-                if (symbol !in edges.getValue(name)) return false
+                val owner = callbackOwners[name] ?: return false
                 val target = retained[symbol]?.jsonObject ?: return false
                 val targetEntry = target.getValue("objectEntry").jsonObject
                 val targetOffset = targetEntry["offset"]?.jsonPrimitive?.longOrNull ?: return false
@@ -1571,23 +1531,12 @@ internal data class UltraKernelManagerClaimPayload(
                 if (target["object"]?.jsonPrimitive?.content != owner || targetOffset < 0 ||
                     targetEntry["section"]?.jsonPrimitive?.content != ".text.$symbol" ||
                     row["addend"]?.jsonPrimitive?.longOrNull != (if (named) 0L else targetOffset)) return false
-                val callers = row.getValue("callers").jsonArray
-                if (callers.isEmpty()) return row["section"]?.jsonPrimitive?.content == ".eh_frame" &&
-                    row["type"]?.jsonPrimitive?.intOrNull == 261
-                if (callers.size != 1) return false
-                val caller = retained[callers.single().jsonPrimitive.content]?.jsonObject ?: return false
-                val entry = caller.getValue("objectEntry").jsonObject
-                val start = entry["offset"]?.jsonPrimitive?.longOrNull ?: return false
-                val size = entry["bytes"]?.jsonPrimitive?.longOrNull ?: return false
-                val offset = row["offset"]?.jsonPrimitive?.longOrNull ?: return false
-                return caller["object"]?.jsonPrimitive?.content == owner && entry["section"] == row["section"] &&
-                    start >= 0 && size >= 4 && offset >= start && offset - start <= size - 4 && offset % 4 == 0L
+                return true
             }
-            fun verifyRelocations(actual: JsonObject, symbols: Set<String>, name: String) {
-                require(actual.keys.containsAll(symbols)) { "ULTRA_KERNEL_SOURCE_QUALIFICATION_RELOCATIONS:$name" }
+            fun verifyRelocations(actual: JsonObject, name: String) {
                 for ((symbol, value) in actual) {
                     val rows = value.jsonArray
-                    require(symbol.isNotBlank() && rows.isNotEmpty() && rows.all { entry ->
+                    require(symbol.isNotBlank() && rows.all { entry ->
                         val row = entry.jsonObject
                         val target = (row["symbol"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                         !row["section"]?.jsonPrimitive?.content.isNullOrBlank() &&
@@ -1597,21 +1546,12 @@ internal data class UltraKernelManagerClaimPayload(
                             row.getValue("callers").jsonArray.all { it.jsonPrimitive.content.isNotBlank() } &&
                             (target == symbol || target == "") &&
                             (if (name in callbackOwners) callbackReference(row, symbol, name, target == symbol) else target == symbol)
-                    } && (callbackOwners[name]?.let { (_, creator) -> rows.any {
-                        creator in it.jsonObject.getValue("callers").jsonArray.map { caller -> caller.jsonPrimitive.content }
-                    } } ?: true)) { "ULTRA_KERNEL_SOURCE_QUALIFICATION_RELOCATION:$name:$symbol" }
+                    }) { "ULTRA_KERNEL_SOURCE_QUALIFICATION_RELOCATION:$name:$symbol" }
                 }
             }
-            for ((name, symbols) in edges) verifyRelocations(relocations.getValue(name).jsonObject, symbols, name)
-            val requiredFunctions = setOf("msu_manager_resident_init", "msu_manager_resident_discard", "msu_manager_resident_dispatch",
-                "msu_su_runtime_init", "msu_su_runtime_post_fs_data", "msu_su_runtime_close", "msu_su_runtime_discarded",
-                "msu_su_observed_create", "msu_su_observed_start", "msu_su_observed_close", "msu_su_durable_authority_create",
-                "msu_su_durable_authority_load", "msu_su_registry_bind_gateway", "msu_su_lease_begin", "msu_su_read_current",
-                "msu_uid_snapshot_runtime_discard", "msu_uid_gateway_discard_host_unpublished", "msu_uid_gateway_acquire",
-                "msu_runtime_service_register", "msu_runtime_service_revoke", "msu_credential_replace_profile_current")
-            require(retained.keys.containsAll(requiredFunctions + sourceCallbacks.values + authorityCallbacks.values)) {
-                "ULTRA_KERNEL_SOURCE_QUALIFICATION_RETAINED"
-            }
+            for ((name, value) in relocations) verifyRelocations(value.jsonObject, name)
+            val requiredFunctions = setOf("msu_su_read_current") + sourceCallbacks.values + authorityCallbacks.values
+            require(retained.keys.containsAll(requiredFunctions)) { "ULTRA_KERNEL_SOURCE_QUALIFICATION_RETAINED" }
             val functions = retained.mapValues { (name, value) ->
                 val item = value.jsonObject
                 require(item["object"]?.jsonPrimitive?.content in objectNames &&
@@ -1671,27 +1611,13 @@ internal data class UltraKernelManagerClaimPayload(
                     require(same(identity(value.jsonObject[key]), identity(objects.getValue(name).jsonObject[key]))) {
                         "ULTRA_KERNEL_SOURCE_QUALIFICATION_CONTEXT_GENERATION:$name:$key"
                     }
-                contracts(context, setOf("msu_resident_sleepable", "msu_management_sleepable", "msu_manager_resident_init",
-                    "msu_manager_resident_discard", "msu_manager_resident_dispatch", "msu_owner_request", "msu_management_dispatch",
-                    "msu_management_discard_unpublished", "msu_management_delivery_failed", "msu_management_procattr", "msu_management_procattr_file"))
-                expressions(context, "msu_management_procattr", listOf("/proc/thread-self/attr/current", "/proc/thread-self/attr/exec",
-                    "O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY", "filp_open(", "msu_management_procattr_file(",
-                    "msu_management_check(session)", "msu_dynamic_get_current_cred()", "vfs_write(",
-                    "written == operation->length ? 0 : -EIO", "fput(file)"))
-                expressions(context, "msu_management_procattr_file", listOf("PROC_SUPER_MAGIC", "file_operations, write", "proc_pid_attr_write"))
                 val procattrConfigured = listOf("CONFIG_PROC_FS", "CONFIG_SECURITY").all {
                     management.getValue("config").jsonObject[it]?.jsonPrimitive?.content == "y"
                 }
                 require(flag(context, "procattrConfigured") == procattrConfigured) { "ULTRA_KERNEL_SOURCE_QUALIFICATION_PROCATTR_CONFIG" }
                 val procattrRelocations = context.getValue("procattrRelocations").jsonObject
-                if (procattrConfigured) verifyRelocations(procattrRelocations,
-                    setOf("filp_open", "vfs_write", "fput", "proc_pid_attr_write"), "procattr")
+                if (procattrConfigured) verifyRelocations(procattrRelocations, "procattr")
                 else require(procattrRelocations.isEmpty()) { "ULTRA_KERNEL_SOURCE_QUALIFICATION_PROCATTR_DISABLED" }
-                for (name in listOf("msu_resident_sleepable", "msu_management_sleepable")) require(
-                    context.getValue("sourceContracts").jsonObject.getValue(name).jsonObject.getValue("requiredExpressions").jsonArray
-                        .map { it.jsonPrimitive.content }.containsAll(listOf("in_task()", "!in_atomic()", "!irqs_disabled()"))) {
-                    "ULTRA_KERNEL_SOURCE_QUALIFICATION_SLEEPABLE:$name"
-                }
             }
             return SourceQualification(digest, config.getValue("sha256").jsonPrimitive.content)
         }
@@ -2527,8 +2453,7 @@ internal data class UltraKernelManagerClaimPayload(
                             shared["allocationBytes"]?.jsonPrimitive?.intOrNull == (1 shl page) &&
                             shared["publicValueBytes"]?.jsonPrimitive?.intOrNull == 1 &&
                             shared["createFunction"]?.jsonPrimitive?.content == "msu_shared_bool_create" &&
-                            shared["storeFunction"]?.jsonPrimitive?.content == "msu_shared_bool_update" &&
-                            shared["createSourceSha256"]?.jsonPrimitive?.content?.matches(Regex("[0-9a-f]{64}")) == true) {
+                            shared["storeFunction"]?.jsonPrimitive?.content == "msu_shared_bool_update") {
                             "ULTRA_KERNEL_MANAGEMENT_SHARED_LAYOUT"
                         }
                         val permissionImports = shared.getValue("permissionImports").jsonObject

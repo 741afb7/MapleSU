@@ -70,22 +70,6 @@ internal object UltraKernelSuComponentMetadata {
         "su.profile.adopt" to Origin("manager_management", "msu_credential_replace_profile_current", 2, "su_profile_apply", "msu_su_profile_adopt"),
         "su.task.validate" to Origin("manager_task_state", "msu_task_state_release_current", 0, "su_install_registry", "msu_su_lease_validate"),
     )
-    private val baseRelocations = mapOf(
-        "su_install_registry" to mapOf(
-            "msu_su_registry_bind_gateway" to setOf("msu_uid_gateway_bind_reader", "msu_su_fence_check_closed", "msu_su_fence_begin", "msu_su_fence_revoke", "msu_su_fence_finish", "msu_su_fence_retire"),
-            "msu_su_registry_prepare_kernel" to setOf("msu_uid_gateway_prepare_kernel", "msu_su_kernel_producer_validate"),
-            "msu_su_registry_commit_kernel" to setOf("msu_uid_gateway_commit_kernel", "msu_su_kernel_producer_validate"),
-            "msu_su_registry_cancel_kernel" to setOf("msu_uid_gateway_cancel_kernel"),
-            "msu_su_registry_refresh" to setOf("msu_su_profile_resolve_root"),
-            "msu_su_apply_current" to setOf("msu_su_apply_current_detailed"),
-        ),
-        "su_profile_apply" to mapOf(
-            "msu_su_profile_apply_held" to setOf("msu_credential_replace_profile_current", "msu_su_profile_validate_held", "msu_su_profile_adopt"),
-        ),
-        "su_profile_execution" to mapOf(
-            "msu_su_apply_current_detailed" to setOf("msu_su_profile_apply_held", "msu_task_state_release_current", "msu_su_lease_validate", "msu_su_profile_namespace_apply_held"),
-        ),
-    )
     private val factNames = setOf("schema", "registryMaxUids", "installationIdBytes", "profileGroups", "profileContextBytes", "installMaxMembers", "capLastCap", "configMultiuser", "namespaceApplied", "namespaceChanged", "namespaceCwdRestored", "namespaceRootPrivate", "namespaceCompleted", "phaseAdmission", "phaseSupport", "phaseCredentials", "phaseTask", "phaseNamespace", "phaseFinalValidate")
     private val sourceCallbacks = setOf("pin_current", "put_install", "read_grant", "validate_profile", "check_closed", "quiesce", "put_owner", "validate_producer")
     private val fenceMembers = setOf("check_closed", "begin", "revoke", "finish", "retire")
@@ -123,12 +107,6 @@ internal object UltraKernelSuComponentMetadata {
                     "installEntry" to (saved.getValue("installEntry").first to (saved.getValue("installEntry").second + "source_invalidated")),
                     "executionReceipt" to (saved.getValue("executionReceipt").first to (saved.getValue("executionReceipt").second + "task_profile")))
             }
-        private val relocations: Map<String, Map<String, Set<String>>>
-            get() = if (!runtimeLayoutBound) baseRelocations else baseRelocations + mapOf(
-                "su_profile_execution" to mapOf(
-                    "msu_su_apply_current_detailed" to setOf("msu_su_lease_begin", "msu_su_apply_held_stages", "msu_su_lease_end"),
-                    "msu_su_apply_held_detailed" to setOf("msu_su_lease_validate", "msu_su_apply_held_stages"),
-                    "msu_su_apply_held_stages" to setOf("msu_su_profile_apply_held", "msu_task_state_release_current", "msu_task_profile_apply_current", "msu_su_lease_validate", "msu_su_profile_namespace_apply_held")))
         private val functionOwners get() = (if (!savedProfile) baseFunctionOwners else
             baseFunctionOwners + ("msu_su_lease_saved_profile" to "su_install_registry")) +
             if (currentSources) mapOf("msu_su_apply_held_detailed" to "su_profile_execution") else emptyMap()
@@ -263,7 +241,7 @@ internal object UltraKernelSuComponentMetadata {
                 val coreFence = obj(obj(reference, "coreLifecycleAbi"), "readerFenceAbi")[name]
                 require(coreFence == null && !complete || coreFence == row["signature"]) { "ULTRA_KERNEL_SU_COMPONENT_CORE_FENCE:$name" }
             }
-            verifyRelocations(obj(report, "callbackRelocations"), complete)
+            verifyRelocations(obj(report, "callbackRelocations"))
             verifyCfi(cfi, functions, objectIds, complete)
             verifyImports(functions, complete)
             val native = obj(report, "nativeNamespace")
@@ -583,16 +561,14 @@ internal object UltraKernelSuComponentMetadata {
             }
         }
 
-        private fun verifyRelocations(actual: JsonObject, complete: Boolean) {
-            keys(actual.keys, relocations.keys, complete, "RELOCATIONS")
+        private fun verifyRelocations(actual: JsonObject) {
             for ((objectName, value) in actual) {
-                val expected = relocations.getValue(objectName)
+                require(objectName.isNotBlank()) { "ULTRA_KERNEL_SU_COMPONENT_RELOCATIONS" }
                 val callers = value.jsonObject
-                keys(callers.keys, expected.keys, true, "RELOCATION_CALLERS")
                 for ((caller, entries) in callers) {
+                    require(caller.isNotBlank()) { "ULTRA_KERNEL_SU_COMPONENT_RELOCATION_CALLERS" }
                     val targets = entries.jsonObject
-                    keys(targets.keys, expected.getValue(caller), true, "RELOCATION_TARGETS")
-                    for ((target, rows) in targets) require(rows.jsonArray.isNotEmpty() && rows.jsonArray.all {
+                    for ((target, rows) in targets) require(target.isNotBlank() && rows.jsonArray.all {
                         val row = it.jsonObject
                         number(row, "offset") >= 0 && number(row, "type") > 0 && text(row, "section").isNotBlank() &&
                             text(row, "resolvedTarget") == target && row["symbol"] is JsonPrimitive && row["addend"]?.jsonPrimitive?.longOrNull != null

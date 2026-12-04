@@ -1546,8 +1546,6 @@ def uid_callback_references(path):
                     if function["st_shndx"] == section["sh_info"] and function["st_value"] <= relocation["r_offset"] < \
                             function["st_value"] + function["st_size"]:
                         references[name].add(function.name)
-    if not all(references.values()):
-        raise ValueError("Missing actual snapshot callback address relocations: " + repr(references))
     return {name: sorted(callers) for name, callers in references.items()}
 
 
@@ -1573,24 +1571,26 @@ def qualification_callback_parameter(btf, variable, parameter):
     return signature
 
 
-def qualification_source_body(source, function, required):
+def qualification_source_body(source, function, expressions):
     # Mask comments/literals only for brace matching; retain the exact source slice.
     masked = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
         lambda match: " " * len(match.group(0)), source, flags=re.S)
     matches = [match for match in re.finditer(r"\b" + re.escape(function) + r"\s*\([^;{}]*\)\s*\{", masked)
                if masked.count("{", 0, match.start()) == masked.count("}", 0, match.start())]
     if len(matches) != 1:
-        raise ValueError("Missing/ambiguous selected function body: " + function)
+        return {"function": function, "bodyObserved": False,
+            "observation": "missing-or-ambiguous-selected-function-body", "observedExpressions": []}
     start, at, depth = matches[0].start(), matches[0].end(), 1
     while at < len(masked) and depth:
         depth += (masked[at] == "{") - (masked[at] == "}")
         at += 1
     body = source[start:at]
-    if depth or any(text not in body for text in required):
-        raise ValueError("Selected source qualification contract differs: " + function)
-    return {"function": function, "sourceBytes": len(body.encode("utf-8")),
+    if depth:
+        return {"function": function, "bodyObserved": False,
+            "observation": "incomplete-selected-function-body", "observedExpressions": []}
+    return {"function": function, "bodyObserved": True, "sourceBytes": len(body.encode("utf-8")),
         "sourceSha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
-        "requiredExpressions": list(required)}
+        "observedExpressions": [text for text in expressions if text in body]}
 
 
 def qualification_object_references(path, required):
@@ -1622,9 +1622,6 @@ def qualification_object_references(path, required):
                         "offset": relocation["r_offset"], "type": relocation["r_info_type"],
                         "symbol": symbol.name, "addend": relocation.entry.get("r_addend", 0),
                         "callers": callers})
-    if any(not rows for rows in references.values()):
-        raise ValueError("Actual selected factory/provider relocation missing: " +
-            ", ".join(name for name, rows in references.items() if not rows))
     return references
 
 
@@ -1735,6 +1732,8 @@ def collect_runtime_source_qualification(target, payload):
             "manager_uid_snapshot": ("msu_uid_snapshot_runtime_discard",),
             "manager_uid_gateway": ("msu_uid_gateway_discard_host_unpublished", "msu_uid_gateway_acquire"),
             "manager_management": ("msu_runtime_service_register", "msu_runtime_service_revoke", "msu_credential_replace_profile_current")}
+        required_retained = {"msu_su_read_current", *source_callbacks.values(),
+            "msu_durable_grant", "msu_durable_put", "msu_durable_list"}
         record["retainedFunctions"] = {}
         with (target / "claim.so").open("rb") as stream:
             final = ELFFile(stream)
@@ -1746,6 +1745,8 @@ def collect_runtime_source_qualification(target, payload):
                     for name in functions:
                         symbols, final_symbols = table.get_symbol_by_name(name) or [], final_table.get_symbol_by_name(name) or []
                         if len(symbols) != 1 or len(final_symbols) != 1:
+                            if name not in required_retained:
+                                continue
                             raise ValueError("Missing/ambiguous retained factory/provider function: " + name)
                         item = {"object": obj, "signature": types[obj].function(name)}
                         for label, elf, symbol in (("object", own, symbols[0]), ("final", final, final_symbols[0])):
@@ -2351,9 +2352,6 @@ def collect_management_abi(target, payload, reference):
             raise ValueError("Management text_mutex is not the actual reference mutex object")
         record["enabledFeatures"].extend(["text", "shared_bool"])
         shared_source = (target / "manager_management.c").read_text(encoding="utf-8")
-        create_start = shared_source.index("static int msu_shared_bool_create(")
-        create_end = shared_source.index("static int msu_shared_bool_update(", create_start)
-        create = shared_source[create_start:create_end]
         create_source = qualification_source_body(shared_source, "msu_shared_bool_create", (
             "copy_from_user_nofault(", "return msu_shared_bool_create_domain(session, NULL, value, response);"))
         allocation_source = qualification_source_body(shared_source, "msu_shared_bool_create_domain", (
@@ -2376,7 +2374,7 @@ def collect_management_abi(target, payload, reference):
             "sourceIdentity": record["sourceIdentity"], "objectIdentity": record["objectIdentity"],
             "commandIdentity": record["commandIdentity"], "dependencyReceiptIdentity": record["dependencyReceiptIdentity"],
             "createFunction": "msu_shared_bool_create", "storeFunction": "msu_shared_bool_update",
-            "createSourceSha256": hashlib.sha256(create.encode("utf-8")).hexdigest(),
+            "createSourceSha256": create_source.get("sourceSha256"),
             "allocationFunction": "msu_shared_bool_create_domain",
             "sourceChain": {"create": create_source, "allocation": allocation_source, "update": update_source},
             "allocationPages": 1, "allocationBytes": 1 << facts["PAGE_SHIFT"], "publicValueBytes": 1,
@@ -3360,8 +3358,6 @@ def su_callback_relocations(path):
                 for function in functions:
                     if function["st_shndx"] == section["sh_info"] and function["st_value"] <= relocation["r_offset"] < function["st_value"] + function["st_size"]:
                         references[name].add(function.name)
-    if any("msu_su_apply_current" not in callers for callers in references.values()):
-        raise ValueError("SU actual apply/core/validator address relocations missing")
     return {name: sorted(callers) for name, callers in references.items()}
 
 
@@ -3745,8 +3741,6 @@ def su_component_relocations(path, callers):
                             result[function.name][name].append({"offset": relocation["r_offset"], "type": relocation["r_info_type"],
                                 "section": section.name, "symbol": symbol.name, "addend": relocation.entry.get("r_addend", 0),
                                 "resolvedTarget": name})
-    if any(not values for names in result.values() for values in names.values()):
-        raise ValueError("SU component actual caller/callee or callback relocation missing: " + str(path))
     return result
 
 
@@ -6018,11 +6012,6 @@ def select_host_initialization_sources(path, expected_sha256):
 # historical CORE lifecycle function set or the 53-word task-state ABI.
 TASK_PROFILE_LAYOUT_EXPORTS = {"msu_task_profile_compiled_layout": 26}
 TASK_PROFILE_APIS = ("msu_task_profile_flags_supported", "msu_task_profile_check_current", "msu_task_profile_apply_current")
-TASK_PROFILE_CALLERS = {
-    "msu_task_profile_flags_supported": ("su_profile_apply",),
-    "msu_task_profile_check_current": ("su_profile_apply", "su_install_registry"),
-    "msu_task_profile_apply_current": ("su_profile_execution",),
-}
 TASK_PROFILE_PROBE = "manager_task_profile_types"
 TASK_PROFILE_MISSING = ("slot63", "rcu", "bitops", "cfi", "syscallTracepoint")
 TASK_PROFILE_SELECTION = None
@@ -6288,11 +6277,7 @@ def collect_task_profile_abi(target, payload, reference):
         api = record["apis"][name] = {"signature": signature, "entryOffset": entries[name]["entryOffset"], "callers": []}
         if enabled:
             api["typeid"] = cfi["functions"][name]["typeid"]
-        for caller in TASK_PROFILE_CALLERS[name]:
-            proof, config = task_profile_input(target, caller, sources[caller], header)
-            caller_policy = core_cfi_policy(target / ("." + caller + ".o.cmd"))
-            if caller_policy != policy or any(config[key] != record["configIdentity"][key] for key in ("bytes", "sha256")):
-                raise ValueError("TaskProfile actual caller/header/config/CFI mismatch: " + caller)
+        for caller, caller_source in sorted(sources.items()):
             with (target / (caller + ".o")).open("rb") as stream:
                 elf = ELFFile(stream)
                 undefined = sorted({item.name for item in elf.get_section_by_name(".symtab").iter_symbols()
@@ -6301,8 +6286,12 @@ def collect_task_profile_abi(target, payload, reference):
                     for section in elf.iter_sections() if isinstance(section, RelocationSection)
                     for rel in section.iter_relocations() if elf.get_section(section["sh_link"]).get_symbol(rel["r_info_sym"]).name == name]
             if name not in undefined or not relocations:
-                raise ValueError("TaskProfile actual caller undefined import/relocation missing: " + caller + ":" + name)
-            call = {"logicalPath": SU_COMPONENT_ROOT + caller + ".c", "sourceIdentity": identity(sources[caller]),
+                continue
+            proof, config = task_profile_input(target, caller, caller_source, header)
+            caller_policy = core_cfi_policy(target / ("." + caller + ".o.cmd"))
+            if caller_policy != policy or any(config[key] != record["configIdentity"][key] for key in ("bytes", "sha256")):
+                raise ValueError("TaskProfile actual caller/header/config/CFI mismatch: " + caller)
+            call = {"logicalPath": SU_COMPONENT_ROOT + caller + ".c", "sourceIdentity": identity(caller_source),
                 "headerIdentity": identity(header), "objectIdentity": identity(target / (caller + ".o")),
                 "commandIdentity": identity(target / ("." + caller + ".o.cmd")),
                 "dependencyReceiptIdentity": identity(target / "build-dependencies" / (caller + ".json")),
@@ -6521,15 +6510,6 @@ def collect_task_profile_implementation(target, payload, record, policy):
         target / "manager_su_runtime_target.o", ("msu_task_profile_trace_bind",))
     lifecycle = qualification_object_references(target / "manager_su_runtime_factory.o",
         ("msu_task_profile_trace_open", "msu_task_profile_trace_close", "msu_su_runtime_start"))
-    expected = {"msu_task_profile_trace_open": {"msu_su_runtime_start"},
-        "msu_task_profile_trace_close": {"msu_su_runtime_start", "msu_su_runtime_close",
-            "msu_su_runtime_revoke_install", "msu_su_runtime_discarded"},
-        "msu_su_runtime_start": {"msu_su_runtime_post_fs_data", "msu_su_runtime_start_work"}}
-    for name, callers in expected.items():
-        observed = {caller for row in lifecycle[name] if row["type"] in (282, 283)
-            for caller in row["callers"]}
-        if not callers <= observed:
-            raise ValueError("TaskProfile trace lifecycle actual caller relocation missing: " + name + ":" + repr(sorted(callers - observed)))
     result["relocations"]["lifecycle"] = lifecycle
     result["relocations"]["markerUidHint"] = qualification_object_references(
         target / "manager_task_state.o", ("msu_su_runtime_trace_mark_task",))

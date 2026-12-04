@@ -1,6 +1,7 @@
 #include "su_uid_copies.h"
 #include "maplesu_storage_private.h"
 #include "module_base_kernel_mem.h"
+#include "maplesu_operation_wait_private.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
@@ -93,6 +94,58 @@ bool remove_copy(int root, const char* name, uint32_t uid) {
     } else if (errno != ENOENT) return false;
     return unlinkat(root, name, AT_REMOVEDIR) == 0;
 }
+bool same_file_state(const struct stat& before, const struct stat& after) {
+    return before.st_dev == after.st_dev && before.st_ino == after.st_ino &&
+        before.st_mode == after.st_mode && before.st_uid == after.st_uid &&
+        before.st_gid == after.st_gid && before.st_nlink == after.st_nlink &&
+        before.st_size == after.st_size &&
+        before.st_mtim.tv_sec == after.st_mtim.tv_sec && before.st_mtim.tv_nsec == after.st_mtim.tv_nsec &&
+        before.st_ctim.tv_sec == after.st_ctim.tv_sec && before.st_ctim.tv_nsec == after.st_ctim.tv_nsec;
+}
+bool has_label(int fd) {
+    char observed[128]{};
+    const auto size = fgetxattr(fd, "security.selinux", observed, sizeof(observed));
+    return (size == sizeof(label) || size == sizeof(label) - 1) &&
+        memcmp(observed, label, sizeof(label) - 1) == 0 &&
+        (size != sizeof(label) || observed[size - 1] == 0);
+}
+// A UID owns its executable, so matching metadata alone never proves its bytes.
+// Return one only after comparing both pinned files and checking their stability.
+int matching_copy(int directory, int source, uint32_t uid, const struct stat& expected) {
+    Fd existing{openat(directory, "su", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)};
+    if (existing.value < 0) return errno == ENOENT ? 0 : -1;
+    struct stat original{}, prior{};
+    if (fstat(source, &original) != 0 || fstat(existing.value, &prior) != 0) return -1;
+    if (!S_ISREG(original.st_mode) || original.st_uid != 0 || original.st_gid != 0 ||
+        original.st_nlink != 1 || (original.st_mode & 07777) != 0700 || original.st_size <= 0 ||
+        !S_ISREG(prior.st_mode) || prior.st_uid != uid || prior.st_gid != uid ||
+        prior.st_nlink != 1 || prior.st_dev != expected.st_dev || prior.st_ino != expected.st_ino) {
+        errno = ESTALE;
+        return -1;
+    }
+    errno = 0;
+    if (!has_label(source)) { if (!errno) errno = ESTALE; return -1; }
+    if ((prior.st_mode & 07777) != 0700 || prior.st_size != original.st_size || !has_label(existing.value)) return 0;
+    char source_bytes[16384], existing_bytes[16384];
+    for (off_t offset = 0; offset < original.st_size;) {
+        if (!maplesu::deadline::available()) return -1;
+        const size_t count = std::min<off_t>(sizeof(source_bytes), original.st_size - offset);
+        ssize_t source_size, existing_size;
+        do { source_size = pread(source, source_bytes, count, offset); } while (source_size < 0 && errno == EINTR);
+        if (source_size < 0) return -1;
+        do { existing_size = pread(existing.value, existing_bytes, count, offset); } while (existing_size < 0 && errno == EINTR);
+        if (existing_size < 0) return -1;
+        if (static_cast<size_t>(source_size) != count || static_cast<size_t>(existing_size) != count ||
+            std::memcmp(source_bytes, existing_bytes, count)) return 0;
+        offset += count;
+    }
+    struct stat source_after{}, existing_after{};
+    if (fstat(source, &source_after) != 0 || fstat(existing.value, &existing_after) != 0) return -1;
+    if (!same_file_state(original, source_after)) { errno = ESTALE; return -1; }
+    if (!same_file_state(prior, existing_after)) return 0;
+    // Keep durability after a prior publication lost its final fsync receipt.
+    return fsync(existing.value) == 0 ? 1 : -1;
+}
 bool write_copy(int root, int source, uint32_t uid) {
     char name[16];
     snprintf(name, sizeof(name), "u-%08x", uid);
@@ -111,7 +164,12 @@ bool write_copy(int root, int source, uint32_t uid) {
     if (fstatat(directory.value, "su", &st, AT_SYMLINK_NOFOLLOW) == 0) {
         if (!S_ISREG(st.st_mode) || st.st_uid != uid || st.st_gid != uid || st.st_nlink != 1)
             return false;
+        const int matches = has_label(directory.value) ? matching_copy(directory.value, source, uid, st) : 0;
+        if (matches < 0) return false;
+        if (matches) return fchmod(directory.value, frozen ? 0700 : 0710) == 0 && fsync(directory.value) == 0;
     } else if (errno != ENOENT) return false;
+    if (!has_label(directory.value) &&
+        fsetxattr(directory.value, "security.selinux", label, sizeof(label), 0) != 0) return false;
     std::string temporary;
     Fd output{-1};
     for (unsigned attempt = 0; attempt < 32; ++attempt) {
@@ -199,7 +257,7 @@ extern "C" KModErr maplesu_freeze_su_copies() {
 
 extern "C" void maplesu_thaw_su_copies() { frozen = false; }
 
-extern "C" KModErr maplesu_sync_su_copies(const std::vector<uint32_t>& uids) {
+static KModErr sync_su_copies(const std::vector<uint32_t>& uids, uint32_t target_uid) {
     Fd data{open("/data", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)};
     maplesu::storage::StorageContext context;
     const auto located = maplesu::storage::current_context(context);
@@ -209,6 +267,16 @@ extern "C" KModErr maplesu_sync_su_copies(const std::vector<uint32_t>& uids) {
     struct stat st{};
     if (root.value < 0 || fstat(root.value, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != 0 ||
         st.st_gid != 0 || (st.st_mode & 0022)) return KModErr::ERR_MODULE_OPEN_DIR;
+    if (target_uid && std::find(uids.begin(), uids.end(), target_uid) == uids.end()) {
+        char path[16];
+        snprintf(path, sizeof(path), "u-%08x", target_uid);
+        if (fstatat(root.value, path, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno != ENOENT) return KModErr::ERR_MODULE_OPEN_DIR;
+            return fsync(root.value) == 0 ? KModErr::OK : KModErr::ERR_MODULE_WRITE_FILE;
+        }
+        if (!remove_copy(root.value, path, target_uid)) return KModErr::ERR_MODULE_WRITE_FILE;
+        return fsync(root.value) == 0 ? KModErr::OK : KModErr::ERR_MODULE_WRITE_FILE;
+    }
     Fd private_directory{openat(root.value, "u-00000000", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)};
     if (private_directory.value < 0 || fstat(private_directory.value, &st) != 0 ||
         st.st_uid != 0 || st.st_gid != 0 || (st.st_mode & 07777) != 0700)
@@ -217,6 +285,10 @@ extern "C" KModErr maplesu_sync_su_copies(const std::vector<uint32_t>& uids) {
     if (source.value < 0 || fstat(source.value, &st) != 0 || !S_ISREG(st.st_mode) ||
         st.st_uid != 0 || st.st_gid != 0 || st.st_nlink != 1 || (st.st_mode & 07777) != 0700)
         return KModErr::ERR_MODULE_OPEN_FILE;
+    if (target_uid) {
+        if (!write_copy(root.value, source.value, target_uid)) return KModErr::ERR_MODULE_WRITE_FILE;
+        return fsync(root.value) == 0 ? KModErr::OK : KModErr::ERR_MODULE_WRITE_FILE;
+    }
     const int duplicate = dup(root.value);
     if (duplicate < 0) return KModErr::ERR_MODULE_OPEN_DIR;
     DIR* entries = fdopendir(duplicate);
@@ -241,6 +313,14 @@ extern "C" KModErr maplesu_sync_su_copies(const std::vector<uint32_t>& uids) {
     for (uint32_t uid : uids)
         if (uid && !write_copy(root.value, source.value, uid)) return KModErr::ERR_MODULE_WRITE_FILE;
     return fsync(root.value) == 0 ? KModErr::OK : KModErr::ERR_MODULE_WRITE_FILE;
+}
+
+extern "C" KModErr maplesu_sync_su_copies(const std::vector<uint32_t>& uids) {
+    return sync_su_copies(uids, 0);
+}
+extern "C" KModErr maplesu_sync_su_copy(const std::vector<uint32_t>& uids, uint32_t uid) {
+    if (!uid) return KModErr::ERR_MODULE_PARAM;
+    return sync_su_copies(uids, uid);
 }
 
 extern "C" KModErr maplesu_sync_su_copies_from_control(uint64_t control) {
@@ -301,13 +381,6 @@ extern "C" KModErr maplesu_verify_su_copies_from_control(uint64_t control) {
     std::vector<uint32_t> uids;
     auto error = read_uids(control, uids);
     if (is_failed(error)) return error;
-    const auto has_label = [](int fd) {
-        char observed[128]{};
-        const auto size = fgetxattr(fd, "security.selinux", observed, sizeof(observed));
-        return (size == sizeof(label) || size == sizeof(label) - 1) &&
-            memcmp(observed, label, sizeof(label) - 1) == 0 &&
-            (size != sizeof(label) || observed[size - 1] == 0);
-    };
     Fd data{open("/data", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)};
     maplesu::storage::StorageContext context;
     const auto located = maplesu::storage::current_context(context);

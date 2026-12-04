@@ -75,10 +75,37 @@ struct msu_su_observed_provider {
     u64 candidate;
     struct msu_su_observed_publication_receipt publication;
     int last_error;
-    bool closed, started, uncertain, marks_detached;
+    bool closed, started, uncertain, marks_detached, unpublished;
     atomic_t authority_dirty;
 };
 static void msu_observed_scan_work(struct work_struct *work);
+static bool msu_observed_name_is(const struct qstr *name,const char *expected)
+{
+    return MSU_DYN_FIELD(name, qstr, len) == strlen(expected) &&
+        !memcmp(MSU_DYN_FIELD(name, qstr, name),expected,MSU_DYN_FIELD(name, qstr, len));
+}
+static bool msu_observed_source_event(const struct msu_observed_mark *watch,const struct qstr *name)
+{
+    const char *text = MSU_DYN_FIELD(name, qstr, name);
+    u32 length = MSU_DYN_FIELD(name, qstr, len),i;
+    if (watch->child[0]) return msu_observed_name_is(name,watch->child);
+    if (watch->kind == 1)
+        return msu_observed_name_is(name,"packages.list") ||
+            msu_observed_name_is(name,"packages-backup.xml") ||
+            msu_observed_name_is(name,"packages.xml") ||
+            msu_observed_name_is(name,"packages.xml.reservecopy");
+    if (!watch->kind)
+        return msu_observed_name_is(name,"package-restrictions-backup.xml") ||
+            msu_observed_name_is(name,"package-restrictions.xml") ||
+            msu_observed_name_is(name,"package-restrictions.xml.reservecopy");
+    if (watch->kind == 3 && !strcmp(watch->path,"/data/adb/maplesu/authorization")) {
+        for (i = 0; i < length && text[i] >= '0' && text[i] <= '9'; ++i) {}
+        return (length && i == length) || (length > 15 && !memcmp(text,"user-",5) &&
+            !memcmp(text + length - 10,".authority",10));
+    }
+    return msu_observed_name_is(name,"authorizations.bin") ||
+        msu_observed_name_is(name,"superuser-journal.json");
+}
 int msu_observed_inode_event(struct fsnotify_mark *mark,u32 mask,struct inode *inode,
     struct inode *dir,const struct qstr *name,u32 cookie);
 void msu_observed_free_mark(struct fsnotify_mark *mark);
@@ -460,14 +487,13 @@ int msu_observed_inode_event(struct fsnotify_mark *mark,u32 mask,struct inode *i
     struct msu_observed_mark *watch = container_of(mark,struct msu_observed_mark,mark);
     (void)inode; (void)dir; (void)cookie;
     if (READ_ONCE(watch->provider->closed)) return 0;
-    if (name && watch->child[0] && !(mask & (FS_DELETE_SELF | FS_MOVE_SELF | FS_UNMOUNT)) &&
-        (MSU_DYN_FIELD(name, qstr, len) != strlen(watch->child) || memcmp(MSU_DYN_FIELD(name, qstr, name),watch->child,MSU_DYN_FIELD(name, qstr, len)))) return 0;
+    if (name && !(mask & (FS_DELETE_SELF | FS_MOVE_SELF | FS_UNMOUNT)) &&
+        !msu_observed_source_event(watch,name)) return 0;
     if (mask & (FS_DELETE_SELF | FS_MOVE_SELF | FS_UNMOUNT)) WRITE_ONCE(watch->active,false);
     if (watch->kind >= 2 && (!name || !watch->child[0] ||
         (MSU_DYN_FIELD(name, qstr, len) == strlen(watch->child) && !memcmp(MSU_DYN_FIELD(name, qstr, name),watch->child,MSU_DYN_FIELD(name, qstr, len)))))
         atomic_set(&watch->provider->authority_dirty,1);
-    if (!name || !(mask & FS_ISDIR) || watch->kind >= 2)
-        schedule_delayed_work(&watch->provider->work,0);
+    schedule_delayed_work(&watch->provider->work,0);
     return 0;
 }
 void msu_observed_freeing_mark(struct fsnotify_mark *mark,struct fsnotify_group *group)
@@ -600,6 +626,7 @@ static int msu_observed_publish(struct msu_su_observed_provider *provider,
 {
     struct msu_su_observed_publication_receipt receipt = {0};
     int error;
+    provider->unpublished = true;
     receipt.candidate_before = provider->candidate;
     if (provider->uncertain || provider->candidate) {
         if (detail) *detail = provider->publication;
@@ -623,6 +650,8 @@ static int msu_observed_publish(struct msu_su_observed_provider *provider,
     receipt.commit_attempted = true;
     error = msu_su_registry_commit_kernel(provider->registry,provider->candidate,&receipt.commit);
     receipt.commit.status = error;
+    if (receipt.commit.metadata_length & MAPLESU_EFFECT_COMMITTED)
+        provider->unpublished = false;
     if (receipt.commit.metadata_length & (MAPLESU_EFFECT_COMMITTED | MAPLESU_EFFECT_REFERENCE_DROPPED))
         provider->candidate = 0;
     else if (!error) { provider->uncertain = true; error = -EUCLEAN; }
@@ -642,6 +671,13 @@ out:
         (error == -EINPROGRESS || error == -EAGAIN))
         schedule_delayed_work(&provider->work,msecs_to_jiffies(100));
     return error;
+}
+static int msu_observed_publish_pending(struct msu_su_observed_provider *provider,
+    int (*validate)(void *),void *context,struct msu_su_observed_sync_receipt *detail)
+{
+    if (!provider->unpublished) return 0;
+    if (detail) detail->unchanged = false;
+    return msu_observed_publish(provider,validate,context,detail ? &detail->publication : NULL);
 }
 /* operation serializes observation/cache only; never hold it while entering
  * registry/gateway because their source callbacks acquire this same mutex. */
@@ -668,13 +704,18 @@ static int msu_observed_scan_one(struct msu_su_observed_provider *provider,u32 u
     if (provider->closed) { error = -ESHUTDOWN; goto unlock; }
     for (i = 0; i < provider->count; ++i) if (provider->uids[i].uid == uid) break;
     if (i == provider->count) { error = -ENOENT; goto unlock; }
+    if (!read_error && !fresh->count && !provider->uids[i].error &&
+        !provider->uids[i].dirty && msu_observed_same(provider->uids[i].pin,fresh)) {
+        if (detail) detail->unchanged = true;
+        error = publication_error; goto unchanged;
+    }
     if (!read_error && fresh->count && !provider->uids[i].error && msu_observed_same(provider->uids[i].pin,fresh)) {
         struct msu_su_saved_grant *previous;
         struct msu_su_saved_grant *observed_grant;
         struct msu_su_verified_install install = {0};
         if (!force && !provider->uids[i].dirty) {
             if (detail) detail->unchanged = true;
-            error = publication_error; goto unlock;
+            error = publication_error; goto unchanged;
         }
         observed_grant = kzalloc(sizeof(*observed_grant),GFP_KERNEL);
         if (!observed_grant) { error = -ENOMEM; goto unlock; }
@@ -696,7 +737,7 @@ static int msu_observed_scan_one(struct msu_su_observed_provider *provider,u32 u
         }
         if (!error && !provider->uids[i].dirty && previous && !memcmp(previous,observed_grant,sizeof(*observed_grant))) {
             if (detail) detail->unchanged = true;
-            kfree(previous); kfree(observed_grant); error = publication_error; goto unlock;
+            kfree(previous); kfree(observed_grant); error = publication_error; goto unchanged;
         }
         kfree(previous); kfree(observed_grant);
         if (error) read_error = error;
@@ -711,6 +752,7 @@ static int msu_observed_scan_one(struct msu_su_observed_provider *provider,u32 u
         detail->revoke_attempted = true; detail->revoke_status = error;
         detail->revoke = receipt;
     }
+    if (!error || receipt.inflight) provider->unpublished = true;
     if (error) {
         mutex_lock(&provider->operation); provider->uids[i].dirty = true;
         mutex_unlock(&provider->operation);
@@ -731,8 +773,6 @@ static int msu_observed_scan_one(struct msu_su_observed_provider *provider,u32 u
     msu_observed_put(old);
     if (read_error) return read_error;
     if (publication_error) { error = publication_error; goto dirty; }
-    mutex_lock(&provider->operation); provider->uids[i].dirty = false;
-    mutex_unlock(&provider->operation);
     error = msu_observed_validate(validate,context);
     if (error) goto dirty;
     /* Only a complete stable capture with no members proves this UID absent.
@@ -744,14 +784,21 @@ static int msu_observed_scan_one(struct msu_su_observed_provider *provider,u32 u
             detail->refreshed = record;
         }
     }
-    if (!error) error = msu_observed_publish(provider,validate,context,
-        detail ? &detail->publication : NULL);
+    if (error) goto dirty;
+    mutex_lock(&provider->operation); provider->uids[i].dirty = false;
+    mutex_unlock(&provider->operation);
+    /* Refresh is complete even if publication must wait. Retrying that
+     * publication must not revoke and regenerate this unchanged UID again. */
+    return msu_observed_publish_pending(provider,validate,context,detail);
 dirty:
     if (error) {
         mutex_lock(&provider->operation); provider->uids[i].dirty = true;
         mutex_unlock(&provider->operation);
     }
     return error;
+unchanged:
+    mutex_unlock(&provider->operation); msu_observed_put(fresh);
+    return error ? error : msu_observed_publish_pending(provider,validate,context,detail);
 unlock:
     mutex_unlock(&provider->operation); msu_observed_put(fresh); return error;
 }
@@ -828,6 +875,7 @@ static void msu_observed_scan_work(struct work_struct *work)
           if (scan == -EINPROGRESS || scan == -EAGAIN) retry = true; }
         if (next == -EINPROGRESS || next == -EAGAIN) retry = true;
     }
+    if (!error) error = msu_observed_publish_pending(provider,NULL,NULL,NULL);
     /* Finish all revocations before retiring the known staged snapshot. The
      * next pass reads current authority and prepares a new snapshot; it never
      * replays the old commit after a credential lease has drained. */
@@ -906,6 +954,7 @@ static int msu_observed_sync_all(struct msu_su_observed_provider *provider,
             if (error) { first_error = error; receipt->failed_uid = item->full_uid; }
         }
     }
+    if (!first_error) first_error = msu_observed_publish_pending(provider,validate,context,receipt);
     error = first_error;
 out:
     kfree(item);
@@ -956,7 +1005,8 @@ int msu_su_observed_sync(struct msu_su_observed_provider *provider,u32 uid,
     post_error = msu_observed_validate(validate,context);
     if (!error) error = post_error;
 unlock:
-    if (provider->candidate || provider->uncertain)
+    if (provider->unpublished && !error) error = -EINPROGRESS;
+    if (provider->candidate || provider->uncertain || provider->unpublished)
         receipt->effects |= MAPLESU_EFFECT_PENDING;
     if (provider->uncertain) receipt->effects |= MAPLESU_EFFECT_QUARANTINED;
     WRITE_ONCE(provider->last_error,error);

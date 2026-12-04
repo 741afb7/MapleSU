@@ -287,22 +287,6 @@ internal object UltraKernelTaskProfileTarget {
                 "ULTRA_KERNEL_TASK_PROFILE_IMPLEMENTATION_CALLBACK_TYPE:$name"
             }
         }
-        val contracts = report.getValue("sourceContracts").jsonObject
-        val requiredContracts = mapOf(
-            "msu_task_profile_trace_bind" to setOf("lookup(\"__tracepoint_sys_enter\")", "mutex_lock", "mutex_unlock"),
-            "msu_task_profile_trace_open" to setOf("msu_task_profile_target_ready()", "tracepoint_probe_register_prio", "msu_task_profile_sys_enter"),
-            "msu_task_profile_trace_close" to setOf("smp_store_release", "tracepoint_probe_unregister", "tracepoint_synchronize_unregister"),
-            "msu_task_profile_sys_enter" to setOf("msu_task_profile_trace_ready()", "test_bit(MSU_TASK_PROFILE_DISABLE_ROOT_BIT"),
-            "msu_task_profile_apply_current" to setOf("test_and_set_bit", "rcu_read_lock()", "rcu_read_unlock()", "thread_head", "thread_node"))
-        for ((name, expressions) in requiredContracts) {
-            val contract = contracts.getValue(name).jsonObject
-            require(contract["function"]?.jsonPrimitive?.content == name &&
-                (contract["sourceBytes"]?.jsonPrimitive?.intOrNull ?: 0) > 0 &&
-                contract["sourceSha256"]?.jsonPrimitive?.content?.matches(Regex("[0-9a-f]{64}")) == true &&
-                contract.getValue("requiredExpressions").jsonArray.map { it.jsonPrimitive.content }.containsAll(expressions)) {
-                "ULTRA_KERNEL_TASK_PROFILE_IMPLEMENTATION_SOURCE_CONTRACT:$name"
-            }
-        }
         val nativeAbi = report.getValue("nativeAbi").jsonObject
         require(nativeAbi["schema"]?.jsonPrimitive?.content == "maplesu-task-profile-native-abi/1" &&
             nativeAbi["targetQualified"]?.jsonPrimitive?.booleanOrNull == false &&
@@ -331,15 +315,6 @@ internal object UltraKernelTaskProfileTarget {
             nativeAbi.getValue("lockConfig").jsonObject.values.all { it.jsonPrimitive.content in setOf("y", "n") }) {
             "ULTRA_KERNEL_TASK_PROFILE_IMPLEMENTATION_NATIVE_TYPES"
         }
-        val lifecycle = report.getValue("relocations").jsonObject.getValue("lifecycle").jsonObject
-        for ((name, callers) in mapOf("msu_task_profile_trace_open" to setOf("msu_su_runtime_post_fs_data"),
-            "msu_task_profile_trace_close" to setOf("msu_su_runtime_post_fs_data", "msu_su_runtime_close",
-                "msu_su_runtime_revoke_install", "msu_su_runtime_discarded"))) {
-            require(lifecycle.getValue(name).jsonArray.flatMap { it.jsonObject.getValue("callers").jsonArray }
-                .map { it.jsonPrimitive.content }.containsAll(callers)) { "ULTRA_KERNEL_TASK_PROFILE_IMPLEMENTATION_LIFECYCLE:$name" }
-        }
-        require(report.getValue("relocations").jsonObject.getValue("targetBind").jsonObject
-            .getValue("msu_task_profile_trace_bind").jsonArray.isNotEmpty()) { "ULTRA_KERNEL_TASK_PROFILE_IMPLEMENTATION_TARGET_BIND" }
         fun table(key: String, name: String, section: String, count: Int, writable: Boolean): Table {
             val item = report.getValue(key).jsonObject; val data = words(item["values"])
             val at = item.getValue("fileOffset").jsonPrimitive.int

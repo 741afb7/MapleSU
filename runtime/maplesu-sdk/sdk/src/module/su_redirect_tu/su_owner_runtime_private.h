@@ -129,7 +129,8 @@ inline KModErr owner_runtime_sync(uint32_t uid, const char* package, bool allow,
                 errno = ENOMEM;
                 observed = KModErr::ERR_NO_MEM;
             }
-            if (is_ok(observed)) observed = maplesu_sync_su_copies(delivery_uids);
+            if (is_ok(observed)) observed = uid ? maplesu_sync_su_copy(delivery_uids, uid)
+                : maplesu_sync_su_copies(delivery_uids);
             if (is_ok(observed)) {
                 observed_phase = Phase::WriterTableVerify;
                 observed = owner_runtime_rows(sync.result, metadata, rows);
