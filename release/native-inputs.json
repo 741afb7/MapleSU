@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "sdk_build_id": "maplesu-ultra-source-5292536ec71fbce3",
-  "sdk_archive_sha256": "5292536ec71fbce3a9e5205308a9eaa845ba1b523ee06309c438928929d34890",
+  "sdk_build_id": "maplesu-ultra-source-bc7178d7f1dfb9fb",
+  "sdk_archive_sha256": "bc7178d7f1dfb9fbb0aacfe894ba6f99feb2d8481e7168562865b4fd267910a6",
   "helper_sha256": "6cad835aa7092ade735230ea17935cfe9f7910ca1ff6559026ab36a49c766c99",
   "policy_backend_sha256": "dddd4656284c4674496aa4c55dc58c6b4e7ad516cf8394bafa1972d71276700d",
   "files": [
@@ -16362,8 +16362,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/payload/su/src/root_grant.cpp",
-      "bytes": 4376,
-      "sha256": "dfa1887b58a78c5aabb6f7e344ab188d3d83be491754d309a3c8170616bb3f74"
+      "bytes": 4371,
+      "sha256": "cca849fc27510983c264272b6054fa744067a636956cf632e7924514026fb15d"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/payload/su/src/root_grant.h",
