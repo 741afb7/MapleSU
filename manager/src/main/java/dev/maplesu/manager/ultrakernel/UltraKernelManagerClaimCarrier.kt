@@ -562,6 +562,9 @@ internal object UltraKernelManagerClaimCarrier {
         }?.takeIf { span -> occupiedRecords.none {
             it.offset < span.end && span.start < it.offset + it.length
         } && profileSpans.none { it.start < span.end && span.start < it.end } }
+        val headerRetention = header?.let {
+            UltraKernelHeaderRetention.plan(kernel, symbols, occupiedRecords, it.end)
+        }.orEmpty()
         val retainedCaves = textCaves + listOfNotNull(header)
         val temporary = if (source == null) null else UltraKernelCompressedSource.initDataPadding(kernel, symbols)?.let {
             Span(it.first, it.last + 1)
@@ -702,7 +705,7 @@ internal object UltraKernelManagerClaimCarrier {
                     "ULTRA_KERNEL_MANAGER_CLAIM_OVERLAP"
                 }
             }
-            return Plan(records, bootstrapAt, materializerEntry, anchorAt, bindingAt, descriptorAt,
+            return Plan(records + headerRetention, bootstrapAt, materializerEntry, anchorAt, bindingAt, descriptorAt,
                 descriptorBytes, crc, tableAt, chunks.size, payload.entry, payload.memory,
                 available, free.sumOf { it[1] - it[0] }, permissionsAt, continuationAt, deploymentAt,
                 sourceTableAt, sourceChunks.size, source?.encoded?.size ?: 0, source?.bytes ?: 0)
