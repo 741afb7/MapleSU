@@ -32,13 +32,51 @@ internal object UltraKernelHeaderRetention {
                 held(kernel, register, it.at + it.bytes, stop) &&
                 dominates(kernel, range, it.at, stop) }.singleOrNull()
 
-        val mapping = body(if (symbols.offsetOf("map_kernel") != null) "map_kernel" else "paging_init")
-        val segment = symbol("map_kernel_segment")
-        val mapCall = (mapping step 4).firstOrNull { call(it, segment) } ?: fail("map_call")
-        val mapStart = reference(mapping, mapCall, 1, setOf(text, start)) ?: fail("map_start")
-        reference(mapping, mapCall, 2, setOf(symbol("_etext"))) ?: fail("map_end")
-        if ((mapStart.at + mapStart.bytes until mapCall step 4).any { branches(word(it)) })
-            fail("map_control_flow")
+        val mappingStarts = if (symbols.offsetOf("map_kernel_segment") == null &&
+            symbols.offsetOf("__pi_map_kernel") != null) {
+            val mapping = body("__pi_map_kernel")
+            val mapper = symbol("__pi_map_range")
+            val mapCall = (mapping step 4).firstOrNull { call(it, mapper) } ?: fail("pi_map_call")
+            val first = reference(mapping, mapCall, 3, setOf(text)) ?: fail("pi_map_start")
+            val last = addresses(mapping, mapCall).filter { it.value == start }.singleOrNull()
+                ?: fail("pi_map_end")
+            // PI maps the header separately, before the text remap. Both virtual bounds
+            // must use the same relocation and physical-address mask at this actual call.
+            fun bound(origin: Address, argument: Int): Pair<Int, Int> {
+                val add = (origin.at + origin.bytes until mapCall step 4).filter { at ->
+                    val w = word(at)
+                    w and 0xffe0fc00.toInt() == 0x8b000000.toInt() &&
+                        ((w ushr 16) and 31) == origin.register &&
+                        held(kernel, origin.register, origin.at + origin.bytes, at) &&
+                        dominates(kernel, mapping, origin.at, at)
+                }.singleOrNull() ?: fail("pi_map_add=$argument")
+                val value = word(add) and 31
+                val relocation = (word(add) ushr 5) and 31
+                val mask = (add + 4 until mapCall step 4).filter { at ->
+                    val w = word(at)
+                    // AND Xarg, Xvalue, #(2^VA_BITS-1), VA_BITS 39..52.
+                    w and 0xffc00000.toInt() == 0x92400000.toInt() &&
+                        ((w ushr 16) and 63) == 0 && ((w ushr 10) and 63) in 38..51 &&
+                        (w and 31) == argument && ((w ushr 5) and 31) == value &&
+                        held(kernel, value, add + 4, at) && held(kernel, argument, at + 4, mapCall) &&
+                        dominates(kernel, mapping, add, at) && dominates(kernel, mapping, at, mapCall)
+                }.singleOrNull() ?: fail("pi_map_mask=$argument")
+                return relocation to (word(mask) and 0xfffffc00.toInt())
+            }
+            val relocation = bound(first, 1)
+            if (relocation != bound(last, 2) ||
+                !held(kernel, relocation.first, minOf(first.at, last.at), mapCall)) fail("pi_map_relocation")
+            emptyList()
+        } else {
+            val mapping = body(if (symbols.offsetOf("map_kernel") != null) "map_kernel" else "paging_init")
+            val segment = symbol("map_kernel_segment")
+            val mapCall = (mapping step 4).firstOrNull { call(it, segment) } ?: fail("map_call")
+            val mapStart = reference(mapping, mapCall, 1, setOf(text, start)) ?: fail("map_start")
+            reference(mapping, mapCall, 2, setOf(symbol("_etext"))) ?: fail("map_end")
+            if ((mapStart.at + mapStart.bytes until mapCall step 4).any { branches(word(it)) })
+                fail("map_control_flow")
+            listOf("mapping" to mapStart)
+        }
 
         val reservation = body("arm64_memblock_init")
         val reserve = symbol("memblock_reserve")
@@ -47,18 +85,17 @@ internal object UltraKernelHeaderRetention {
             if (at < reservation.first + 12) return@mapNotNull null
             val size = word(at - 8)
             val physical = word(at - 4)
-            // Existing arguments must be (_stext-kimage_voffset, _end-_stext).
+            // Existing arguments must be (base-kimage_voffset, _end-base), base = _text or _stext.
             if (size and 0xffe0fc1f.toInt() != 0xcb000001.toInt() ||
                 physical and 0xffe0fc1f.toInt() != 0xcb000000.toInt()) return@mapNotNull null
             val baseRegister = (size ushr 16) and 31
             if (((physical ushr 5) and 31) != baseRegister) return@mapNotNull null
             val base = reference(reservation, at - 8, baseRegister, setOf(text, start))
                 ?: return@mapNotNull null
-            if (base.at + base.bytes != at - 8) return@mapNotNull null
             val endRegister = (size ushr 5) and 31
             if (endRegister !in 19..28 || reference(reservation, at - 8, endRegister, setOf(end)) == null)
                 return@mapNotNull null
-            val loadAt = base.at - 4
+            val loadAt = if (base.at + base.bytes == at - 8) base.at - 4 else at - 12
             if (loadAt < reservation.first) return@mapNotNull null
             val load = word(loadAt)
             if (load and 0xffc00000.toInt() != 0xf9400000.toInt() ||
@@ -70,7 +107,7 @@ internal object UltraKernelHeaderRetention {
             base
         }
         val reserveStart = reserveStarts.singleOrNull() ?: fail("kernel_reservation")
-        return listOf("mapping" to mapStart, "reservation" to reserveStart).mapNotNull { (role, old) ->
+        return (mappingStarts + ("reservation" to reserveStart)).mapNotNull { (role, old) ->
             if (old.value == text) return@mapNotNull null
             if (occupied.any { it.offset < old.at + old.bytes && old.at < it.offset + it.length })
                 fail("occupied=$role")
