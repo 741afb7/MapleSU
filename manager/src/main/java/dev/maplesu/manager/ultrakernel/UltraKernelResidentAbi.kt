@@ -3,6 +3,7 @@ package dev.maplesu.manager.ultrakernel
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.zip.GZIPInputStream
+import kotlinx.serialization.json.*
 
 /** Verifies represented DDK layout/config facts against this exact target.
  * BTF size/member facts do not prove C over-alignment or all inline semantics. */
@@ -12,7 +13,12 @@ internal object UltraKernelResidentAbi {
     data class CompiledMember(val offset: Int, val bytes: Int, val signature: String)
     data class CompiledLayout(val bytes: Int, val signature: String, val members: Map<String, CompiledMember>)
     data class BoundField(val compiledOffset: Int, val compiledBytes: Int, val compiledOwnerBytes: Int,
-        val target: UltraKernelLayoutField)
+        val target: UltraKernelLayoutField?, val address: JsonObject? = null) {
+        init { require((target == null) != (address == null)) { "ULTRA_KERNEL_RUNTIME_LAYOUT_BINDING_KIND" } }
+        val targetOffset: Int get() = target?.offsetBytes ?: address!!.getValue("offset").jsonPrimitive.int
+        val targetOwnerBytes: Int? get() = target?.ownerSizeBytes ?:
+            address!!.getValue("ownerExtent").jsonObject.getValue("bytes").jsonPrimitive.int
+    }
     private fun fieldMatches(key: String, actual: UltraKernelLayoutField?, offset: Int, width: Int,
         bound: Map<String, BoundField>): Boolean {
         val binding = bound[key] ?: bound.entries.filter { key.startsWith(it.key + ".") }
@@ -23,9 +29,11 @@ internal object UltraKernelResidentAbi {
             else offset >= binding.compiledOffset && offset.toLong() + width <= binding.compiledOffset.toLong() + binding.compiledBytes) {
             "ULTRA_KERNEL_RUNTIME_LAYOUT_COMPILED_FIELD:$key"
         }
-        val target = if (binding == null || exact) offset else binding.target.offsetBytes + offset - binding.compiledOffset
+        if (binding?.address != null && key in bound) return actual == null ||
+            actual.offsetBytes == binding.targetOffset && actual.ownerSizeBytes == binding.targetOwnerBytes
+        val target = if (binding == null || exact) offset else binding.targetOffset + offset - binding.compiledOffset
         return actual != null && actual.widthBytes == width && actual.offsetBytes == target &&
-            (binding == null || actual.ownerSizeBytes == binding.target.ownerSizeBytes)
+            (binding == null || actual.ownerSizeBytes == binding.targetOwnerBytes)
     }
     // These objects are borrowed through kernel pointers. Embedded locks, work items and copied
     // value objects keep the existing exact size and layout checks.
@@ -36,7 +44,7 @@ internal object UltraKernelResidentAbi {
         if (type !in runtimeOwnerTypes || keys.isEmpty()) return compiled
         val bindings = keys.map { bound.getValue(it) }
         require(bindings.all { it.compiledOwnerBytes == compiled }) { "ULTRA_KERNEL_RUNTIME_LAYOUT_COMPILED_SIZE:$type" }
-        val sizes = bindings.map { it.target.ownerSizeBytes }.distinct()
+        val sizes = bindings.map { it.targetOwnerBytes }.distinct()
         require(sizes.size == 1 && sizes.single() != null) { "ULTRA_KERNEL_RUNTIME_LAYOUT_TARGET_SIZE:$type" }
         return sizes.single()!!
     }

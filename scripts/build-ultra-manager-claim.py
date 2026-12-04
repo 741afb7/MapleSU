@@ -143,7 +143,11 @@ BUILD_TOOLS = [Path(__file__), ROOT / "scripts/claim_current_sources.py", ROOT /
                ROOT / "scripts/policy_payload_target.py", ROOT / "tools/specgen/specgen/kallsyms.py",
                ROOT / "scripts/legacy_cfi_image.py", ROOT / "scripts/legacy_raw_owner_facts.py",
                ROOT / "scripts/legacy_raw_target.py", ROOT / "scripts/legacy_raw_elf.py",
-               ROOT / "scripts/legacy_image_selected_abi.py"]
+               ROOT / "scripts/legacy_compiled_runtime.py",
+               ROOT / "runtime/ultra/boot/init-bridge/legacy_raw_cfi.py",
+               ROOT / "runtime/ultra/boot/init-bridge/legacy_cfi_contract.py",
+               ROOT / "scripts/legacy_image_selected_abi.py", ROOT / "scripts/legacy_image_namespace_abi.py",
+               ROOT / "scripts/legacy_image_opaque_data.py"]
 RAW_REFERENCE_INPUTS = [ROOT / name for name in ['jailbreak-providers/root-loader/contracts/family-6.18.json', 'native-inputs/kernels/android17-6.18-4f47635b/Image', 'native-inputs/kernels/android17-6.18-4f47635b/symbols.tsv', 'native-inputs/policy/android17-6.18/vmlinux.btf', 'native-inputs/policy/android17-6.18/System.map', 'native-inputs/policy/android17-6.18/target.config', '.tmp/main-sdk-device-current-20261120/kernel-inputs-r2/objtree-618/preparation-inputs.json', '.tmp/p1-kernel-six-source-r1/restore-receipt.json', '.tmp/p1-kernel-six-source-r1/config-replay.json']]
 SOURCE_FREEZE = ROOT / ".tmp/p3-p4-owner-20261117/r08/revision3/SOURCE-FREEZE.json"
 SOURCE_FREEZE_SHA256 = "23e344c461ba298bbdd11a86b84addf692c0fa8bcead40b33ad76bd1a93bd767"
@@ -1925,7 +1929,7 @@ def collect_uid_snapshot_abi(target, payload, reference):
         build_config = json.loads((target / "msu_resolver_build_config.json").read_text(encoding="utf-8"))
         record["config"] = {"CONFIG_" + name: build_config["managementConfig"].get("CONFIG_" + name, "n")
                             for name in UID_CONFIG_NAMES}
-        record["finalImports"] = {name: reference.variable(name) if name in reference.variables else reference.function(name)
+        record["finalImports"] = {name: reference.import_abi(name)
                                   for name in payload["imports"]}
         record["metadataComplete"] = True
     except (OSError, ValueError, KeyError, IndexError) as error:
@@ -3068,7 +3072,7 @@ def reference_import_signature(target, reference, name):
         if len(line.split()) == 8 and line.split()[7] == name and line.split()[6] != "UND"]
     if len(matches) != 1 or matches[0][3] not in ("OBJECT", "FUNC"):
         raise ValueError("Missing/ambiguous actual reference import symbol kind: " + name)
-    return reference.variable(name) if matches[0][3] == "OBJECT" else reference.function(name)
+    return reference.import_abi(name)
 
 
 def core_native_function_names(target):
@@ -3463,7 +3467,7 @@ def collect_su_provider_abi(target, payload, reference):
         internal = {"msu_credential_replace_current", "msu_uid_gateway_acquire", "msu_uid_snapshot_lookup", "msu_uid_snapshot_put"}
         if internal & set(payload["imports"]):
             raise ValueError("SU claim-internal definitions were exposed as reference imports")
-        record["finalImports"] = {name: reference.variable(name) if name in reference.variables else reference.function(name)
+        record["finalImports"] = {name: reference.import_abi(name)
             for name in record["objectUndefinedSymbols"] if name in payload["imports"]}
         config = json.loads((target / "msu_resolver_build_config.json").read_text(encoding="utf-8"))
         record["config"] = {name: config["managementConfig"].get(name, "n") for name in
@@ -3838,6 +3842,10 @@ def collect_su_namespace_abi(target, reference, policy, objects, record):
             native["compiledLayouts"][key] = selected
             if (size_at is not None and selected["bytes"] != layouts[size_at]) or any(selected["members"][member]["offset"] != layouts[at] for member, at in fields.items()):
                 raise ValueError("SU namespace actual C/BTF layout mismatch: " + key)
+            if key == "procNsOperations" and reference.source.get("sourceFormat") == "raw-arm64-image" and \
+                    reference.source.get("targetBtfAvailable") is False:
+                native["targetLayouts"][key] = reference.selected_opaque_data("mntns_operations")
+                continue
             try:
                 observed = reference.named_structure_selected(kind, fields)
             except ValueError:
@@ -3845,11 +3853,12 @@ def collect_su_namespace_abi(target, reference, policy, objects, record):
                 if physical is None:
                     raise
                 observed = physical(kind, fields)
+                direct = kind in ("pt_regs", "path")
                 if observed.get("schema") != "maplesu-image-selected-physical-layout/1" or \
                         observed.get("structure") != kind or set(observed.get("members", {})) != set(fields) or \
-                        observed.get("physicalExtent", {}).get("bytes") != selected["bytes"] or \
-                        any((observed["members"][member]["offset"], observed["members"][member]["bytes"]) !=
-                            (selected["members"][member]["offset"], selected["members"][member]["bytes"])
+                        direct and observed.get("physicalExtent", {}).get("bytes") != selected["bytes"] or \
+                        any(observed["members"][member]["bytes"] != selected["members"][member]["bytes"] or
+                            direct and observed["members"][member]["offset"] != selected["members"][member]["offset"]
                             for member in fields):
                     raise ValueError("SU namespace compiled/reference physical projection mismatch: " + key)
             else:
@@ -3858,7 +3867,8 @@ def collect_su_namespace_abi(target, reference, policy, objects, record):
             native["targetLayouts"][key] = observed
         if native["compiledLayouts"]["ptRegs"]["members"]["regs"]["bytes"] // 31 != layouts[11]:
             raise ValueError("SU namespace actual ARM64 register argument width mismatch")
-        data_signatures = {name: reference.variable(name) for name in SU_NAMESPACE_DATA}
+        opaque = reference.source.get("sourceFormat") == "raw-arm64-image" and reference.source.get("targetBtfAvailable") is False
+        data_signatures = {} if opaque else {name: reference.variable(name) for name in SU_NAMESPACE_DATA}
         evidence_path = target / "reference-function-markers.json"
         evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
         source = json.loads((target / "reference-source.json").read_text(encoding="utf-8"))
@@ -3883,6 +3893,10 @@ def collect_su_namespace_abi(target, reference, policy, objects, record):
                 item["verified"] = True
         for index, name in enumerate(SU_NAMESPACE_DATA):
             declared = su_namespace_object_declaration(declarations, "msu_su_namespace_data_" + str(index))
+            if opaque:
+                native["dataAbi"][name] = {"declarationSignature": declared,
+                    "targetBinding": reference.selected_opaque_data(name), "verified": True}
+                continue
             signature = data_signatures[name]
             marker = evidence.get("suDataMarkers", {}).get(name, {})
             item = native["dataAbi"][name] = {"signature": signature, "declarationSignature": declared, "marker": marker, "verified": False}
@@ -4131,7 +4145,11 @@ def collect_reference_abi(kernel, out):
                 if kinds == {"OBJECT"}:
                     record["dataImports"].append(imported)
                     try:
-                        record["dataAbi"][imported] = btf.variable(imported)
+                        if record["source"].get("sourceFormat") == "raw-arm64-image" and \
+                                record["source"].get("targetBtfAvailable") is False and imported in SU_NAMESPACE_DATA:
+                            record.setdefault("opaqueData", {})[imported] = btf.selected_opaque_data(imported)
+                        else:
+                            record["dataAbi"][imported] = btf.variable(imported)
                     except ValueError as error:
                         record["missing"].append({"kind": "data", "name": imported, "reason": str(error)})
                 elif kinds == {"FUNC"}:
@@ -4229,7 +4247,7 @@ const msu_loader_u32 msu_support_source_facts[] = { 0 };
 '''
 
 
-def support_function_offset(elf, binary, name, required=True):
+def support_function_offset(elf, binary, name, required=True, local_hidden=False):
     if elf.elfclass != 64 or not elf.little_endian or elf["e_machine"] != "EM_AARCH64" or \
             elf["e_type"] != "ET_EXEC":
         raise ValueError("Support entry requires an actual AArch64 executable ELF: " + name)
@@ -4242,7 +4260,9 @@ def support_function_offset(elf, binary, name, required=True):
     symbol = symbols[0]
     if text is None or text["sh_type"] != "SHT_PROGBITS" or text["sh_flags"] & 6 != 6 or \
             text.data() != binary or len(binary) % 4 or \
-            symbol["st_info"]["type"] != "STT_FUNC" or symbol["st_info"]["bind"] != "STB_GLOBAL" or \
+            symbol["st_info"]["type"] != "STT_FUNC" or \
+            not (symbol["st_info"]["bind"] == "STB_GLOBAL" or local_hidden and
+                 symbol["st_info"]["bind"] == "STB_LOCAL" and symbol["st_other"]["visibility"] == "STV_HIDDEN") or \
             symbol["st_shndx"] != elf.get_section_index(".text"):
         raise ValueError("Non-global/non-function support entry outside paired executable bytes: " + name)
     offset, size = symbol["st_value"] - text["sh_addr"], symbol["st_size"]
@@ -4272,12 +4292,14 @@ def support_source_metadata(elf, binary, facts, component):
                      "sourceBindingBytes", "sourceConfigBytes", "sourceRecordBytes"), [offset, *facts[5:]]))
 
 
-def build_support(out, retirement_policy=None, bootstrap_only=False):
+def build_support(out, retirement_policy=None, bootstrap_only=False, legacy_raw_owner=False):
     target = out / "support"
     target.mkdir(parents=True, exist_ok=True)
     staged_inputs = []
     source_root = target / "source/runtime/ultra"
     support_sources = list(SUPPORT_SOURCES)
+    if legacy_raw_owner:
+        support_sources.append(ROOT / "runtime/ultra/identity/kernel/manager_deployment_namespace.h")
     for name in ("manager_claim_entry.h", "manager_claim_abi.h", "manager_apk_identity.h"):
         header, = [path for path in SOURCES if path.name == name]
         support_sources.append(header)
@@ -4316,6 +4338,8 @@ def build_support(out, retirement_policy=None, bootstrap_only=False):
         retirement_flags = ("-DMSU_RESIDENT_RETIREMENT_KCFI=1 -fsanitize=kcfi " +
             ("-fsanitize-cfi-icall-experimental-normalize-integers " if normalize_integers else "")
             if name == "bootstrap" and HOST_RETIREMENT_SELECTION is not None else "")
+        if name == "bootstrap" and legacy_raw_owner:
+            retirement_flags += "-DMSU_RESIDENT_RETIREMENT_RAW_OWNER=1 "
         (target / f"{name}.ld").write_text(
             "SECTIONS { . = 0; .text : { KEEP(*(.text." + entry + ")) "
             "*(.text*) *(.rodata*) . = ALIGN(4); } /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) } }\n",
@@ -4384,6 +4408,9 @@ def build_support(out, retirement_policy=None, bootstrap_only=False):
                     raise ValueError("Selected materializer source is not protocol v3")
                 report[name]["protocolVersion"] = int(versions[0])
             if name == "bootstrap":
+                if legacy_raw_owner:
+                    report[name]["retireWorkOffset"] = support_function_offset(
+                        elf, binary.read_bytes(), "msu_manager_resident_retire_work", local_hidden=True)
                 if HOST_RETIREMENT_SELECTION is not None:
                     callback, = elf.get_section_by_name(".symtab").get_symbol_by_name("msu_manager_resident_retire_work")
                     at = callback["st_value"] - text["sh_addr"]
@@ -7629,6 +7656,8 @@ def main():
                         help="Derive legacy raw-owner build inputs from this boot or raw Image into --out")
     parser.add_argument("--legacy-raw-elf", type=Path,
                         help="Bind this same-generation raw claim ELF shape to --legacy-raw-target-image")
+    parser.add_argument("--legacy-raw-native", type=Path,
+                        help="Read compiled runtime slots from the same LTO native ELF as --legacy-raw-elf")
     parser.add_argument("--reference-abi-only", action="store_true",
                         help="Extract reference ABI from existing claim.so files; no native compilation")
     parser.add_argument("--core-source-selection", type=Path,
@@ -7683,10 +7712,12 @@ def main():
         if args.assets or args.publish_existing or args.reference_abi_only or args.freeze_current_sources:
             parser.error("Legacy raw target input generation is a separate operation")
         from legacy_raw_target import generate
-        print(json.dumps(generate(args.legacy_raw_target_image, args.out, args.legacy_raw_elf)))
+        print(json.dumps(generate(args.legacy_raw_target_image, args.out, args.legacy_raw_elf, args.legacy_raw_native)))
         return 0
     if args.legacy_raw_elf:
         parser.error("--legacy-raw-elf requires --legacy-raw-target-image")
+    if args.legacy_raw_native:
+        parser.error("--legacy-raw-native requires --legacy-raw-target-image and --legacy-raw-elf")
     if args.freeze_current_sources:
         if args.current_source_selection or args.assets or args.publish_existing or args.reference_abi_only:
             parser.error("Current source freeze is a separate source-only operation")

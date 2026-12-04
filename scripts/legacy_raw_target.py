@@ -21,8 +21,10 @@ def identity(path):
             "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def generate(image_path, output, claim_elf=None):
+def generate(image_path, output, claim_elf=None, compiled_native=None):
     image_path, output = Path(image_path), Path(output)
+    if compiled_native is not None and claim_elf is None:
+        raise ValueError("LEGACY_RAW_NATIVE_REQUIRES_FINAL_ELF")
     source = bootimg._load(image_path)
     source_identity = {"path": str(image_path.resolve()), "bytes": len(source),
                        "sha256": hashlib.sha256(source).hexdigest()}
@@ -140,6 +142,17 @@ def generate(image_path, output, claim_elf=None):
                                   "carrier": identity(carrier), "facts": facts}
         record["tools"].append(identity(Path(__file__).with_name("legacy_raw_elf.py")))
         record["stage"] = "image-derived-owner-inputs-and-runtime-shape"
+        if compiled_native is not None:
+            from legacy_compiled_runtime import runtime_layout, source_slots
+            header = ROOT / "runtime/ultra/identity/kernel/manager_dynamic_layout.h"
+            layout = runtime_layout(result_path, compiled_native, source_slots(header))
+            layout["slotHeaderIdentity"] = identity(header)
+            layout["sourceDependencyClosureQualified"] = False
+            layout_path = output / "runtime-layout.json"
+            layout_path.write_text(json.dumps(layout, indent=2) + "\n", encoding="utf-8", newline="\n")
+            record["compiledRuntimeLayout"] = identity(layout_path)
+            record["tools"].append(identity(Path(__file__).with_name("legacy_compiled_runtime.py")))
+            record["stage"] = "image-derived-owner-runtime-shape-and-compiled-layout"
     receipt = output / "target-inputs.json"
     receipt.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8", newline="\n")
     return {"receipt": str(receipt), "header": record["header"],

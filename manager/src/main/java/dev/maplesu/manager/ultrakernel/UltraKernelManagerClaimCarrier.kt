@@ -3,6 +3,7 @@ package dev.maplesu.manager.ultrakernel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.CRC32
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -1281,6 +1282,7 @@ internal object UltraKernelManagerClaimCarrier {
         val optionalQueries = queries.filter { (key, names) -> key in absent || names.size > 1 }.values.flatten().toSet()
         val btf = UltraKernelBtf.abi(kernel, symbols, queries.values.flatten().toSet(), optionalQueries)
         val accessor = if (btf == null) UltraKernelAccessorRuntimeLayout.resolve(kernel, symbols, keys) else null
+        val machineImageSha = accessor?.let { UltraKernelSpec.sha256(kernel) }
         val selected = btf?.let { layout -> queries.mapValues { (key, names) ->
             val present = names.filter { it in layout.fields }
             require(present.size <= 1) { "ULTRA_KERNEL_RUNTIME_LAYOUT_MEMBER_AMBIGUOUS:$key" }
@@ -1301,18 +1303,35 @@ internal object UltraKernelManagerClaimCarrier {
             val offset = words[at]; val width = words[at + 1]; val owner = words[at + 2]
             if (offset == -1) {
                 require(width == 0 && owner == 0 && field.signature == null && field.alignment == 0 &&
-                    actual.fields[field.key] == null) { "ULTRA_KERNEL_RUNTIME_LAYOUT_OPTIONAL:${field.key}" }
+                    actual.fields[field.key] == null && accessor?.machineAddresses?.get(field.key) == null) {
+                    "ULTRA_KERNEL_RUNTIME_LAYOUT_OPTIONAL:${field.key}"
+                }
+                continue
+            }
+            val address = accessor?.machineAddresses?.get(field.key)
+            if (address != null) {
+                UltraKernelRuntimeMachineAbi.verifyAddress(requireNotNull(machineImageSha), field, width, address)
+                val targetOffset = address.getValue("offset").jsonPrimitive.int
+                val targetOwner = address.getValue("ownerExtent").jsonObject.getValue("bytes").jsonPrimitive.int
+                require(targetOffset % field.alignment == 0) { "ULTRA_KERNEL_RUNTIME_ADDRESS_ALIGNMENT:${field.key}" }
+                words[at] = targetOffset
+                words[at + 2] = targetOwner
+                bindings[field.key] = UltraKernelResidentAbi.BoundField(offset, width, owner, null, address)
                 continue
             }
             val target = actual.fields[field.key] ?: error("ULTRA_KERNEL_RUNTIME_LAYOUT_FIELD:${field.key}:" +
                 (accessor?.missing?.get(field.key) ?: "BTF_FIELD_MISSING"))
-            require(signatures[field.key] != null) { "ULTRA_KERNEL_RUNTIME_LAYOUT_TYPE_SIGNATURE_EVIDENCE:${field.key}:${target.source}" }
+            val machine = accessor?.machineFields?.get(field.key)
+            if (machine != null) UltraKernelRuntimeMachineAbi.verifyValue(requireNotNull(machineImageSha), field, target, machine)
+            else require(signatures[field.key] != null && signatures[field.key] == field.signature) {
+                "ULTRA_KERNEL_RUNTIME_LAYOUT_TYPE_SIGNATURE_EVIDENCE:${field.key}:${target.source}"
+            }
             val alignment = field.alignment
             require(offset >= 0 && width > 0 && owner >= offset.toLong() + width &&
                 alignment in 1..4096 && alignment and (alignment - 1) == 0 && offset % alignment == 0 &&
                 target.widthBytes == width && target.offsetBytes % alignment == 0 &&
                 target.ownerSizeBytes != null && target.ownerSizeBytes >= target.offsetBytes.toLong() + width &&
-                field.signature != null && signatures[field.key] == field.signature) {
+                field.signature != null) {
                 "ULTRA_KERNEL_RUNTIME_LAYOUT_TARGET:${field.key}"
             }
             words[at] = target.offsetBytes

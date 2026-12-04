@@ -18,6 +18,7 @@ internal data class UltraKernelManagerClaimPayload(
     val bootEventsAbi: BootEventsAbiFacts? = null,
     val ksuCompatAbi: KsuCompatAbiFacts? = null,
     val sourceSupport: SourceSupport? = null,
+    val retireWorkOffset: Int? = null,
 ) {
     data class SourceSupport(val deploymentSourceBootEntryOffset: Int, val materializerSourceEntryOffset: Int,
         val anchorVersion: Int, val anchorBytes: Int, val bindingBytes: Int, val configBytes: Int,
@@ -28,8 +29,14 @@ internal data class UltraKernelManagerClaimPayload(
         fun targetKeys(): List<String> {
             val mountNamespace = key == "vfsmount.mnt_user_ns" && type == "vfsmount" &&
                 member in setOf("mnt_user_ns", "mnt_userns")
-            require(key == "$type.$member" || mountNamespace) { "ULTRA_KERNEL_RUNTIME_LAYOUT_MEMBER:$key" }
-            return if (mountNamespace) listOf("vfsmount.mnt_user_ns", "vfsmount.mnt_userns") else listOf("$type.$member")
+            val mmapLock = key == "mm_struct.mmap_lock" && type == "mm_struct" &&
+                member in setOf("mmap_lock", "mmap_sem")
+            require(key == "$type.$member" || mountNamespace || mmapLock) { "ULTRA_KERNEL_RUNTIME_LAYOUT_MEMBER:$key" }
+            return when {
+                mountNamespace -> listOf("vfsmount.mnt_user_ns", "vfsmount.mnt_userns")
+                mmapLock -> listOf("mm_struct.mmap_lock", "mm_struct.mmap_sem")
+                else -> listOf("$type.$member")
+            }
         }
     }
     data class RuntimeLayoutFacts(val offset: Int, val bytes: Int, val compiledSha256: String,
@@ -64,7 +71,8 @@ internal data class UltraKernelManagerClaimPayload(
                             val taskProfile: TaskProfileFacts? = null,
                             val assemblyFunctions: Map<String, String> = emptyMap(),
                             val coreTaskCleanupQualified: Boolean = false,
-                            val selectedPhysicalLayouts: List<JsonObject> = emptyList())
+                            val selectedPhysicalLayouts: List<JsonObject> = emptyList(),
+                            val opaqueData: Map<String, JsonObject> = emptyMap())
     data class TaskProfileFacts(val words: List<Int>, val layoutSha256: String,
         val verified: Boolean, val missing: Set<String>, val imports: Map<String, String>,
         val entries: Map<String, CallbackPrefix>, val cfiMode: String,
@@ -1330,7 +1338,8 @@ internal data class UltraKernelManagerClaimPayload(
                 undefined.all { it.isNotBlank() }) { "ULTRA_KERNEL_SU_UNDEFINED_SYMBOLS" }
             finalImports?.let { actual ->
                 require(actual.keys == requireNotNull(undefined).toSet().intersect(imports) && actual.all { (name, value) ->
-                    value == reference.getValue("functionAbi").jsonObject[name] || value == reference.getValue("dataAbi").jsonObject[name]
+                    value == reference.getValue("functionAbi").jsonObject[name] || value == reference.getValue("dataAbi").jsonObject[name] ||
+                        value == reference["opaqueData"]?.jsonObject?.get(name)
                 }) { "ULTRA_KERNEL_SU_FINAL_IMPORT_ABI" }
             }
             val config = report.getValue("config").jsonObject
@@ -2519,7 +2528,8 @@ internal data class UltraKernelManagerClaimPayload(
                             val finalImports = uid.getValue("finalImports").jsonObject
                             require(finalImports.keys == payload.getValue("imports").jsonArray.map { it.jsonPrimitive.content }.toSet() &&
                                 finalImports.all { (name, value) -> value == abi.getValue("functionAbi").jsonObject[name] ||
-                                    value == abi.getValue("dataAbi").jsonObject[name] }) { "ULTRA_KERNEL_UID_FINAL_IMPORTS" }
+                                    value == abi.getValue("dataAbi").jsonObject[name] ||
+                                    value == abi["opaqueData"]?.jsonObject?.get(name) }) { "ULTRA_KERNEL_UID_FINAL_IMPORTS" }
                             UltraKernelResidentAbi.UidSnapshotFacts(uid.getValue("compiledFacts").jsonObject.mapValues { it.value.jsonPrimitive.int },
                                 layouts, uid.getValue("config").jsonObject.mapValues { it.value.jsonPrimitive.content }, uidOrigins)
                         }
@@ -2719,8 +2729,18 @@ internal data class UltraKernelManagerClaimPayload(
                             wire, uidSnapshot, procattr, taskState, procattrNative = procattrNative, sourceQualification = sourceQualification)
                     }
                     val dataSignatures = abi["dataAbi"]?.jsonObject?.mapValues { it.value.jsonPrimitive.content }.orEmpty()
+                    val opaqueData = abi["opaqueData"]?.jsonObject?.mapValues { it.value.jsonObject }.orEmpty()
+                    require(opaqueData.isEmpty() || mode == "legacy-lto-cfi" &&
+                        opaqueData.keys.all { it in setOf("init_cred", "init_pid_ns", "mntns_operations") } &&
+                        opaqueData.all { (name, item) ->
+                            item["schema"]?.jsonPrimitive?.content == UltraKernelLegacyOpaqueData.SCHEMA &&
+                                item["name"]?.jsonPrimitive?.content == name &&
+                                item["consumption"]?.jsonPrimitive?.content == "borrow-original-target-pointer" &&
+                                item["kernelSha256"] == abi.getValue("source").jsonObject["imageSha256"]
+                        }) { "ULTRA_KERNEL_OPAQUE_DATA_REFERENCE" }
                     val dataImports = abi.getValue("dataImports").jsonArray.map { it.jsonPrimitive.content }.toSet()
-                    require(management == null || dataSignatures.keys == dataImports) {
+                    require(dataSignatures.keys.intersect(opaqueData.keys).isEmpty() &&
+                        (management == null || dataSignatures.keys + opaqueData.keys == dataImports)) {
                         "ULTRA_KERNEL_MANAGEMENT_DATA_IMPORTS"
                     }
                     val descriptor = if (management == null) null else {
@@ -2815,7 +2835,7 @@ internal data class UltraKernelManagerClaimPayload(
                         selectedPhysicalLayouts = abi["suProviderAbi"]?.jsonObject?.get("nativeNamespace")?.jsonObject
                             ?.get("targetLayouts")?.jsonObject?.values.orEmpty().map { it.jsonObject }.filter {
                                 it["schema"]?.jsonPrimitive?.content == "maplesu-image-selected-physical-layout/1"
-                            })
+                            }, opaqueData = opaqueData)
                 }
             } else null
             val permissions = manifest?.get("support")?.jsonObject?.get("permissions")?.jsonObject?.let { item ->
@@ -2840,7 +2860,7 @@ internal data class UltraKernelManagerClaimPayload(
             val bootstrap = read(bootstrapPath, 65536)
             bootstrapItem?.let { item ->
                 val keys = setOf("path", "bytes", "sha256", "entryOffset", "imports", "relocations",
-                    "sourceInputsIdentity", "retirement", "bootEntryOffset", "deploymentBootEntryOffset",
+                    "sourceInputsIdentity", "retirement", "retireWorkOffset", "bootEntryOffset", "deploymentBootEntryOffset",
                     "deploymentAnchorVersion", "deploymentBindingBytes", "deploymentConfigBytes", "deploymentRecordBytes",
                     "nativeCfiPolicy", "nativeCommandIdentity", "deploymentSourceBootEntryOffset", "sourceAnchorVersion",
                     "sourceAnchorBytes", "sourceBindingBytes", "sourceConfigBytes", "sourceRecordBytes") +
@@ -2901,6 +2921,10 @@ internal data class UltraKernelManagerClaimPayload(
                 }
             }
             require(manifest == null || bootstrapItem != null) { "ULTRA_KERNEL_RESIDENT_BOOTSTRAP_MISSING" }
+            val retireWork = bootstrapItem?.get("retireWorkOffset")?.jsonPrimitive?.int?.also { offset ->
+                require(reference?.cfi?.mode == "legacy-lto-cfi" && offset >= 0 && offset % 4 == 0 &&
+                    offset.toLong() + 4 <= bootstrap.size) { "ULTRA_KERNEL_RAW_RETIREMENT_SUPPORT_ENTRY" }
+            }
             val bootEntry = bootstrapItem?.let { item ->
                 item["bootEntryOffset"]?.jsonPrimitive?.int?.also { offset ->
                     require(item["sha256"]?.jsonPrimitive?.content == UltraKernelSpec.sha256(bootstrap) &&
@@ -2990,7 +3014,7 @@ internal data class UltraKernelManagerClaimPayload(
             }
             return UltraKernelManagerClaimPayload(bootstrap,
                 materializer, elf, reference, permissions, bootEntry, deploymentEntry, runtimeLayout, runtimeProfiles, sessionAbi, bootEventsAbi, ksuCompatAbi,
-                sourceSupport)
+                sourceSupport, retireWork)
         }
     }
 }
