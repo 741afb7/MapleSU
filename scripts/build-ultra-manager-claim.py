@@ -140,7 +140,10 @@ BUILD_TOOLS = [Path(__file__), ROOT / "scripts/claim_current_sources.py", ROOT /
                ROOT / "native-inputs/policy/android17-6.18/source/seccomp.c",
                ROOT / "native-inputs/policy/android17-6.18/source/source-receipt.json",
                ROOT / "scripts/policy_reference_image.py", ROOT / "scripts/policy_payload_image_target.py",
-               ROOT / "scripts/policy_payload_target.py", ROOT / "tools/specgen/specgen/kallsyms.py"]
+               ROOT / "scripts/policy_payload_target.py", ROOT / "tools/specgen/specgen/kallsyms.py",
+               ROOT / "scripts/legacy_cfi_image.py", ROOT / "scripts/legacy_raw_owner_facts.py",
+               ROOT / "scripts/legacy_raw_target.py", ROOT / "scripts/legacy_raw_elf.py",
+               ROOT / "scripts/legacy_image_selected_abi.py"]
 RAW_REFERENCE_INPUTS = [ROOT / name for name in ['jailbreak-providers/root-loader/contracts/family-6.18.json', 'native-inputs/kernels/android17-6.18-4f47635b/Image', 'native-inputs/kernels/android17-6.18-4f47635b/symbols.tsv', 'native-inputs/policy/android17-6.18/vmlinux.btf', 'native-inputs/policy/android17-6.18/System.map', 'native-inputs/policy/android17-6.18/target.config', '.tmp/main-sdk-device-current-20261120/kernel-inputs-r2/objtree-618/preparation-inputs.json', '.tmp/p1-kernel-six-source-r1/restore-receipt.json', '.tmp/p1-kernel-six-source-r1/config-replay.json']]
 SOURCE_FREEZE = ROOT / ".tmp/p3-p4-owner-20261117/r08/revision3/SOURCE-FREEZE.json"
 SOURCE_FREEZE_SHA256 = "23e344c461ba298bbdd11a86b84addf692c0fa8bcead40b33ad76bd1a93bd767"
@@ -3835,10 +3838,24 @@ def collect_su_namespace_abi(target, reference, policy, objects, record):
             native["compiledLayouts"][key] = selected
             if (size_at is not None and selected["bytes"] != layouts[size_at]) or any(selected["members"][member]["offset"] != layouts[at] for member, at in fields.items()):
                 raise ValueError("SU namespace actual C/BTF layout mismatch: " + key)
-            observed = reference.named_structure_selected(kind, fields)
+            try:
+                observed = reference.named_structure_selected(kind, fields)
+            except ValueError:
+                physical = getattr(reference, "selected_physical_layout", None)
+                if physical is None:
+                    raise
+                observed = physical(kind, fields)
+                if observed.get("schema") != "maplesu-image-selected-physical-layout/1" or \
+                        observed.get("structure") != kind or set(observed.get("members", {})) != set(fields) or \
+                        observed.get("physicalExtent", {}).get("bytes") != selected["bytes"] or \
+                        any((observed["members"][member]["offset"], observed["members"][member]["bytes"]) !=
+                            (selected["members"][member]["offset"], selected["members"][member]["bytes"])
+                            for member in fields):
+                    raise ValueError("SU namespace compiled/reference physical projection mismatch: " + key)
+            else:
+                if observed != selected:
+                    raise ValueError("SU namespace compiled/reference BTF mismatch: " + key)
             native["targetLayouts"][key] = observed
-            if observed != selected:
-                raise ValueError("SU namespace compiled/reference BTF mismatch: " + key)
         if native["compiledLayouts"]["ptRegs"]["members"]["regs"]["bytes"] // 31 != layouts[11]:
             raise ValueError("SU namespace actual ARM64 register argument width mismatch")
         data_signatures = {name: reference.variable(name) for name in SU_NAMESPACE_DATA}
@@ -7608,6 +7625,10 @@ def main():
     parser.add_argument("--module-route-plan", type=Path)
     parser.add_argument("--publish-existing", action="store_true",
                         help="Verify and package the exact existing six-family generation without compilation")
+    parser.add_argument("--legacy-raw-target-image", type=Path,
+                        help="Derive legacy raw-owner build inputs from this boot or raw Image into --out")
+    parser.add_argument("--legacy-raw-elf", type=Path,
+                        help="Bind this same-generation raw claim ELF shape to --legacy-raw-target-image")
     parser.add_argument("--reference-abi-only", action="store_true",
                         help="Extract reference ABI from existing claim.so files; no native compilation")
     parser.add_argument("--core-source-selection", type=Path,
@@ -7658,6 +7679,14 @@ def main():
     parser.add_argument("--kernel-objtree-618", type=Path)
     parser.add_argument("--kernel-toolchain-618", type=Path)
     args = parser.parse_args()
+    if args.legacy_raw_target_image:
+        if args.assets or args.publish_existing or args.reference_abi_only or args.freeze_current_sources:
+            parser.error("Legacy raw target input generation is a separate operation")
+        from legacy_raw_target import generate
+        print(json.dumps(generate(args.legacy_raw_target_image, args.out, args.legacy_raw_elf)))
+        return 0
+    if args.legacy_raw_elf:
+        parser.error("--legacy-raw-elf requires --legacy-raw-target-image")
     if args.freeze_current_sources:
         if args.current_source_selection or args.assets or args.publish_existing or args.reference_abi_only:
             parser.error("Current source freeze is a separate source-only operation")

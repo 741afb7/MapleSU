@@ -684,7 +684,11 @@ internal object UltraKernelSuComponentMetadata {
                 require(text(layout, "signature").startsWith("s${type.structure}:$bytes{") && text(layout, "signature").endsWith("}")) {
                     "ULTRA_KERNEL_SU_COMPONENT_NAMESPACE_LAYOUT_SIGNATURE:$name"
                 }
-                targets[name]?.let { require(it == value) { "ULTRA_KERNEL_SU_COMPONENT_NAMESPACE_TARGET_LAYOUT:$name" } }
+                targets[name]?.let { target ->
+                    if (target.jsonObject["schema"]?.jsonPrimitive?.content == "maplesu-image-selected-physical-layout/1")
+                        verifyPhysicalLayout(target.jsonObject, type, layout)
+                    else require(target == value) { "ULTRA_KERNEL_SU_COMPONENT_NAMESPACE_TARGET_LAYOUT:$name" }
+                }
                 if (name == "ptRegs") require(number(members.getValue("regs").jsonObject, "bytes") % 31 == 0L &&
                     number(members.getValue("regs").jsonObject, "bytes") / 31 == values[11]) { "ULTRA_KERNEL_SU_COMPONENT_NAMESPACE_REGISTERS" }
             }
@@ -736,6 +740,39 @@ internal object UltraKernelSuComponentMetadata {
             }
             require(!complete || nativeComplete) { "ULTRA_KERNEL_SU_COMPONENT_NATIVE_COMPLETE" }
             missing(native, false)
+        }
+
+        private fun verifyPhysicalLayout(target: JsonObject, type: NamespaceType, native: JsonObject) {
+            val encodings = mapOf("regs" to "aarch64-x0-x30-bits", "sp" to "aarch64-sp-el0-bits",
+                "pstate" to "aarch64-spsr-el1-bits", "syscallno" to "aarch64-syscallno-signed32")
+            val extent = obj(target, "physicalExtent")
+            val source = obj(reference, "source")
+            val members = obj(target, "members")
+            require(type.structure == "pt_regs" && text(target, "structure") == type.structure &&
+                text(target, "origin") == "input-image-machine-code" &&
+                source["targetBtfAvailable"]?.jsonPrimitive?.booleanOrNull == false &&
+                text(source, "sourceFormat") == "raw-arm64-image" &&
+                text(target, "kernelSha256") == text(source, "imageSha256") &&
+                text(target, "kernelSha256").matches(Regex("[0-9a-f]{64}")) &&
+                text(extent, "kind") == "exception-frame-allocation" && !flag(extent, "completeCType") &&
+                number(extent, "bytes") == number(native, "bytes") && number(extent, "alignment") == 16L &&
+                members.keys == type.fields.keys) { "ULTRA_KERNEL_SU_COMPONENT_NAMESPACE_PHYSICAL_SOURCE" }
+            val compiled = obj(native, "members")
+            for ((name, value) in members) {
+                val field = value.jsonObject; val actual = compiled.getValue(name).jsonObject
+                require(text(field, "semanticEncoding") == encodings[name] &&
+                    number(field, "offset") == number(actual, "offset") && number(field, "bytes") == number(actual, "bytes") &&
+                    number(field, "offset") >= 0 && number(field, "bytes") > 0 &&
+                    number(field, "offset") + number(field, "bytes") <= number(extent, "bytes")) {
+                    "ULTRA_KERNEL_SU_COMPONENT_NAMESPACE_PHYSICAL_MEMBER:$name"
+                }
+            }
+            val instructions = target.getValue("decisiveInstructions").jsonArray.map { it.jsonObject }
+            val offsets = instructions.map { number(it, "offset") }
+            require(offsets.isNotEmpty() && offsets == offsets.distinct().sorted() && instructions.all {
+                number(it, "offset") >= 0 && number(it, "offset") % 4L == 0L &&
+                    number(it, "offset") <= number(source, "sourceFileBytes") - 4 && number(it, "word") in 0..0xffffffffL
+            }) { "ULTRA_KERNEL_SU_COMPONENT_NAMESPACE_PHYSICAL_INSTRUCTIONS" }
         }
 
         private fun verifyEntries(entries: JsonObject, functions: Map<String, String>, cfi: JsonObject, complete: Boolean) {

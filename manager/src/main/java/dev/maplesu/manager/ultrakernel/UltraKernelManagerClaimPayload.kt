@@ -63,7 +63,8 @@ internal data class UltraKernelManagerClaimPayload(
                             val credentialDomainSha256: String? = null,
                             val taskProfile: TaskProfileFacts? = null,
                             val assemblyFunctions: Map<String, String> = emptyMap(),
-                            val coreTaskCleanupQualified: Boolean = false)
+                            val coreTaskCleanupQualified: Boolean = false,
+                            val selectedPhysicalLayouts: List<JsonObject> = emptyList())
     data class TaskProfileFacts(val words: List<Int>, val layoutSha256: String,
         val verified: Boolean, val missing: Set<String>, val imports: Map<String, String>,
         val entries: Map<String, CallbackPrefix>, val cfiMode: String,
@@ -2810,7 +2811,11 @@ internal data class UltraKernelManagerClaimPayload(
                         dataSignatures, management, abi["managementAbi"]?.jsonObject?.get("compiledLayoutSha256")?.jsonPrimitive?.content, descriptor,
                         abi["coreLifecycleAbi"]?.jsonObject?.get("credentialDomain")?.jsonObject?.get("compiledLayoutSha256")?.jsonPrimitive?.content,
                         taskProfile, assemblyFunctions = assemblyDeclarations(abi),
-                        coreTaskCleanupQualified = coreTaskCleanupQualified(abi))
+                        coreTaskCleanupQualified = coreTaskCleanupQualified(abi),
+                        selectedPhysicalLayouts = abi["suProviderAbi"]?.jsonObject?.get("nativeNamespace")?.jsonObject
+                            ?.get("targetLayouts")?.jsonObject?.values.orEmpty().map { it.jsonObject }.filter {
+                                it["schema"]?.jsonPrimitive?.content == "maplesu-image-selected-physical-layout/1"
+                            })
                 }
             } else null
             val permissions = manifest?.get("support")?.jsonObject?.get("permissions")?.jsonObject?.let { item ->

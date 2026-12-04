@@ -3,6 +3,8 @@ package dev.maplesu.manager.ultrakernel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.CRC32
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /** Binds the existing exec frame and one-shot boot initialization to the retained host. */
 internal object UltraKernelManagerClaimCarrier {
@@ -85,6 +87,14 @@ internal object UltraKernelManagerClaimCarrier {
             require(it.dataSignatures.keys == it.dataImports) { "ULTRA_KERNEL_RESIDENT_REFERENCE_DATA_IMPORTS" }
             it.dataSignatures
         }.orEmpty()
+        payload.referenceAbi?.selectedPhysicalLayouts?.takeIf { it.isNotEmpty() }?.let { layouts ->
+            val facts = UltraKernelLegacyImageLayouts.derive(kernel, symbols)
+            for (layout in layouts) require(facts.selected(
+                layout.getValue("structure").jsonPrimitive.content,
+                layout.getValue("members").jsonObject.keys) == layout) {
+                "ULTRA_KERNEL_RESIDENT_PHYSICAL_LAYOUT_IMAGE_CHANGED"
+            }
+        }
         val elf = verifyTaskProfile(bindRuntimeProfiles(bindRuntimeLayout(parseElf(payload.elf, symbols, kernel, dataSignatures),
             payload.runtimeLayout, kernel, symbols), payload.runtimeProfiles, kernel, profileSymbols, records),
             payload.referenceAbi?.taskProfile, kernel, symbols, profileSymbols)

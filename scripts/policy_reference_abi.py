@@ -185,6 +185,26 @@ class ReferenceAbi:
     def __getattr__(self, name):
         return getattr(self.base, name)
 
+    def selected_physical_layout(self, name, members):
+        """No-BTF selected fields come from this reference Image's instructions."""
+        if self.source.get("sourceFormat") != "raw-arm64-image" or self.source.get("targetBtfAvailable") is not False:
+            raise ValueError("Physical layout requires the actual raw reference Image: " + name)
+        if not hasattr(self, "_physical_image"):
+            source_path = self.source.get("imagePath", "")
+            if source_path.startswith("/source/"):
+                path = Path(__file__).resolve().parent.parent / source_path[len("/source/"):]
+            else:
+                path = Path(source_path)
+            image = path.read_bytes()
+            if len(image) != self.source["sourceFileBytes"] or hashlib.sha256(image).hexdigest() != self.source["imageSha256"]:
+                raise ValueError("Physical layout raw reference Image changed")
+            import sys
+            sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools/specgen"))
+            from specgen.kallsyms import decode
+            self._physical_image = (image, decode(image))
+        from legacy_image_selected_abi import selected_layout
+        return selected_layout(*self._physical_image, name, members)
+
     def _reference(self, name, kind):
         rows = self.extents.get(name, [])
         if len(rows) != 1:
