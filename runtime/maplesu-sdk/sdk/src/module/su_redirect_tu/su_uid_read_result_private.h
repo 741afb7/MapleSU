@@ -101,7 +101,7 @@ inline bool decode(const uint8_t* p, size_t size, ReadResultV1& output) {
     d.managementHasHandle = wire::get(p, 144, 4); d.reserved = wire::get(p, 148, 4);
     r.recordCount = wire::get(p, 152, 4); r.primaryErrno = static_cast<int32_t>(wire::get(p, 156, 4));
     if (!code_valid(r.resultCode) || !code_valid(d.code) || !step_valid(r.root) ||
-        !step_valid(r.read) || !step_valid(r.close) || !r.root.completed || !r.close.completed ||
+        !step_valid(r.read) || !step_valid(r.close) || (r.authMode != 1 && !r.root.completed) || !r.close.completed ||
         r.read.completed != (r.root.code == 0) || (r.authMode != 0 && r.authMode != 1 && r.authMode != 3) ||
         d.phase > 10 || d.managementCompleted > 1 || d.managementHasHandle > 1 || d.reserved)
         return false;

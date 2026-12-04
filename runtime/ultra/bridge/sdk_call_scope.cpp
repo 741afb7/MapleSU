@@ -13,6 +13,7 @@
 #include <mutex>
 #include <new>
 #include <pthread.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -22,6 +23,7 @@ extern "C" pid_t __real_fork();
 extern "C" int __real_pipe2(int*, int);
 extern "C" pid_t __real_waitpid(pid_t, int*, int);
 extern "C" int __real_close(int);
+extern "C" __attribute__((weak)) int __android_log_print(int, const char*, const char*, ...);
 extern "C" __attribute__((weak, visibility("hidden"))) void maplesu_hook_fork_prepare() noexcept;
 extern "C" __attribute__((weak, visibility("hidden"))) void maplesu_hook_fork_complete() noexcept;
 
@@ -91,7 +93,10 @@ CallPolicy call_policy(const char* operation) {
         return {Access::Read, Environment | Authorization};
     if (named(operation, {"add_su_auth_list", "refresh_su_auth_list", "remove_su_auth_list",
                           "clear_su_auth_list", "set_su_uid_profile"}))
-        return {Access::Exclusive, Environment, Authorization};
+        // The SDK serializes the shared publication/persistence transaction
+        // across processes. Do not hold a second writer lock over each worker
+        // and its cleanup; unrelated requests retain their own native result.
+        return {Access::Read, Environment | Authorization};
     if (named(operation, {"get_all_modules_list", "get_module_control_capabilities", "get_module_control",
                           "capture_module_environment"}))
         return {Access::Read, Environment | Modules};
@@ -159,6 +164,7 @@ struct QueryPipes {
 };
 QueryPipes& query_pipes() { static QueryPipes value; return value; }
 std::atomic<uint64_t> next_generation{2};
+std::atomic<uint64_t> next_trace_id{1};
 std::atomic<TransportOwner*> pending_owners{nullptr};
 // Odd means pthread_create is in progress; even means an actual worker exists.
 std::atomic<uint64_t> cleanup_worker_state{0};
@@ -435,6 +441,25 @@ int64_t remaining_nanos(int64_t deadline) {
 namespace maplesu {
 int64_t sdk_call_deadline_nanos() noexcept { return maplesu_request_operation_deadline_nanos(); }
 
+void sdk_call_trace_event(const char* operation, uint64_t call_id, const char* phase,
+                         int64_t code, int error_number) noexcept {
+    const int saved_errno = errno;
+    timespec now{};
+    if (__android_log_print && !clock_gettime(CLOCK_MONOTONIC, &now))
+        __android_log_print(4, "MapleSUUltra",
+            "MAPLESU_SDK_CALL call=%llu operation=%s phase=%s monoNs=%lld pid=%d tid=%ld code=%lld errno=%d",
+            static_cast<unsigned long long>(call_id), operation ? operation : "unknown", phase,
+            static_cast<long long>(int64_t(now.tv_sec) * INT64_C(1000000000) + now.tv_nsec),
+            getpid(), syscall(SYS_gettid), static_cast<long long>(code), error_number);
+    errno = saved_errno;
+}
+
+uint64_t sdk_call_trace_begin(const char* operation) noexcept {
+    const auto id = next_trace_id.fetch_add(1, std::memory_order_relaxed);
+    sdk_call_trace_event(operation, id, "call_start");
+    return id;
+}
+
 SdkDeadlineScope::SdkDeadlineScope(int64_t deadline) noexcept : previous_(sdk_call_deadline_nanos()) {
     maplesu_request_set_operation_deadline_nanos(previous_ > 0 && deadline > 0
         ? std::min(previous_, deadline) : previous_ > 0 ? previous_ : deadline);
@@ -444,7 +469,19 @@ SdkDeadlineScope::~SdkDeadlineScope() { maplesu_request_set_operation_deadline_n
 
 SdkCallAccess sdk_call_access(const char* operation) { return call_policy(operation).access; }
 
-SdkCallScope::SdkCallScope(const char* operation) {
+SdkCallScope::SdkCallScope(const char* operation, uint64_t trace_id) {
+    context_.trace_id = trace_id ? trace_id : sdk_call_trace_begin(operation);
+    context_.trace_operation = operation;
+    sdk_call_trace_event(operation, context_.trace_id, "admission_start");
+    struct AdmissionTrace {
+        SdkCallScope& scope;
+        SdkCallContext& context;
+        ~AdmissionTrace() {
+            const int error = scope.process_error() ? scope.process_error() :
+                scope.deadline_exceeded() ? ETIMEDOUT : scope.acquired() ? 0 : EBUSY;
+            sdk_call_trace_event(context.trace_operation, context.trace_id, "admission_end", -error, error);
+        }
+    } admission_trace{*this, context_};
     // A new explicit SDK operation can resume a previously retained cleanup
     // whose worker creation failed. It never replays the original operation.
     start_cleanup_worker(nullptr);
@@ -457,9 +494,11 @@ SdkCallScope::SdkCallScope(const char* operation) {
     context_.owner_pid = getpid();
     const int64_t deadline = sdk_call_deadline_nanos();
     // Only observations can wait here without introducing a late mutation after
-    // the Java caller has cancelled. Root commands retain immediate admission.
+    // the Java caller has cancelled. SU mutations use shared admission because
+    // their native transactions own serialization, but still enter immediately.
     const bool wait_for_admission = deadline > 0 && access_ == SdkCallAccess::Read &&
-        !named(operation, {"run_root_cmd"});
+        !named(operation, {"run_root_cmd", "add_su_auth_list", "refresh_su_auth_list",
+                          "remove_su_auth_list", "clear_su_auth_list", "set_su_uid_profile"});
     if (deadline > 0 && !remaining_nanos(deadline)) {
         deadline_exceeded_ = true;
         return;
@@ -542,7 +581,9 @@ SdkCallCompletion SdkCallScope::finalize() noexcept {
     // SDK workers normally call _exit. Never unwind into copied admission/JNI.
     if (context_.owner_pid != getpid()) _exit(125);
     const int original_errno = errno;
+    const bool first_finalize = !finalized_;
     if (!finalized_) {
+        sdk_call_trace_event(context_.trace_operation, context_.trace_id, "cleanup_start");
         finalized_ = true;
         owner->finalized.store(true);
         try {
@@ -568,9 +609,20 @@ SdkCallCompletion SdkCallScope::finalize() noexcept {
     const auto worker = cleanup_worker_state.load();
     result.cleanup_scheduled = result.cleanup_pending && (owner->worker_active.load() ||
         (owner->queued.load() && worker && !(worker & 1)));
+    if (first_finalize)
+        sdk_call_trace_event(context_.trace_operation, context_.trace_id, "cleanup_end",
+            result.cleanup_error ? -result.cleanup_error : result.cleanup_pending ? -EINPROGRESS : 0,
+            result.cleanup_error);
     errno = original_errno;
     return result;
 }
+}
+
+extern "C" __attribute__((visibility("hidden"))) void maplesu_request_trace_sdk_worker_phase(
+    const char* phase, int64_t code, int error_number) noexcept {
+    if (current_call)
+        maplesu::sdk_call_trace_event(current_call->trace_operation, current_call->trace_id,
+                                     phase, code, error_number);
 }
 
 // The stable SDK record transfers its queued reference only after this hook

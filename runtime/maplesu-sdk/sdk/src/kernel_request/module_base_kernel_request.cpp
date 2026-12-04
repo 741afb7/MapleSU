@@ -1924,6 +1924,24 @@ KModErr maplesu_request_owner_write_text(uint64_t address, const void* data, uin
     return owner_manage(MAPLESU_REQUEST_WRITE, 0, address, data, size, MAPLESU_MANAGEMENT_WRITE_TEXT);
 }
 namespace {
+KModErr owner_session_capabilities(uint64_t& capabilities) {
+    if (maplesu_request_manager_mode()) {
+        // OPEN binds this task's authenticated descriptor and immutable protocol
+        // capabilities. Each actual managed command still validates the live
+        // session/owner identity; a capability lookup need not reread metadata.
+        const auto error = management_session();
+        if (is_failed(error)) return error;
+        capabilities = owner_channel.metadata.common.capabilities;
+        return KModErr::OK;
+    }
+    maplesu_metadata_owner_v3 metadata{};
+    RequestOwnerBinding binding{};
+    uint64_t descriptor = 0;
+    const auto error = maplesu_request_owner_channel(metadata, descriptor, binding);
+    if (is_ok(error)) capabilities = metadata.common.capabilities;
+    return error;
+}
+
 KModErr owner_require_capability(uint64_t capability) {
     if (!maplesu_request_owner_mode() &&
         (capability == MAPLESU_CAP_PROCATTR || capability == MAPLESU_CAP_TASK_STATE)) {
@@ -1937,12 +1955,10 @@ KModErr owner_require_capability(uint64_t capability) {
         }
         return KModErr::OK;
     }
-    maplesu_metadata_owner_v3 metadata{};
-    RequestOwnerBinding binding{};
-    uint64_t descriptor = 0;
-    const auto error = maplesu_request_owner_channel(metadata, descriptor, binding);
+    uint64_t capabilities = 0;
+    const auto error = owner_session_capabilities(capabilities);
     if (is_failed(error)) return error;
-    return (metadata.common.capabilities & capability) == capability
+    return (capabilities & capability) == capability
         ? KModErr::OK : KModErr::ERR_MODULE_TEST_CHANNEL;
 }
 bool owner_shared_bool_matches(const RequestSharedBool& object) {
@@ -2208,13 +2224,11 @@ KModErr uid_readback_finish(KModErr error, RequestUidReadbackPhase phase) {
     return error;
 }
 KModErr uid_readback_capability() {
-    maplesu_metadata_owner_v3 metadata{};
-    RequestOwnerBinding binding{};
-    uint64_t descriptor = 0;
-    const auto error = maplesu_request_owner_channel(metadata, descriptor, binding);
+    uint64_t capabilities = 0;
+    const auto error = owner_session_capabilities(capabilities);
     if (is_failed(error)) return uid_readback_finish(error, RequestUidReadbackPhase::CapabilityQuery);
-    uid_readback_diagnostic.capabilities = metadata.common.capabilities;
-    if (!(metadata.common.capabilities & MAPLESU_CAP_UID_SNAPSHOT)) {
+    uid_readback_diagnostic.capabilities = capabilities;
+    if (!(capabilities & MAPLESU_CAP_UID_SNAPSHOT)) {
         errno = EOPNOTSUPP;
         return uid_readback_finish(KModErr::ERR_MODULE_TEST_CHANNEL, RequestUidReadbackPhase::CapabilityMissing);
     }

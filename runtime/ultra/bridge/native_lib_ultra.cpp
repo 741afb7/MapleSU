@@ -671,9 +671,10 @@ private:
 // caught exception must never be reported as success.
 template <typename Body>
 jstring guarded(JNIEnv* env, const char* operation, Body&& body, const KModErr* sdk_error = nullptr) {
+    const auto trace_id = maplesu::sdk_call_trace_begin(operation);
     cJSON* root = begin(operation);
     try {
-        maplesu::SdkCallScope scope(operation);
+        maplesu::SdkCallScope scope(operation, trace_id);
         if (scope.acquired()) {
             try {
                 body(root);
@@ -719,6 +720,9 @@ jstring guarded(JNIEnv* env, const char* operation, Body&& body, const KModErr* 
     } catch (...) {
         if (root != nullptr) mark_call_bridge_error(root, sdk_error, kBridgeException, "MAPLESU_BRIDGE_EXCEPTION", "unknown C++ exception");
     }
+    const auto* result_code = cJSON_GetObjectItemCaseSensitive(root, "sdkErrorCode");
+    maplesu::sdk_call_trace_event(operation, trace_id, "call_end",
+        cJSON_IsNumber(result_code) ? static_cast<int64_t>(result_code->valuedouble) : kBridgeAlloc, -1);
     return finish(env, root, operation, {});
 }
 

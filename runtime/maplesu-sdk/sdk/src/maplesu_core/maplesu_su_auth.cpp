@@ -14,7 +14,17 @@
 #include <sys/wait.h>
 #include <utility>
 
+extern "C" __attribute__((weak, visibility("hidden"))) void maplesu_request_trace_sdk_worker_phase(
+    const char* phase, int64_t code, int error_number) noexcept;
+
 namespace {
+void trace_su_worker(const char* phase, KModErr code = KModErr::OK, int error_number = 0) noexcept {
+    const int saved_errno = errno;
+    if (maplesu_request_trace_sdk_worker_phase)
+        maplesu_request_trace_sdk_worker_phase(phase, to_num(code), error_number);
+    errno = saved_errno;
+}
+
 pid_t wait_su_worker(maplesu::process::ChildOwner& child, int& status, int& error_number) {
     const auto reaped = child.wait(&status);
     error_number = reaped < 0 ? errno : child.snapshot().wait_error;
@@ -222,10 +232,14 @@ KModErr mutate(const char* package, Operation operation, ResultV1& result,
         return KModErr::ERR_READ_CHILD_ERRCODE;
     }
     if (maplesu::sdk::fork_pipe_child_process(pipe)) {
+        trace_su_worker("worker_start");
         maplesu::storage::WorkerScope worker;
         errno = 0;
+        trace_su_worker("root_start");
         auto error = worker.root();
+        trace_su_worker("root_end", error, is_failed(error) ? errno : 0);
         const bool rooted = is_ok(error);
+        if (rooted) trace_su_worker("action_start");
         if (is_failed(error)) fail(result, error, Phase::EntryRoot);
         else if (full_uid) {
             errno = 0;
@@ -240,6 +254,7 @@ KModErr mutate(const char* package, Operation operation, ResultV1& result,
             errno = 0;
             error = detail::transact_clear(result);
         }
+        if (rooted) trace_su_worker("action_end", error, is_failed(error) ? errno : 0);
         auto& diagnostic = uid_write_diagnostic_state();
         diagnostic.available = 1;
         diagnostic.actionStage = rooted ? 2 : 1;
@@ -248,7 +263,9 @@ KModErr mutate(const char* package, Operation operation, ResultV1& result,
         diagnostic.authMode = static_cast<uint32_t>(kernel_module::maplesu_request_auth_mode(
             kernel_module::maplesu_request_auth_state()));
         errno = 0;
+        trace_su_worker("close_start");
         const auto closed = worker.close_checked();
+        trace_su_worker("close_end", closed, is_failed(closed) ? errno : 0);
         diagnostic.closeCode = to_num(closed);
         diagnostic.closeErrno = is_failed(closed) ? errno : 0;
         diagnostic.closeCompleted = 1;
@@ -259,6 +276,8 @@ KModErr mutate(const char* package, Operation operation, ResultV1& result,
         diagnostic_exchange.publish(diagnostic);
         const bool sent = maplesu::sdk::write_transfer_data_from_child(pipe, wire::encode(result));
         pipe.close_all();
+        trace_su_worker("worker_end", error,
+            diagnostic.actionCode ? diagnostic.actionErrno : diagnostic.closeErrno);
         _exit(sent ? 0 : 1);
     }
     child.bind(pipe.child_pid);
@@ -382,14 +401,22 @@ KModErr get_uid_profiles_with_cb(void (*callback)(const UidProfileV1*), ReadResu
     }
     if (maplesu::sdk::fork_pipe_child_process(pipe)) {
         result.flags = kReadResultAvailable;
+        trace_su_worker("worker_start");
         maplesu::storage::WorkerScope worker;
-        errno = 0;
-        const auto rooted = worker.root();
-        result.root = {to_num(rooted), is_failed(rooted) ? errno : 0, 1};
-        if (is_failed(rooted)) read_failure(result, rooted, ReadPhase::Root, errno);
-        std::vector<UidProfileV1> profiles;
-        if (is_ok(rooted)) {
+        const bool manager_read = kernel_module::maplesu_request_manager_mode();
+        auto prepared = KModErr::OK;
+        if (!manager_read) {
             errno = 0;
+            trace_su_worker("root_start");
+            prepared = worker.root();
+            trace_su_worker("root_end", prepared, is_failed(prepared) ? errno : 0);
+            result.root = {to_num(prepared), is_failed(prepared) ? errno : 0, 1};
+            if (is_failed(prepared)) read_failure(result, prepared, ReadPhase::Root, errno);
+        }
+        std::vector<UidProfileV1> profiles;
+        if (is_ok(prepared)) {
+            errno = 0;
+            trace_su_worker("read_start");
             KModErr read;
             try { read = read_uid_profiles(profiles); }
             catch (const std::bad_alloc&) { errno = ENOMEM; read = KModErr::ERR_NO_MEM; }
@@ -397,6 +424,7 @@ KModErr get_uid_profiles_with_cb(void (*callback)(const UidProfileV1*), ReadResu
                 errno = EOVERFLOW;
                 read = KModErr::ERR_READ_CHILD_DATA;
             }
+            trace_su_worker("read_end", read, is_failed(read) ? errno : 0);
             result.read = {to_num(read), is_failed(read) ? errno : 0, 1};
             if (is_failed(read)) {
                 read_failure(result, read, ReadPhase::Read, errno);
@@ -405,13 +433,20 @@ KModErr get_uid_profiles_with_cb(void (*callback)(const UidProfileV1*), ReadResu
         }
         read_diagnostic(result);
         errno = 0;
-        const auto closed = worker.close_checked();
+        trace_su_worker("close_start");
+        // A signed Manager can READ the immutable table in its own non-root
+        // session. It does not need credentials, deployment or storage setup.
+        // Keep root.completed false and close only this child's actual session.
+        const auto closed = manager_read ? kernel_module::maplesu_request_owner_close() : worker.close_checked();
+        trace_su_worker("close_end", closed, is_failed(closed) ? errno : 0);
         result.close = {to_num(closed), is_failed(closed) ? errno : 0, 1};
         if (is_failed(closed)) read_failure(result, closed, ReadPhase::Close, errno);
         result.recordCount = static_cast<uint32_t>(profiles.size());
         const bool sent = maplesu::sdk::write_transfer_data_from_child(pipe, read_wire::encode(result)) &&
             maplesu::sdk::write_transfer_data_from_child(pipe, maplesu::sdk::to_bytes_memcpy(profiles));
         pipe.close_all();
+        trace_su_worker("worker_end", static_cast<KModErr>(static_cast<ssize_t>(result.resultCode)),
+                        result.primaryErrno);
         _exit(sent ? 0 : 1);
     }
     child.bind(pipe.child_pid);

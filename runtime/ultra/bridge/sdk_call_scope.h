@@ -4,6 +4,9 @@
 
 namespace maplesu {
 int64_t sdk_call_deadline_nanos() noexcept;
+uint64_t sdk_call_trace_begin(const char* operation) noexcept;
+void sdk_call_trace_event(const char* operation, uint64_t call_id, const char* phase,
+                         int64_t code = 0, int error_number = 0) noexcept;
 
 class SdkDeadlineScope final {
 public:
@@ -24,6 +27,8 @@ struct SdkCallContext {
     bool owns_transport = true;
     int process_error = 0;
     int owner_pid = 0;
+    uint64_t trace_id = 0;
+    const char* trace_operation = nullptr;
     SdkTransportOwner* transport_owner = nullptr;
 };
 
@@ -43,7 +48,7 @@ struct SdkCallCompletion {
 // Isolated calls retain their own bounded worker/slot and real deadline.
 class SdkCallScope final {
 public:
-    explicit SdkCallScope(const char* operation);
+    explicit SdkCallScope(const char* operation, uint64_t trace_id = 0);
     ~SdkCallScope();
     bool acquired() const { return acquired_; }
     bool deadline_exceeded() const { return deadline_exceeded_; }
