@@ -67,6 +67,9 @@
 #ifdef MSU_BOOT_SDK_NATIVE
 #include "native_sdk.h"
 #endif
+#if defined(MSU_LEGACY_RAW_OWNER)
+#include "native_lookup.h"
+#endif
 #if defined(MSU_MANAGEMENT_TASK_STATE_VERIFIED) && MSU_MANAGEMENT_TASK_STATE_VERIFIED
 #include "manager_task_state.h"
 #endif
@@ -3831,18 +3834,37 @@ static bool msu_management_procattr_name(const struct dentry *entry,
     return observed && !memcmp(observed, name, length);
 }
 
-static bool msu_management_procattr_file(struct file *file, const char *name, u32 length)
+#if defined(MSU_LEGACY_RAW_OWNER)
+static noinline ssize_t msu_management_procattr_write_prototype(struct file *file,
+    const char __user *buffer, size_t bytes, loff_t *position)
+{
+    (void)file; (void)buffer; (void)bytes; (void)position;
+    return -EOPNOTSUPP;
+}
+_Static_assert(__builtin_types_compatible_p(typeof(&msu_management_procattr_write_prototype),
+    typeof(&proc_pid_attr_write)), "raw procattr write prototype");
+#endif
+
+static int msu_management_procattr_file(struct file *file, const char *name, u32 length)
 {
     struct inode *inode = msu_dynamic_file_inode(file);
     struct dentry *entry = MSU_DYN_FIELD(file, file, f_path).dentry;
     struct dentry *parent;
+    unsigned long writer;
+#if defined(MSU_LEGACY_RAW_OWNER)
+    int error = msu_init_bridge_resolve_cfi("proc_pid_attr_write",
+        (const void *)msu_management_procattr_write_prototype, &writer);
+    if (error) return error;
+#else
+    writer = (unsigned long)proc_pid_attr_write;
+#endif
     if (!inode || !MSU_DYN_FIELD(inode, inode, i_sb) || MSU_DYN_FIELD(MSU_DYN_FIELD(inode, inode, i_sb), super_block, s_magic) != PROC_SUPER_MAGIC ||
-        !MSU_DYN_FIELD(file, file, f_op) || MSU_DYN_FIELD(MSU_DYN_FIELD(file, file, f_op), file_operations, write) != proc_pid_attr_write || !entry) return false;
+        !MSU_DYN_FIELD(file, file, f_op) || (unsigned long)MSU_DYN_FIELD(MSU_DYN_FIELD(file, file, f_op), file_operations, write) != writer || !entry) return -EXDEV;
     parent = READ_ONCE(MSU_DYN_FIELD(entry, dentry, d_parent));
     /* Native proc entries retain their fixed names; this does not establish
      * the target's default LSM selector or replace its self-task checks. */
     return msu_management_procattr_name(entry, name, length) &&
-        msu_management_procattr_name(parent, "attr", 4);
+        msu_management_procattr_name(parent, "attr", 4) ? 0 : -EXDEV;
 }
 #endif
 
@@ -3868,7 +3890,8 @@ static int msu_management_procattr(struct msu_management_session *session,
     } else return -EINVAL;
     file = filp_open(path, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY, 0);
     if (IS_ERR(file)) { error = PTR_ERR(file); file = NULL; goto out; }
-    if (!msu_management_procattr_file(file, name, name_length)) { error = -EXDEV; goto out; }
+    error = msu_management_procattr_file(file, name, name_length);
+    if (error) goto out;
     /* An open/permission callback cannot supply a replacement active cred. */
     error = msu_management_check(session);
     if (error) goto out;
