@@ -130,7 +130,7 @@ internal class AppProfileWriteProgress(retrySaved: Natives.ProfileWriteResult? =
 internal suspend fun <T> runAppProfileOperation(
     deadline: CoroutineContext,
     saveMutex: Mutex? = null,
-    block: (CoroutineContext) -> T,
+    block: suspend (CoroutineContext) -> T,
 ): T {
     return withContext(deadline) {
         val remaining = requireNotNull(PageReadDeadline.currentNanos()) - System.nanoTime()
@@ -145,7 +145,7 @@ internal suspend fun <T> runAppProfileOperation(
     }
 }
 
-internal fun performAppProfileWrite(
+internal suspend fun performAppProfileWrite(
     context: Context,
     profileToSave: Natives.Profile,
     special: Boolean,
@@ -154,6 +154,7 @@ internal fun performAppProfileWrite(
     operation: CoroutineContext,
     progress: AppProfileWriteProgress,
     retrySaved: Natives.ProfileWriteResult? = null,
+    onConfirmedWrite: suspend () -> Unit = {},
 ) {
     operation.ensureActive()
     if (!current()) return
@@ -169,6 +170,11 @@ internal fun performAppProfileWrite(
         }) else Natives.setAppProfileDetailed(profileToSave)
     operation.ensureActive()
     if (current()) {
+        if (progress.written?.succeeded == true) {
+            onConfirmedWrite()
+            operation.ensureActive()
+            if (!current()) return
+        }
         progress.observed = readProfileObservation(context, profileToSave.name, profileToSave.currentUid,
             special, requestedMode, operation)
         operation.ensureActive()
@@ -335,10 +341,20 @@ fun AppProfileScreen(uid: Int) {
                 scope.launch {
                     run {
                         val progress = AppProfileWriteProgress(retrySaved)
+                        var listRefreshDispatched = false
                         try {
                             runAppProfileOperation(deadline, saveMutex) { operation ->
                                 performAppProfileWrite(context, profileToSave, primaryAppInfo.special,
-                                    requestedMode, current, operation, progress, retrySaved)
+                                    requestedMode, current, operation, progress, retrySaved,
+                                    onConfirmedWrite = {
+                                        withContext(Dispatchers.Main.immediate) {
+                                            operation.ensureActive()
+                                            if (current() && writePolicy === policy && policy.isLatest(request)) {
+                                                viewModel.loadAppList(force = true)
+                                                listRefreshDispatched = true
+                                            }
+                                        }
+                                    })
                             }
                         } catch (timeout: TimeoutCancellationException) {
                             currentCoroutineContext().ensureActive()
@@ -417,7 +433,7 @@ fun AppProfileScreen(uid: Int) {
                             lastSubmitted = null
                         }
                         // Both themes consume the same current decision and delivery snapshot.
-                        viewModel.loadAppList(force = true)
+                        if (!listRefreshDispatched) viewModel.loadAppList(force = true)
                     }
                 }
             }
