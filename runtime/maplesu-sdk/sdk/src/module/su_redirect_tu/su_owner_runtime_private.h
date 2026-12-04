@@ -98,8 +98,12 @@ inline KModErr owner_runtime_sync(uint32_t uid, const char* package, bool allow,
                 return value.full_uid == uid;
             });
             if (row == rows.end()) {
-                errno = ENOENT;
-                observed = KModErr::ERR_MODULE_SU_LIST_NOT_FOUND;
+                // A completed revoke may remove the last member's row entirely.
+                // This complete same-revision table proves that deny post-state.
+                if (allow || !sync.result) {
+                    errno = ENOENT;
+                    observed = KModErr::ERR_MODULE_SU_LIST_NOT_FOUND;
+                }
             } else if (row->decision != static_cast<uint32_t>(allow)) {
                 errno = ESTALE;
                 observed = ERR_SU_DELIVERY_INCOMPLETE;

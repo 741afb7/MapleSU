@@ -149,13 +149,14 @@ internal class UltraAuthorizationState(
             val readReceipt = port.uidProfileReadReceipt()
             if (!current()) return attempt.withReadback(false).withFailure("SU_AUTH_SCOPE_CHANGED")
             attempt = attempt.withReadReceipt(readReceipt)
-            if (after == null) {
+            if (after == null || readReceipt?.succeeded == false) {
                 // The write may have committed. An older grant list is no longer a current observation.
                 replaceObservation(Observation(snapshot.copy(loaded = false, uidProfilesLoaded = false,
                     deliveryIncomplete = true), cacheCurrent))
                 return attempt.withFailure(port.uidProfileReadError() ?: "READBACK_FAILED")
             }
-            val match = after.singleOrNull { it.uid == uid }?.allow == allow
+            val match = after.singleOrNull { it.uid == uid } == SuUidProfile(uid, allow, packageName) ||
+                (!allow && attempt.succeeded && readReceipt?.succeeded == true && after.none { it.uid == uid })
             updateProfiles(after, cacheCurrent, !attempt.succeeded || !match)
             attempt = attempt.withReadback(match)
             if (!match) attempt.withFailure("READBACK_MISMATCH") else attempt

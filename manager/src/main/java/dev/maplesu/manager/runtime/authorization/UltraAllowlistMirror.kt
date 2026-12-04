@@ -80,12 +80,15 @@ internal class UltraAllowlistMirror(
     private fun syncUids(snapshot: AuthorizationSnapshot): MirrorOutcome {
         if (!port.beginIdentityRead(snapshot.rev)) return MirrorOutcome.failure("SDK_CURRENT_IDENTITY_UNREADABLE")
         val beforeRead = port.uidProfilesRead()
-        val before = beforeRead.profiles ?: run {
+        if (!beforeRead.current()) return uidReadFailure("SDK_UID_SCOPE_CHANGED", beforeRead)
+        val before = beforeRead.profiles?.takeIf { beforeRead.receipt?.succeeded != false } ?: run {
             // This explicit apply may rebuild the existing authority once. Ordinary
             // list/readback paths stay read-only and never replay a grant.
             if (!port.reconcileUidMapping()) return uidReadFailure("SDK_UID_LIST_UNREADABLE", beforeRead)
             val reconciledRead = port.uidProfilesRead()
-            reconciledRead.profiles ?: return uidReadFailure("SDK_UID_LIST_UNREADABLE_AFTER_RECONCILE", reconciledRead)
+            if (!reconciledRead.current()) return uidReadFailure("SDK_UID_SCOPE_CHANGED", reconciledRead)
+            reconciledRead.profiles?.takeIf { reconciledRead.receipt?.succeeded != false }
+                ?: return uidReadFailure("SDK_UID_LIST_UNREADABLE_AFTER_RECONCILE", reconciledRead)
         }
         // Manager has a signed full-UID authority record too; disabling/revoking it
         // must close standard su while its authenticated Owner transport stays separate.
@@ -110,19 +113,22 @@ internal class UltraAllowlistMirror(
             return MirrorOutcome.failure("SDK_UID_TARGET_UNRESOLVED:$targetUid")
         var last: UltraAuthorizationAttempt? = null
         for ((uid, profile) in desired.entries.filter { targetUid == null || it.key == targetUid }.sortedBy { it.value.allow }) {
-            if (targetUid == null && !profile.allow && before[uid]?.allow == false) continue
+            if (targetUid == null && !profile.allow && before[uid] == profile) continue
             val attempt = port.setAllowed(uid, profile.packageName, profile.allow)
             last = attempt
             if (!attempt.succeeded || !attempt.decisionVerified) return MirrorOutcome.failure(
                 "SDK_UID_APPLY_FAILED:$uid ${attempt.diagnosticSummary}")
         }
         val afterRead = port.uidProfilesRead()
-        val after = afterRead.profiles ?: return uidReadFailure("SDK_UID_READBACK_UNREADABLE", afterRead, last)
+        if (!afterRead.current()) return uidReadFailure("SDK_UID_SCOPE_CHANGED", afterRead, last)
+        val after = afterRead.profiles?.takeIf { afterRead.receipt?.succeeded != false }
+            ?: return uidReadFailure("SDK_UID_READBACK_UNREADABLE", afterRead, last)
         val wanted = desired.values.filter { it.allow }.mapTo(hashSetOf()) { it.uid }
         val observed = after.values.filter { it.allow && it.uid !in protectedUids }.mapTo(hashSetOf()) { it.uid }
-        val deniesMatch = desired.values.filter { !it.allow }.all { after[it.uid]?.allow == false }
-        val globalApplied = wanted == observed && deniesMatch
-        val applied = if (targetUid == null) globalApplied else after[targetUid] == desired[targetUid]
+        fun matches(profile: SuUidProfile): Boolean = after[profile.uid] == profile ||
+            (!profile.allow && afterRead.receipt?.succeeded == true && profile.uid !in after)
+        val globalApplied = wanted == observed && desired.values.all(::matches)
+        val applied = if (targetUid == null) globalApplied else desired[targetUid]?.let(::matches) == true
         return if (applied) MirrorOutcome(true, last?.diagnosticSummary.orEmpty(), globalApplied = globalApplied)
             else MirrorOutcome.failure("SDK_UID_READBACK_MISMATCH ${last?.diagnosticSummary.orEmpty()}")
     }
