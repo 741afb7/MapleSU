@@ -27,15 +27,19 @@ internal object UltraKernelLegacyCfi {
         val bodyOffset: Int,
         val canonicalOffset: Int,
         val instruction: Int,
+        val bodySymbol: String = symbol,
+        val canonicalSymbol: String = "$symbol.cfi_jt",
     )
 
     fun canonicalEntry(kernel: ByteArray, symbols: UltraKernelSymbols,
                        name: String): CanonicalEntry {
         require(kernel.size == symbols.imageSize) { "LEGACY_CFI_IMAGE_IDENTITY" }
         require(name.isNotEmpty() && !name.endsWith(".cfi_jt")) { "LEGACY_CFI_BODY_NAME" }
-        val body = symbols.offsetsOf(name).distinct().singleOrNull()
+        val fullName = symbols.bodySymbolNames(name).distinct().singleOrNull()
+            ?: error("LEGACY_CFI_BODY_NAME_AMBIGUOUS:$name")
+        val body = symbols.offsetsOf(fullName).distinct().singleOrNull()
             ?: error("LEGACY_CFI_BODY_AMBIGUOUS:$name")
-        val canonical = symbols.offsetsOf("$name.cfi_jt").distinct().singleOrNull()
+        val canonical = symbols.offsetsOf("$fullName.cfi_jt").distinct().singleOrNull()
             ?: error("LEGACY_CFI_CANONICAL_AMBIGUOUS:$name")
         require(body >= 0 && body and 3 == 0 && body <= kernel.size - 4) {
             "LEGACY_CFI_BODY_BOUNDS:$name"
@@ -55,7 +59,39 @@ internal object UltraKernelLegacyCfi {
         require(branchAt.toLong() + displacement == body.toLong()) {
             "LEGACY_CFI_CANONICAL_TARGET:$name"
         }
-        return CanonicalEntry(name, body, canonical, word)
+        return CanonicalEntry(name, body, canonical, word, fullName, "$fullName.cfi_jt")
+    }
+
+    /** Image-bound identity consumer. Body relocations and compared function
+     * pointers have separate destinations; this does not qualify the native ABI. */
+    class ImportBinding private constructor(
+        val kernelSha256: String,
+        val entry: CanonicalEntry,
+    ) {
+        fun bodyImport(kernel: ByteArray, logicalSymbol: String): Int {
+            requireIdentity(kernel, logicalSymbol)
+            return entry.bodyOffset
+        }
+
+        fun targetPointerIdentity(kernel: ByteArray, logicalSymbol: String): Int {
+            requireIdentity(kernel, logicalSymbol)
+            return entry.canonicalOffset
+        }
+
+        private fun requireIdentity(kernel: ByteArray, logicalSymbol: String) {
+            require(logicalSymbol == entry.symbol &&
+                UltraKernelSpec.sha256(kernel) == kernelSha256) {
+                "LEGACY_IMPORT_IMAGE_OR_SYMBOL_CHANGED"
+            }
+        }
+
+        companion object {
+            fun inspect(kernel: ByteArray, logicalSymbol: String): ImportBinding {
+                val facts = inspectImage(kernel, setOf(logicalSymbol), emptySet())
+                return ImportBinding(facts.kernelSha256,
+                    facts.canonicalEntries.getValue(logicalSymbol))
+            }
+        }
     }
 
     fun canonicalEntries(kernel: ByteArray, symbols: UltraKernelSymbols,

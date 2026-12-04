@@ -19,6 +19,10 @@ internal interface UltraKernelSymbols {
     /** All distinct offsets of [name], in ascending order; simple symbol providers have one. */
     fun offsetsOf(name: String): List<Int> = listOfNotNull(offsetOf(name))
 
+    /** Actual body spellings; a logical LTO alias never substitutes for its canonical name. */
+    fun bodySymbolNames(name: String): List<String> =
+        if (offsetsOf(name).isEmpty()) emptyList() else listOf(name)
+
     /** Image-relative memory boundaries, including BSS beyond the bytes stored in the file. */
     fun memoryOffsetsOf(name: String): List<Int> = offsetsOf(name)
 
@@ -103,6 +107,11 @@ internal class UltraKernelKallsymsTable private constructor(
     override fun offsetOf(name: String): Int? = byName[name] ?: ltoAliases[name]
 
     override fun offsetsOf(name: String): List<Int> = duplicatesByName[name] ?: super.offsetsOf(name)
+
+    override fun bodySymbolNames(name: String): List<String> {
+        val ltoName = Regex(Regex.escape(name) + """\$[0-9a-f]{32}""")
+        return byName.keys.filter { it == name || ltoName.matches(it) }.sorted()
+    }
 
     override fun memoryOffsetsOf(name: String): List<Int> =
         (offsetsOf(name) + memoryTailByName[name].orEmpty()).distinct().sorted()
