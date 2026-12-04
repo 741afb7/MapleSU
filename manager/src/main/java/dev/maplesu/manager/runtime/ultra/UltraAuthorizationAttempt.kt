@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.maplesu.manager.runtime.ultra
 
+import java.util.Collections
+
 /** One business attempt, including local no-write outcomes and its original SDK receipt. */
 internal class UltraAuthorizationAttempt private constructor(
     val error: String?,
@@ -10,7 +12,18 @@ internal class UltraAuthorizationAttempt private constructor(
     val preparation: Preparation? = null,
     /** This invocation's independent UID read; never substitutes for the write receipt. */
     val readReceipt: NativeReceipt? = null,
+    /** This mutation owns the complete readback; the shared observation cache is never used here. */
+    val uidReadback: UidReadback? = null,
 ) {
+    class UidReadback(
+        profiles: List<SuUidProfile>,
+        val receipt: NativeReceipt,
+        val current: () -> Boolean,
+        val deadlineNanos: Long?,
+    ) {
+        val profiles: Map<Int, SuUidProfile> = Collections.unmodifiableMap(profiles.associateBy { it.uid })
+    }
+
     val succeeded: Boolean get() = error == null
 
     /** Only a verified no-op or the original SDK commit receipt proves a decision. */
@@ -34,18 +47,22 @@ internal class UltraAuthorizationAttempt private constructor(
     }
 
     fun withReadReceipt(value: NativeReceipt?): UltraAuthorizationAttempt =
-        UltraAuthorizationAttempt(error, receipt, readbackMatches, noMutation, preparation, value)
+        UltraAuthorizationAttempt(error, receipt, readbackMatches, noMutation, preparation, value,
+            uidReadback?.takeIf { it.receipt === value })
+
+    fun withUidReadback(value: UidReadback): UltraAuthorizationAttempt =
+        UltraAuthorizationAttempt(error, receipt, readbackMatches, noMutation, preparation, value.receipt, value)
 
     fun withPreparation(value: Preparation): UltraAuthorizationAttempt =
-        UltraAuthorizationAttempt(error, receipt, readbackMatches, noMutation, value, readReceipt)
+        UltraAuthorizationAttempt(error, receipt, readbackMatches, noMutation, value, readReceipt, uidReadback)
 
     fun withReadback(matches: Boolean, noMutation: Boolean = false): UltraAuthorizationAttempt =
-        UltraAuthorizationAttempt(error, receipt, matches, noMutation, preparation, readReceipt)
+        UltraAuthorizationAttempt(error, receipt, matches, noMutation, preparation, readReceipt, uidReadback)
 
     /** A failed readback adds a business failure without replacing the SDK evidence. */
     fun withFailure(error: String): UltraAuthorizationAttempt =
         if (this.error != null) this
-        else UltraAuthorizationAttempt(error, receipt, readbackMatches, noMutation, preparation, readReceipt)
+        else UltraAuthorizationAttempt(error, receipt, readbackMatches, noMutation, preparation, readReceipt, uidReadback)
 
     val diagnosticSummary: String
         get() = buildString {

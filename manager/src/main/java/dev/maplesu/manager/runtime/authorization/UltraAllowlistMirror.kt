@@ -122,7 +122,13 @@ internal class UltraAllowlistMirror(
             if (!attempt.succeeded || !attempt.decisionVerified) return MirrorOutcome.failure(
                 "SDK_UID_APPLY_FAILED:$uid ${attempt.diagnosticSummary}")
         }
-        val afterRead = port.uidProfilesRead()
+        // The final mutation already read the complete table independently of its write receipt.
+        // Reuse only that invocation while its original budget remains; no shared cache is evidence.
+        val readback = last?.uidReadback?.takeIf {
+            it.deadlineNanos == null || it.deadlineNanos - System.nanoTime() > 0
+        }
+        val afterRead = readback?.let { UltraAllowlistUidRead(it.profiles, it.receipt, it.current) }
+            ?: port.uidProfilesRead()
         if (!afterRead.current()) return uidReadFailure("SDK_UID_SCOPE_CHANGED", afterRead, last)
         val after = afterRead.profiles?.takeIf { afterRead.receipt?.succeeded != false }
             ?: return uidReadFailure("SDK_UID_READBACK_UNREADABLE", afterRead, last)

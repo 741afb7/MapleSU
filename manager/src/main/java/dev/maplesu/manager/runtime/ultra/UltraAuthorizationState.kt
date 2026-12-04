@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.maplesu.manager.runtime.ultra
 
+import dev.maplesu.manager.runtime.PageReadDeadline
 import dev.maplesu.manager.runtime.withPageDeadline
 import java.util.concurrent.locks.ReentrantLock
 
@@ -159,6 +160,8 @@ internal class UltraAuthorizationState(
                 (!allow && attempt.succeeded && readReceipt?.succeeded == true && after.none { it.uid == uid })
             updateProfiles(after, cacheCurrent, !attempt.succeeded || !match)
             attempt = attempt.withReadback(match)
+            if (readReceipt?.succeeded == true) attempt = attempt.withUidReadback(
+                UltraAuthorizationAttempt.UidReadback(after, readReceipt, current, PageReadDeadline.currentNanos()))
             if (!match) attempt.withFailure("READBACK_MISMATCH") else attempt
         }
 
