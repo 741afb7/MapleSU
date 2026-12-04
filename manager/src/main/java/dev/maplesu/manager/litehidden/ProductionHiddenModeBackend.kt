@@ -352,7 +352,8 @@ class ProductionHiddenModeBackend(
         logger(
             "hidden.deactivate failed host=$host code=$code " +
                 "step=${failedStep?.step ?: "-"} detail=${failedStep?.detail ?: "-"} " +
-                "host_so=${restored.step.ok} su_auth=${revoked?.step?.ok == true} retry=$retryableStep",
+                "restoreStepOk=${restored.step.ok} hostSoRestored=$hostSoRestored " +
+                "su_auth=${revoked?.step?.ok == true} retry=$retryableStep",
         )
         return HiddenDeactivateResult(
             success = false,

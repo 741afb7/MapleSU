@@ -9,6 +9,10 @@ import dev.maplesu.manager.recovery.RecoveryFs
 import dev.maplesu.manager.recovery.RecoveryPaths
 import dev.maplesu.manager.runtime.RootExec
 import dev.maplesu.manager.runtime.HookRootExecutor
+import dev.maplesu.manager.runtime.authorization.AndroidApplicationIdentities
+import dev.maplesu.manager.runtime.authorization.ManagerAuthorizations
+import dev.maplesu.manager.runtime.authorization.ManagerSuProfiles
+import dev.maplesu.manager.runtime.authorization.SuperuserControl
 import dev.maplesu.manager.runtime.authorization.superuserTransactionLock
 import dev.maplesu.manager.runtime.withPageDeadline
 import dev.maplesu.manager.runtime.ultra.UltraAuthorization
@@ -286,27 +290,43 @@ class UltraEnvSuAuth internal constructor(
 ) : HiddenSuAuth {
     constructor(context: Context) : this(
         read = { pkg ->
-            if (dev.maplesu.manager.runtime.authorization.ManagerAuthorizations.usesManagerAuthority(context)) {
+            if (ManagerAuthorizations.usesManagerAuthority(context)) {
                 val uid = runCatching { context.packageManager.getApplicationInfo(pkg, 0).uid }.getOrNull()
-                val snapshot = dev.maplesu.manager.runtime.authorization.SuperuserControl.snapshot(context)
-                if (uid == null || snapshot == null || snapshot.corrupt || snapshot.pendingApply()) null
-                else !snapshot.revoked(uid) && snapshot.grantOf(uid)?.packageName == pkg
+                if (uid == null) null else {
+                    val identity = checkNotNull(AndroidApplicationIdentities(context).read(uid)) {
+                        "PROFILE_IDENTITY_UNAVAILABLE uid=$uid"
+                    }
+                    val scope = (SuperuserControl.resolve(context) as? SuperuserControl.Resolution.OwnerSdk)?.scope
+                    val authority = SuperuserControl.snapshotDetailed(context, scope)
+                    val snapshot = checkNotNull(authority.snapshot) { "${authority.code} ${authority.detail}" }
+                    val allowed = ManagerSuProfiles.read(snapshot, pkg, identity).allowSu
+                    if (scope == null) {
+                        if (snapshot.pendingApply()) null else allowed
+                    } else {
+                        val current = ManagerAuthorizations.currentDeliveryRead(scope, scope.client.suUidProfiles())
+                        // A successful complete table also proves a revoked UID is absent.
+                        val absentDenied = !allowed && current.isCurrent() && current.uidProfiles?.ok == true &&
+                            current.uidProfiles.profiles.none { it.uid == uid }
+                        check(current.confirms(uid, identity.members.keys, allowed) || absentDenied) {
+                            "${current.code ?: "PROFILE_CURRENT_DELIVERY_MISMATCH"} uid=$uid allow=$allowed ${current.detail}"
+                        }
+                        allowed
+                    }
+                }
             } else if (UltraAuthorization.refresh(context)) UltraAuthorization.isGranted(pkg) else null
         },
         write = { pkg, allow ->
-            if (dev.maplesu.manager.runtime.authorization.ManagerAuthorizations.usesManagerAuthority(context)) {
+            if (ManagerAuthorizations.usesManagerAuthority(context)) {
                 val uid = runCatching { context.packageManager.getApplicationInfo(pkg, 0).uid }.getOrNull()
                 if (uid == null) false
                 else {
-                    val enabled = !allow || dev.maplesu.manager.runtime.authorization.SuperuserControl
-                        .snapshot(context)?.enabled == true
-                    val result = if (!enabled) dev.maplesu.manager.runtime.authorization.SuperuserControl.Result.failure("AUTH_DISABLED")
-                    else if (allow) dev.maplesu.manager.runtime.authorization.SuperuserControl.grant(context, uid)
-                    else dev.maplesu.manager.runtime.authorization.SuperuserControl.revoke(context, uid)
-                    if (!allow && result.ok) {
-                        dev.maplesu.manager.runtime.authorization.SuperuserControl.killSessions(context, uid)
+                    val result = if (allow) SuperuserControl.grant(context, uid)
+                    else SuperuserControl.revoke(context, uid)
+                    check(result.succeeded) {
+                        "${result.code} rev=${result.rev} pendingApply=${result.pendingApply} " +
+                            "sessionDrainPending=${result.sessionDrainPending} ${result.detail}"
                     }
-                    result.ok && !result.pendingApply
+                    true
                 }
             } else if (allow) UltraAuthorization.grant(context, pkg) else UltraAuthorization.revoke(context, pkg)
         },
@@ -314,21 +334,26 @@ class UltraEnvSuAuth internal constructor(
 
     override fun grant(packageName: String): SuAuthOutcome =
         superuserTransactionLock.withPageDeadline({ SuAuthOutcome.Failed(it) }) {
-        val before = runCatching { read(packageName) }.getOrNull()
-            ?: return@withPageDeadline SuAuthOutcome.Failed("allowlist_before_unreadable")
-        val written = runCatching { write(packageName, true) }.getOrDefault(false)
-        val after = runCatching { read(packageName) }.getOrNull()
-        if (!written || after != true) {
-            SuAuthOutcome.Failed("allowlist_grant_unverified", rollbackGrant = !before)
+        val beforeRead = runCatching { read(packageName) }
+        val before = beforeRead.getOrNull()
+            ?: return@withPageDeadline SuAuthOutcome.Failed(
+                listOfNotNull("allowlist_before_unreadable", beforeRead.exceptionOrNull()?.toString()).joinToString("; "))
+        val written = runCatching { write(packageName, true) }
+        val after = runCatching { read(packageName) }
+        if (!written.getOrDefault(false) || after.getOrNull() != true) {
+            SuAuthOutcome.Failed(listOfNotNull("allowlist_grant_unverified", written.exceptionOrNull()?.toString(),
+                after.exceptionOrNull()?.toString()).joinToString("; "), rollbackGrant = !before)
         } else if (before) SuAuthOutcome.AlreadyGranted else SuAuthOutcome.Granted
     }
 
     override fun revoke(packageName: String): SuAuthOutcome =
         superuserTransactionLock.withPageDeadline({ SuAuthOutcome.Failed(it) }) {
         val before = runCatching { read(packageName) }.getOrNull()
-        val written = runCatching { write(packageName, false) }.getOrDefault(false)
-        val after = runCatching { read(packageName) }.getOrNull()
-        if (!written || after != false) SuAuthOutcome.Failed("allowlist_revoke_unverified")
+        val written = runCatching { write(packageName, false) }
+        val after = runCatching { read(packageName) }
+        if (!written.getOrDefault(false) || after.getOrNull() != false) SuAuthOutcome.Failed(
+            listOfNotNull("allowlist_revoke_unverified", written.exceptionOrNull()?.toString(),
+                after.exceptionOrNull()?.toString()).joinToString("; "))
         else if (before != false) SuAuthOutcome.Revoked else SuAuthOutcome.AlreadyGranted
     }
 

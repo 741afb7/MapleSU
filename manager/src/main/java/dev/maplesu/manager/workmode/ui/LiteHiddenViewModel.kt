@@ -512,11 +512,6 @@ class LiteHiddenViewModel : ViewModel() {
                 return@launch
             }
             val res = LiteHiddenRuntimeProxy.failureMessageRes(failure)
-            reportFailure(R.string.lite_hidden_deactivate,
-                ksuApp.getString(res) + "\n" + failureDetail(result?.code?.ifBlank { failure.wire } ?: failure.wire,
-                    result?.steps.orEmpty(), deactivationError) +
-                    "\nfailedStep=${result?.failedStep.orEmpty()} retryableStep=${result?.retryableStep.orEmpty()}" +
-                    "\nhostSoRestored=${result?.hostSoRestored} suAuthRevoked=${result?.suAuthRevoked} daemonStopped=${result?.daemonStopped}")
             _uiState.update {
                 it.copy(
                     deactivate = HostPickerPolicy.deactivateFinished(
@@ -526,9 +521,14 @@ class LiteHiddenViewModel : ViewModel() {
                         failureCode = failure.wire,
                         failureRes = res,
                         steps = result?.steps.orEmpty(),
-                    ),
+                    ).copy(visible = false),
                 )
             }
+            reportFailure(R.string.lite_hidden_deactivate,
+                ksuApp.getString(res) + "\n" + failureDetail(result?.code?.ifBlank { failure.wire } ?: failure.wire,
+                    result?.steps.orEmpty(), deactivationError, includeCompleted = true) +
+                    "\nfailedStep=${result?.failedStep.orEmpty()} retryableStep=${result?.retryableStep.orEmpty()}" +
+                    "\nhostSoRestored=${result?.hostSoRestored} suAuthRevoked=${result?.suAuthRevoked} daemonStopped=${result?.daemonStopped}")
             refreshWebUiStatus()
         }
     }
@@ -719,11 +719,12 @@ class LiteHiddenViewModel : ViewModel() {
         OperationErrors.report(ksuApp.getString(operationRes), UltraSdkLogging.redact(redacted))
     }
 
-    private fun failureDetail(code: String, steps: List<HiddenStepResult> = emptyList(), error: Throwable? = null): String =
+    private fun failureDetail(code: String, steps: List<HiddenStepResult> = emptyList(), error: Throwable? = null,
+                              includeCompleted: Boolean = false): String =
         buildString {
             append(code)
-            steps.filterNot { it.ok }.forEach { step ->
-                append("\nstep=${step.step} code=${step.code}")
+            steps.filter { includeCompleted || !it.ok }.forEach { step ->
+                append("\nstep=${step.step} ok=${step.ok} code=${step.code}")
                 if (step.detail.isNotBlank()) append("\n${step.detail}")
             }
             error?.let { append("\n${it.javaClass.simpleName}: ${it.message.orEmpty()}") }
