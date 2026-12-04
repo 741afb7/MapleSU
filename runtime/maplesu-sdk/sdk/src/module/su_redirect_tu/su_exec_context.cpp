@@ -1,5 +1,6 @@
-// The canonical image stays inside a root-only directory. Authorized native
-// sessions execute a held descriptor after applying their selected Profile.
+// The canonical SU image stays inside its root-only private directory.
+// AT_EMPTY_PATH still checks the held inode with the selected Profile, so the
+// file is executable by non-root Profiles without exposing its private path.
 #include "module_err_def.h"
 #include "maplesu_storage_private.h"
 #include <cerrno>
@@ -30,7 +31,7 @@ KModErr prepare_inode(int fd, bool directory, bool normalize_mode = true) {
     if (fstat(fd, &st) != 0 || st.st_uid != 0 ||
         (directory ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size == 0))
         return KModErr::ERR_MODULE_OPEN_FILE;
-    const mode_t mode = directory ? 0711 : 0700;
+    const mode_t mode = directory ? 0711 : 0755;
     if (normalize_mode && (st.st_mode & 07777) != mode && fchmod(fd, mode) != 0)
         return KModErr::ERR_SET_FILE_SELINUX;
     if (!has_context(fd) && fsetxattr(fd, "security.selinux", system_context, sizeof(system_context), 0) != 0)

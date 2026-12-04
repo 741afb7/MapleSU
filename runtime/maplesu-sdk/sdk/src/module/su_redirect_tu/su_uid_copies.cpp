@@ -117,7 +117,7 @@ int matching_copy(int directory, int source, uint32_t uid, const struct stat& ex
     struct stat original{}, prior{};
     if (fstat(source, &original) != 0 || fstat(existing.value, &prior) != 0) return -1;
     if (!S_ISREG(original.st_mode) || original.st_uid != 0 || original.st_gid != 0 ||
-        original.st_nlink != 1 || (original.st_mode & 07777) != 0700 || original.st_size <= 0 ||
+        original.st_nlink != 1 || (original.st_mode & 07777) != 0755 || original.st_size <= 0 ||
         !S_ISREG(prior.st_mode) || prior.st_uid != uid || prior.st_gid != uid ||
         prior.st_nlink != 1 || prior.st_dev != expected.st_dev || prior.st_ino != expected.st_ino) {
         errno = ESTALE;
@@ -283,7 +283,7 @@ static KModErr sync_su_copies(const std::vector<uint32_t>& uids, uint32_t target
         return KModErr::ERR_MODULE_OPEN_DIR;
     Fd source{openat(private_directory.value, "su", O_RDONLY | O_NOFOLLOW | O_CLOEXEC)};
     if (source.value < 0 || fstat(source.value, &st) != 0 || !S_ISREG(st.st_mode) ||
-        st.st_uid != 0 || st.st_gid != 0 || st.st_nlink != 1 || (st.st_mode & 07777) != 0700)
+        st.st_uid != 0 || st.st_gid != 0 || st.st_nlink != 1 || (st.st_mode & 07777) != 0755)
         return KModErr::ERR_MODULE_OPEN_FILE;
     if (target_uid) {
         if (!write_copy(root.value, source.value, target_uid)) return KModErr::ERR_MODULE_WRITE_FILE;
@@ -350,7 +350,7 @@ extern "C" KModErr maplesu_open_su_copies_from_control(uint64_t control) {
         return KModErr::ERR_MODULE_OPEN_DIR;
     if (fstatat(private_directory.value, "su", &source, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(source.st_mode) ||
         source.st_uid != 0 || source.st_gid != 0 || source.st_nlink != 1 ||
-        (source.st_mode & 07777) != 0700) return KModErr::ERR_MODULE_OPEN_FILE;
+        (source.st_mode & 07777) != 0755) return KModErr::ERR_MODULE_OPEN_FILE;
     // Verify the entire prepared set before opening any delivery directory.
     for (uint32_t uid : uids) {
         char path[16];
@@ -398,7 +398,7 @@ extern "C" KModErr maplesu_verify_su_copies_from_control(uint64_t control) {
     Fd source{openat(private_directory.value, "su", O_RDONLY | O_NOFOLLOW | O_CLOEXEC)};
     if (source.value < 0 || fstat(source.value, &source_stat) != 0 || !S_ISREG(source_stat.st_mode) ||
         source_stat.st_uid != 0 || source_stat.st_gid != 0 || source_stat.st_nlink != 1 ||
-        (source_stat.st_mode & 07777) != 0700 || source_stat.st_size <= 0 || !has_label(source.value))
+        (source_stat.st_mode & 07777) != 0755 || source_stat.st_size <= 0 || !has_label(source.value))
         return ERR_SU_DELIVERY_INCOMPLETE;
     const auto read_at = [](int fd, char* bytes, size_t size, off_t offset) {
         size_t done = 0;
