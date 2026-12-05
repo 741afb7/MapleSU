@@ -231,14 +231,19 @@ class UltraRuntimeClient() {
 
     internal fun captureModuleEnvironment(): Array<String> {
         var facts: Array<String>? = null
+        var nativeFailure: Throwable? = null
         val receipt = callWithIdentity("capture_module_environment") {
-            facts = NativeBridge.captureModuleEnvironment()
+            facts = try { NativeBridge.captureModuleEnvironment() } catch (error: Throwable) {
+                nativeFailure = error
+                throw error
+            }
             JSONObject().put("schemaVersion", 1).put("backend", BACKEND)
                 .put("operation", "capture_module_environment").put("ok", facts != null)
                 .put("sdkError", if (facts != null) "OK" else "MAPLESU_MODULE_ENVIRONMENT_MISSING")
                 .put("sdkErrorCode", if (facts != null) 0 else -1004).toString()
         }
-        if (!receipt.succeeded) throw java.io.IOException("MODULE_ENVIRONMENT_CAPTURE_FAILED:${receipt.sdkError}:${receipt.sdkErrorCode}")
+        if (!receipt.succeeded) throw java.io.IOException(
+            "MODULE_ENVIRONMENT_CAPTURE_FAILED:${receipt.sdkError}:${receipt.sdkErrorCode}\n${receipt.raw}", nativeFailure)
         return requireNotNull(facts)
     }
 
