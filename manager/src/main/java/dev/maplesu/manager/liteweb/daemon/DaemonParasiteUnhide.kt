@@ -26,8 +26,9 @@ import java.time.format.DateTimeFormatter
  *
  *  1. `restore_host_so`：按 `/data/adb/maplesu/recovery/host/<pkg>` 下每个 `.orig` 把宿主库逐字节写回
  *     （复用 [ParasiteScripts.restore]：tmp + sha 复核 + `mv`，失败即停）；
- *  2. `remove_loader`：复核 `libmaplesu_parasite.so` 与 `parasite-start.sh` 真的不存在
+ *  2. `remove_loader`：复核宿主的 `libmaplesu_parasite.so` 真的不存在
  *     （不把"宿主库还原成功"当成"loader 也没了"）；
+ *     全局 `parasite-start.sh` 保留为恢复入口，其发布不持 daemon lease，退出回调不删除它；
  *  3. `revoke_su_auth`：撤销宿主的 su 授权（Ultra 环境 = SDK `remove_su_auth_list` + 回读，
  *     见 [UltraSdkSuAuthRevoke]；没有 SDK 能力时**显式失败**，不谎称已撤销）；
  *  4. `cleanup_stale_backups`（**advisory**，仅在存在陈旧残留时出现）：把没有完整备份的
@@ -458,9 +459,11 @@ object DaemonSelfStop {
         delayMillis: Long = DEFAULT_DELAY_MILLIS,
         halt: (Int) -> Unit = { code -> Runtime.getRuntime().halt(code) },
     ): Boolean = runCatching {
+        val cleanup = DaemonProcessLease.capturePublishedPidCleanup()
         val worker = Thread(
             {
                 runCatching { Thread.sleep(delayMillis) }
+                cleanup()
                 runCatching { halt(0) }
             },
             "maplesu-liteweb-self-stop",
