@@ -271,11 +271,11 @@ public final class UltraInitBootProducer {
             }
             BootImageInspector.Report layout = requireInitBoot(base);
             byte[] original = component(base, layout);
-            RamdiskInspector.Report ramdisk = ramdisk(original);
-            byte[] cpio = decode(original, ramdisk.compression);
+            String compression = original.length == 0 ? "RAW" : ramdisk(original).compression;
+            byte[] cpio = decode(original, compression);
             byte[] edited = UltraInitRamdisk.install(cpio, artifact.handoff, artifact.bridge, artifact.ksuInitSha256, artifact.credential, deployment);
-            byte[] encoded = "RAW".equals(ramdisk.compression) ? edited :
-                    KernelCompression.encode(edited, ramdisk.compression);
+            byte[] encoded = "RAW".equals(compression) ? edited :
+                    KernelCompression.encode(edited, compression);
             RamdiskInspector.Report generated = ramdisk(encoded);
             if (!generated.decompressedSha256.equals(KernelIdentity.sha256(edited))) throw error("CODEC_READBACK");
             File snapshot = work.resolve("capture.bin").toFile();
@@ -395,7 +395,7 @@ public final class UltraInitBootProducer {
             if ((version != 1 && version != 2) || header.getInt() != HEADER_BYTES) throw error("RECOVERY_VERSION");
             long snapshotBytes = header.getLong(), originalBytes = header.getLong();
             long storedBytes = input.size() - HEADER_BYTES - snapshotBytes - 32;
-            if (snapshotBytes <= 0 || snapshotBytes > BootImageRecovery.MAX_SNAPSHOT_BYTES || originalBytes <= 0 ||
+            if (snapshotBytes <= 0 || snapshotBytes > BootImageRecovery.MAX_SNAPSHOT_BYTES || originalBytes < 0 ||
                     originalBytes > RamdiskInspector.MAX_COMPONENT_BYTES ||
                     (version == 1 ? storedBytes != originalBytes : storedBytes <= 0 || storedBytes >= originalBytes))
                 throw error("RECOVERY_SIZE");
@@ -418,6 +418,10 @@ public final class UltraInitBootProducer {
     }
 
     private static boolean unowned(File image, BootImageInspector.Report layout) throws IOException {
+        if (layout.ramdiskSize == 0) {
+            unchanged(image, layout.sha256);
+            return false;
+        }
         byte[] encoded = component(image, layout);
         RamdiskInspector.Report report = ramdisk(encoded);
         if (UltraInitRamdisk.hasOwnedPath(decode(encoded, report.compression))) throw error("RECOVERY_MISSING");
@@ -449,7 +453,7 @@ public final class UltraInitBootProducer {
     }
 
     static byte[] component(File image, BootImageInspector.Report report) throws IOException {
-        if (report.ramdiskSize <= 0 || report.ramdiskSize > RamdiskInspector.MAX_COMPONENT_BYTES) throw error("RAMDISK_SIZE");
+        if (report.ramdiskSize < 0 || report.ramdiskSize > RamdiskInspector.MAX_COMPONENT_BYTES) throw error("RAMDISK_SIZE");
         return range(image, report.ramdiskOffset, (int) report.ramdiskSize);
     }
 
@@ -474,8 +478,8 @@ public final class UltraInitBootProducer {
     private static BootImageInspector.Report requireInitBoot(File image) throws IOException {
         BootImageRebuilder.input(image.toPath(), 4096, RamdiskInspector.MAX_IMAGE_BYTES, "ULTRA_INIT_IMAGE_SIZE");
         BootImageInspector.Report report = BootImageInspector.inspect(image);
-        if (report.headerVersion < 0 || report.headerVersion > 4 || report.ramdiskSize <= 0 ||
-                (report.kernelSize == 0 && report.headerVersion != 4)) throw error("CONTAINER");
+        if (report.headerVersion < 0 || report.headerVersion > 4 ||
+                (report.kernelSize == 0 && (report.headerVersion != 4 || report.ramdiskSize == 0))) throw error("CONTAINER");
         return report;
     }
 
@@ -545,7 +549,8 @@ public final class UltraInitBootProducer {
     private static void cleanup(Path work, Throwable primary) throws IOException {
         BootImageRebuilder.cleanup(() -> {
             try (var files = Files.walk(work)) {
-                for (Path file : files.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(file);
+                var iterator = files.sorted(java.util.Comparator.reverseOrder()).iterator();
+                while (iterator.hasNext()) Files.delete(iterator.next());
             }
         }, () -> {}, primary);
     }

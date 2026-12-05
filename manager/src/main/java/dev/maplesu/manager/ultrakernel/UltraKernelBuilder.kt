@@ -100,8 +100,8 @@ internal class UltraKernelBuilder @JvmOverloads constructor(
         val source = BootImageInspector.inspect(base)
         val input = if (installationInput == base) source else BootImageInspector.inspect(installationInput)
         check(input.sha256 == installationInputSha256) { "ULTRA_KERNEL_INIT_BOOT_INPUT_CHANGED" }
-        check(source.headerVersion in 0..4 && source.ramdiskSize > 0L &&
-            (source.kernelSize > 0L || source.headerVersion == 4)) {
+        check(source.headerVersion in 0..4 &&
+            (source.kernelSize > 0L || source.headerVersion == 4 && source.ramdiskSize > 0L)) {
             "ULTRA_KERNEL_INIT_BOOT_CONTAINER"
         }
         val sourceKernel = if (source.kernelSize > 0L) UltraKernelPlan.readKernel(base) else null

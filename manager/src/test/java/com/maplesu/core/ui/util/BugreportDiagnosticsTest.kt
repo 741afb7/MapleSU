@@ -1,6 +1,15 @@
 package com.maplesu.core.ui.util
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -175,6 +184,159 @@ class BugreportDiagnosticsTest {
         BugreportDiagnostics.collect(protected, files, destination)
         val entries = unpack(BugreportArchive.pack(destination, File(temporary.root, "all.tar.gz")))
         expected.forEach { (name, text) -> assertEquals(name, text, entries[name]) }
+    }
+
+
+    @Test fun exportsExistingInstallerServiceFailureWithoutRootAndRedactsItsPrivateFields() {
+        val protected = temporary.newFolder("service-protected")
+        val files = temporary.newFolder("service-files")
+        val destination = temporary.newFolder("service-report")
+        val key = "Ab9_".repeat(12)
+        val token = "12abcdef34abcdef"
+        val privatePath = "/data/Abcd0123456789ef/init"
+        val original = """{"source":"installer-shell","phase":"launch","reason":"INSTALLER_SERVICE_LAUNCH_FAILED","exitCode":-1,"output":"rootKey=$key suToken=$token $privatePath","stderr":"errno=1","detail":"ROOT_SERVICE_SOURCE_FAILED:IllegalStateException"}"""
+        val source = File(files, "installer-service-failure.json").apply { writeText(original) }
+        val modified = source.lastModified()
+
+        BugreportDiagnostics.collect(protected, files, destination)
+
+        assertEquals(original, File(destination, source.name).readText())
+        assertEquals(original, source.readText())
+        assertEquals(modified, source.lastModified())
+        assertTrue(File(destination, "diagnostics-collection.log").readLines().any {
+            it.startsWith("COPIED installer-service-failure.json ") && it.endsWith("bootScope=UNVERIFIED")
+        })
+        val entries = unpack(BugreportArchive.pack(destination, File(temporary.root, "service.tar.gz")))
+        val exported = entries.getValue(source.name)
+        val document = Json.parseToJsonElement(exported).jsonObject
+        assertEquals(-1, document.getValue("exitCode").jsonPrimitive.int)
+        assertEquals("errno=1", document.getValue("stderr").jsonPrimitive.content)
+        assertFalse(exported.contains(key))
+        assertFalse(exported.contains(token))
+        assertFalse(exported.contains(privatePath))
+        assertTrue(exported.contains("/data/<private>/init"))
+        assertTrue(exported.contains("INSTALLER_SERVICE_LAUNCH_FAILED"))
+        assertTrue(exported.contains("ROOT_SERVICE_SOURCE_FAILED:IllegalStateException"))
+        assertTrue(exported.contains("\"exitCode\":-1"))
+        assertTrue(exported.contains("errno=1"))
+        assertEquals(original, source.readText())
+    }
+
+    @Test fun installerFailureRedactsAndroidSlashEscapesAfterJsonDecoding() {
+        val original = """{"output":"\/data\/Abcd0123456789ef\/init","stderr":"errno=1","code":-19997}"""
+        val exported = exportInstallerFailure(original).getValue("installer-service-failure.json")
+        val document = Json.parseToJsonElement(exported).jsonObject
+        assertEquals("/data/<private>/init", document.getValue("output").jsonPrimitive.content)
+        assertEquals(-19997, document.getValue("code").jsonPrimitive.int)
+        assertEquals("errno=1", document.getValue("stderr").jsonPrimitive.content)
+        assertFalse(exported.contains("Abcd0123456789ef"))
+    }
+
+    @Test fun installerFailureDecodesUnicodeFieldsAndSharesDiscoveredSecretsAcrossFiles() {
+        val key = "Ab9_".repeat(12)
+        val token = "12abcdef34abcdef"
+        fun unicode(value: String) = value.map { "\\u%04x".format(it.code) }.joinToString("")
+        val original = """{"${unicode("rootKey")}":"${unicode(key)}","launch":{"${unicode("suToken")}":"${unicode(token)}"},"output":"${unicode("/data/Abcd0123456789ef/init")}"}"""
+        val entries = exportInstallerFailure(original) { protected ->
+            File(protected, "launcher-output").writeText("argv --credential $key $token\n")
+        }
+        val document = Json.parseToJsonElement(entries.getValue("installer-service-failure.json")).jsonObject
+        assertEquals("<REDACTED-KEY>", document.getValue("rootKey").jsonPrimitive.content)
+        assertEquals("<REDACTED-TOKEN>", document.getValue("launch").jsonObject.getValue("suToken").jsonPrimitive.content)
+        assertEquals("/data/<private>/init", document.getValue("output").jsonPrimitive.content)
+        assertEquals("argv --credential <REDACTED> <REDACTED>\n", entries.getValue("launcher-output.log"))
+        entries.values.forEach { text ->
+            assertFalse(text.contains(key))
+            assertFalse(text.contains(token))
+            assertFalse(text.contains("Abcd0123456789ef"))
+        }
+    }
+
+    @Test fun installerFailurePreservesStructuredReceiptsAndRedactsNestedAndNumericCredentials() {
+        val key = "Ab9_".repeat(12)
+        val token = "12abcdef34abcdef"
+        val original = JSONObject()
+            .put("exitCode", -1)
+            .put("output", "中文🙂 \"quoted\" \\path\r\nrootKey=$key suToken=$token")
+            .put("launch", JSONObject().put("code", -19997).put("errno", 1)
+                .put("started", false).put("pending", JSONObject.NULL)
+                .put("root-key", key).put("su_token", 1234567890123456L))
+            .put("events", JSONArray().put("rootKey=$key")
+                .put(JSONObject().put("token", token)).put(true).put(JSONObject.NULL))
+            .toString()
+        val exported = exportInstallerFailure(original).getValue("installer-service-failure.json")
+        val document = Json.parseToJsonElement(exported).jsonObject
+        assertEquals(-1, document.getValue("exitCode").jsonPrimitive.int)
+        assertEquals("中文🙂 \"quoted\" \\path\r\nrootKey=\"<REDACTED-KEY>\" suToken=\"<REDACTED-TOKEN>\"",
+            document.getValue("output").jsonPrimitive.content)
+        val launch = document.getValue("launch").jsonObject
+        assertEquals(-19997, launch.getValue("code").jsonPrimitive.int)
+        assertEquals(1, launch.getValue("errno").jsonPrimitive.int)
+        assertFalse(launch.getValue("started").jsonPrimitive.boolean)
+        assertEquals(JsonNull, launch.getValue("pending"))
+        assertEquals("<REDACTED-KEY>", launch.getValue("root-key").jsonPrimitive.content)
+        assertEquals("<REDACTED-TOKEN>", launch.getValue("su_token").jsonPrimitive.content)
+        val events = document.getValue("events").jsonArray
+        assertEquals("rootKey=\"<REDACTED-KEY>\"", events[0].jsonPrimitive.content)
+        assertEquals("<REDACTED-TOKEN>", events[1].jsonObject.getValue("token").jsonPrimitive.content)
+        assertTrue(events[2].jsonPrimitive.boolean)
+        assertEquals(JsonNull, events[3])
+        assertFalse(exported.contains(key))
+        assertFalse(exported.contains(token))
+        assertFalse(exported.contains("1234567890123456"))
+    }
+
+    @Test fun malformedInstallerFailureExportsOnlyAnExplicitRedactionMarker() {
+        val key = "Ab9_".repeat(12)
+        val token = "12abcdef34abcdef"
+        val malformed = listOf("", """{"output":"rootKey=$key \/data\/Abcd0123456789ef\/init""",
+            """{"output":"$token"} trailing-sensitive-payload""", "undefined", "NaN", "Infinity",
+            """{"output":unquoted}""", """{"code":NaN}""", """{"code":01}""",
+            """{"code":1.}""", """{"code":+1}""", "{\"output\":\"line\nrootKey=$key\"}")
+        malformed.forEach { original ->
+            val exported = exportInstallerFailure(original).getValue("installer-service-failure.json")
+            val expected = """{"bugreportRedactionError":"INVALID_INSTALLER_SERVICE_FAILURE_JSON"}"""
+            assertEquals(Json.parseToJsonElement(expected), Json.parseToJsonElement(exported))
+            assertFalse(exported.contains(key))
+            assertFalse(exported.contains(token))
+            assertFalse(exported.contains("Abcd0123456789ef"))
+            assertFalse(exported.contains("trailing-sensitive-payload"))
+        }
+    }
+
+    @Test fun unrelatedJsonAndTextRetainTheirExistingFormattingAndRedaction() {
+        val directory = temporary.newFolder()
+        val key = "Abc9".repeat(12)
+        val json = "{\r\n  \"code\": -19997, \"errno\": 1, \"note\": \"中文🙂\"\r\n}\r\n"
+        val line = "原始\r\nrootKey=$key /data/Abcd0123456789ef/init\r\nend"
+        File(directory, "unrelated.json").writeText(json)
+        File(directory, "installer-service-failure.jsonl").writeText(json)
+        File(directory, "native-stage.log").writeText(line)
+        val entries = unpack(BugreportArchive.pack(directory, File(temporary.newFolder(), "report.tar.gz")))
+        assertEquals(json, entries.getValue("unrelated.json"))
+        assertEquals(json, entries.getValue("installer-service-failure.jsonl"))
+        assertEquals(BugreportArchive.redact(line), entries.getValue("native-stage.log"))
+        assertEquals(line, File(directory, "native-stage.log").readText())
+    }
+
+    private fun exportInstallerFailure(original: String, prepare: (File) -> Unit = {}): Map<String, String> {
+        val protected = temporary.newFolder()
+        val files = temporary.newFolder()
+        val destination = temporary.newFolder()
+        val source = File(files, "installer-service-failure.json").apply { writeText(original) }
+        val sourceBytes = source.readBytes()
+        val modified = source.lastModified()
+        prepare(protected)
+        BugreportDiagnostics.collect(protected, files, destination)
+        val staged = File(destination, source.name)
+        assertArrayEquals(sourceBytes, staged.readBytes())
+        val stagedModified = staged.lastModified()
+        val result = unpack(BugreportArchive.pack(destination, File(temporary.newFolder(), "report.tar.gz")))
+        assertArrayEquals(sourceBytes, source.readBytes())
+        assertEquals(modified, source.lastModified())
+        assertArrayEquals(sourceBytes, staged.readBytes())
+        assertEquals(stagedModified, staged.lastModified())
+        return result
     }
 
     private fun unpack(report: File): Map<String, String> {

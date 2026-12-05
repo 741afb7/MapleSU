@@ -3,12 +3,15 @@ package dev.maplesu.manager.runtime
 /** Root-service startup is separate from runtime pairing and from the service's mutations. */
 internal object RootServiceBootstrap {
     internal data class Result(val code: Int, val output: String, val detail: String = "",
-                               val stderr: String = "", val cause: Throwable? = null) {
+                               val stderr: String = "", val cause: Throwable? = null,
+                               val commandCompleted: Boolean = false, val notStarted: Boolean = false) {
         val ok: Boolean get() = code == 0
         constructor(result: RootExecResult) : this(
-            if (result.ok) 0 else result.code.takeUnless { it == 0 } ?: -1, result.output, result.detail)
+            if (result.ok) 0 else result.code.takeUnless { it == 0 } ?: -1, result.output, result.detail,
+            notStarted = result.backend == RootBackend.NONE)
     }
-    internal class Failure(val result: Result, val source: String, val phase: String, reason: String) :
+    internal class Failure(val result: Result, val source: String, val phase: String, reason: String,
+                           val launchResult: Result? = null) :
         IllegalStateException(reason, result.cause)
     internal data class Candidate(val source: String, val run: (String) -> Result)
 
@@ -23,17 +26,19 @@ internal object RootServiceBootstrap {
             var binding: Binding<T>? = null
             var connected = false
             var phase = "bind"
+            var launchResult: Result? = null
             try {
                 binding = bind()
                 val script = binding.script()
                 checkInterrupted()
                 if (script != null) {
                     phase = "launch"
-                    val result = run(candidate, script)
+                    val result = run(candidate, script, trackLaunch = true)
+                    launchResult = result
                     onAttempt(candidate.source, phase, result)
                     checkInterrupted()
                     if (!result.ok) throw Failure(result, candidate.source, phase,
-                        if (result.code == 13) "INSTALLER_ROOT_REQUIRED" else "INSTALLER_SERVICE_LAUNCH_FAILED")
+                        if (result.code == 13 && result.notStarted) "INSTALLER_ROOT_REQUIRED" else "INSTALLER_SERVICE_LAUNCH_FAILED", result)
                 }
                 phase = "connect"
                 val value = binding.await()
@@ -45,8 +50,10 @@ internal object RootServiceBootstrap {
                 rethrowCancellation(error)
                 val failure = error as? Failure ?: Failure(
                     Result(-1, "", "ROOT_SERVICE_${phase.uppercase()}_FAILED:${error.javaClass.simpleName}", cause = error),
-                    candidate.source, phase, "INSTALLER_SERVICE_${phase.uppercase()}_FAILED")
+                    candidate.source, phase, "INSTALLER_SERVICE_${phase.uppercase()}_FAILED", launchResult)
                 if (error !is Failure) onAttempt(candidate.source, phase, failure.result)
+                // Only positive evidence that this launch never started permits a new source.
+                if (phase != "launch" || launchResult?.notStarted != true) throw failure
                 // A later non-root path must not hide a root source's connection failure.
                 if (failed == null || failure.message != "INSTALLER_ROOT_REQUIRED") failed = failure
             } finally {
@@ -62,13 +69,17 @@ internal object RootServiceBootstrap {
 
     // UID 0 in the kernel domain cannot look up framework Binder services. Transition only
     // that child; Magisk/KSU and other already working root domains keep their own policy.
-    fun command(script: String): String = """
+    fun command(script: String, startedMarker: String? = null): String {
+        val payload = if (startedMarker == null) script else
+            "printf '\\n$startedMarker\\n' || exit 15\n$script"
+        return """
         [ "${'$'}(/system/bin/id -u)" = 0 ] || exit 13
         case "${'$'}(/system/bin/cat /proc/self/attr/current 2>/dev/null)" in
-            u:r:kernel:s0) exec /system/bin/toybox runcon u:r:shell:s0 /system/bin/sh -c ${quote(script)} ;;
-            *) exec /system/bin/sh -c ${quote(script)} ;;
+            u:r:kernel:s0) exec /system/bin/toybox runcon u:r:shell:s0 /system/bin/sh -c ${quote(payload)} ;;
+            *) exec /system/bin/sh -c ${quote(payload)} ;;
         esac
-    """.trimIndent()
+        """.trimIndent()
+    }
 
     /** Try every read-only probe. Dispatch the official launch once, through the verified source. */
     fun launch(script: String, candidates: List<Candidate>,
@@ -101,8 +112,16 @@ internal object RootServiceBootstrap {
         throw failed ?: Failure(Result(-1, ""), "", "probe", "INSTALLER_ROOT_SOURCES_EXHAUSTED")
     }
 
-    private fun run(candidate: Candidate, script: String): Result = try {
-        candidate.run(command(script)).also {
+    private fun run(candidate: Candidate, script: String, trackLaunch: Boolean = false): Result = try {
+        val marker = if (trackLaunch) "MAPLESU_ROOT_SERVICE_STARTED:${java.util.UUID.randomUUID()}" else null
+        candidate.run(command(script, marker)).let { result ->
+            if (marker == null) result else {
+                val boundary = "\n$marker\n"
+                val started = result.output.contains(boundary)
+                result.copy(output = result.output.replace(boundary, ""),
+                    notStarted = !result.ok && !started && (result.notStarted || result.commandCompleted))
+            }
+        }.also {
             if (it.detail in setOf("EXEC_INTERRUPTED", "ROOT_EXECUTION_INTERRUPTED")) {
                 Thread.currentThread().interrupt()
                 throw InterruptedException(it.detail)

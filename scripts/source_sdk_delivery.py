@@ -1050,6 +1050,45 @@ def verify_incremental_source_delivery(manifest, root):
                 deviceAcceptance=False, finalSourceAcceptance=False)
 
 
+def verify_retained_entry_files(retained, entry_root):
+    """Verify entry bytes against the unchanged, digest-bound retained release."""
+    if 'sourceBuild' not in retained:
+        return None
+    original_entry_root = Path(retained['helper']['path']).parents[1] / 'maintenance/entry'
+    entries = retained['sourceBuild']['retainedEntry']
+    expected = {}
+    for item in entries:
+        name = Path(item['path']).relative_to(original_entry_root)
+        assert name.parts and '..' not in name.parts and name not in expected, 'SOURCE_SDK_RETAINED_ENTRY_PATH'
+        expected[name] = item
+    actual = {path.relative_to(entry_root): path for path in entry_root.rglob('*') if path.is_file()}
+    assert entries and set(actual) == set(expected), 'SOURCE_SDK_RETAINED_ENTRY_COVERAGE'
+    for name, item in expected.items():
+        path = actual[name]
+        assert path.resolve().is_relative_to(entry_root.resolve()), 'SOURCE_SDK_RETAINED_ENTRY_PATH'
+        assert path.stat().st_size == item['size'] and sha(path) == item['sha256'], 'SOURCE_SDK_RETAINED_ENTRY_STALE'
+    return expected
+
+
+def verify_retained_entry(source, retained, archive_root, root):
+    expected = verify_retained_entry_files(retained, archive_root / 'maintenance/entry')
+    if expected is None:
+        baseline_root = (root / retained['helper']['path']).parents[1]
+        expected = {path.relative_to(baseline_root / 'maintenance/entry'): None
+                    for path in (baseline_root / 'maintenance/entry').rglob('*') if path.is_file()}
+    entries = source['retainedEntry']
+    actual = {}
+    for item in entries:
+        name = Path(item['path']).relative_to(archive_root.relative_to(root) / 'maintenance/entry')
+        assert name.parts and '..' not in name.parts and name not in actual, 'SOURCE_SDK_RETAINED_ENTRY_PATH'
+        actual[name] = item
+    assert entries and set(actual) == set(expected), 'SOURCE_SDK_ENTRY_COVERAGE'
+    for name, item in actual.items():
+        checked(item, root)
+        original = expected[name]
+        assert original is None or all(item[key] == original[key] for key in ('size', 'sha256')), 'SOURCE_SDK_RETAINED_ENTRY_STALE'
+
+
 def verify_source_delivery(manifest, root):
     root = Path(root).resolve()
     if 'incrementalSourceBuild' in manifest:
@@ -1148,16 +1187,7 @@ def verify_source_delivery(manifest, root):
         checked(item, root)
     for item in source.get('policyFiles', []):
         checked(item, root)
-    baseline_root = (root / retained['helper']['path']).parents[1]
-    assert source['retainedEntry'] and {
-        Path(item['path']).relative_to(archive_root.relative_to(root) / 'maintenance/entry').as_posix()
-        for item in source['retainedEntry']
-    } == {
-        path.relative_to(baseline_root / 'maintenance/entry').as_posix()
-        for path in (baseline_root / 'maintenance/entry').rglob('*') if path.is_file()
-    }, 'SOURCE_SDK_ENTRY_COVERAGE'
-    for item in source['retainedEntry']:
-        checked(item, root)
+    verify_retained_entry(source, retained, archive_root, root)
     assert source['finalSourceAcceptance'] is False, 'SOURCE_SDK_TRANSITION_SCOPE'
     return dict(passed=True, archiveSha256=sha(archive), members=len(members),
                 payloads=len(expected), deviceAcceptance=False, finalSourceAcceptance=False)

@@ -120,11 +120,15 @@ int main() {
     const auto generation = maplesu_request_auth_state();
     fixture.commands.clear();
     check(maplesu_request_worker_admission() == KModErr::OK &&
-        fixture.commands == std::vector<uint32_t>{MAPLESU_REQUEST_READ} &&
-        maplesu_request_auth_state() == generation, "warm descriptor READ preserves generation");
+        fixture.commands == std::vector<uint32_t>{MAPLESU_REQUEST_QUERY, MAPLESU_REQUEST_READ} &&
+        maplesu_request_auth_state() == generation, "unpinned descriptor starts a fresh exchange without changing auth mode");
+    fixture.commands.clear(); fixture.epoch = 2;
+    check(maplesu_request_worker_admission() == KModErr::OK &&
+        fixture.commands == std::vector<uint32_t>{MAPLESU_REQUEST_QUERY, MAPLESU_REQUEST_READ} &&
+        owner_channel.binding.epoch == 2, "independent channel observes the current owner generation");
     fixture.commands.clear(); fixture.fail_command = MAPLESU_REQUEST_READ; fixture.status = -ESTALE;
     check(maplesu_request_worker_admission() == KModErr::ERR_MODULE_ROOT_KEY && errno == ESTALE &&
-        fixture.commands == std::vector<uint32_t>{MAPLESU_REQUEST_READ}, "warm revocation has no replay");
+        fixture.commands == std::vector<uint32_t>{MAPLESU_REQUEST_QUERY, MAPLESU_REQUEST_READ}, "fresh descriptor revocation has no replay");
     reset();
     check(maplesu_request_worker_admission() == KModErr::OK && !owner_management.session,
         "Root mode1 read admission creates no session");

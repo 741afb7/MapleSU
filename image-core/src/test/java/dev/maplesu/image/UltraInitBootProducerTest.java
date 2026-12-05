@@ -1052,6 +1052,59 @@ public final class UltraInitBootProducerTest {
         UltraInitBootArtifact.verifyArtifact(template); checks++;
     }
 
+    private static void emptyRamdiskBoot(Path work) throws Exception {
+        byte[] raw = kernel();
+        metadataManifest(work, raw, parameterModule(32), 4064, null);
+        var artifact = UltraInitBootProducer.readArtifact(work.resolve("artifact.json").toFile())
+                .withDeploymentNamespace(namespaceRecord("0123456789abcdef"));
+        Path source = work.resolve("source.img"), output = work.resolve("output.img");
+        Path repeated = work.resolve("repeat.img"), restored = work.resolve("restored.img");
+        byte[] absent = image(new byte[0], new byte[0]);
+        Files.write(source, absent);
+        fails("ULTRA_INIT_BOOT_CONTAINER", () -> UltraInitBootProducer.produce(source.toFile(), output.toFile(), artifact));
+        check(!Files.exists(output) && Arrays.equals(absent, Files.readAllBytes(source)),
+                "A container with neither a kernel nor a ramdisk retains its real failure");
+        for (int version = 0; version <= 4; version++) {
+            byte[] baseline = image(raw, new byte[0]);
+            ByteBuffer header = ByteBuffer.wrap(baseline).order(ByteOrder.LITTLE_ENDIAN);
+            header.putInt(40, version);
+            if (version < 3) {
+                header.putInt(20, 0).putInt(36, 4096);
+                if (version > 0) header.putInt(1644, version == 1 ? 1648 : 1660);
+            } else header.putInt(20, version == 3 ? 1580 : 1584);
+            Files.write(source, baseline);
+            check(!UltraInitBootProducer.recognizes(source.toFile()), "Empty boot is an unowned input");
+            check(UltraInitBootProducer.component(source.toFile(), BootImageInspector.inspect(source.toFile())).length == 0,
+                    "The original ramdisk is bound as an exact zero-length component");
+            var produced = UltraInitBootProducer.produce(source.toFile(), output.toFile(), artifact);
+            var layout = BootImageInspector.inspect(output.toFile());
+            check(layout.headerVersion == version && layout.kernelSize == raw.length && layout.ramdiskSize > 0,
+                    "Kernel-only boot gains the real carrier for each existing supported header");
+            check(produced.originalRamdiskBytes == 0 && !produced.kernelServiceVerified && !produced.flashableCandidate,
+                    "The host receipt records the empty source and makes no device qualification claim");
+            var entries = RamdiskInspector.inspect(output.toFile());
+            var original = entries.entry(UltraInitRamdisk.ORIGINAL);
+            check(!entries.malformed && original.isSymbolicLink() && original.uid == 0 && original.links == 1 &&
+                    original.sha256.equals(KernelIdentity.sha256(ascii("/system/bin/init"))),
+                    "The one-shot handoff restores the fixed KernelSU system-init fallback");
+            check(entries.entry("init").sha256.equals(artifact.handoffSha256) &&
+                    entries.entry(UltraInitRamdisk.BRIDGE).sha256.equals(artifact.bridgeSha256) &&
+                    entries.entry(UltraInitRamdisk.CREDENTIAL) == null,
+                    "The actual paired handoff and bridge are installed without a credential");
+            check(UltraInitBootProducer.recognizes(output.toFile()), "The complete owned recovery record is recognized");
+            UltraInitBootProducer.produce(output.toFile(), repeated.toFile(), artifact);
+            check(Arrays.equals(Files.readAllBytes(output), Files.readAllBytes(repeated)), "Empty-origin repatch is byte-idempotent");
+            UltraInitBootProducer.restore(repeated.toFile(), restored.toFile());
+            check(Arrays.equals(baseline, Files.readAllBytes(restored)) && BootImageInspector.inspect(restored.toFile()).ramdiskSize == 0,
+                    "Repeated production retains exact complete original image recovery");
+            check(Arrays.equals(baseline, Files.readAllBytes(source)), "The original input remains unchanged");
+            Files.delete(output); Files.delete(repeated); Files.delete(restored);
+        }
+        Files.write(source, image(raw, entry("TRAILER!!!", 0, new byte[0], false)));
+        fails("ULTRA_INIT_CPIO_INIT_MISSING", () -> UltraInitBootProducer.produce(source.toFile(), output.toFile(), artifact));
+        check(!Files.exists(output), "A nonempty archive missing its init is not mistaken for an empty ramdisk");
+    }
+
     public static void main(String[] args) throws Exception {
         Path work = Files.createTempDirectory("maplesu-init-producer-fixture-");
         try {
@@ -1086,6 +1139,11 @@ public final class UltraInitBootProducerTest {
                 System.out.println("PASS " + checks + " cross-artifact init_boot repatch checks; real producer and recovery, no boot/bridge/SDK execution");
                 return;
             }
+            if (args.length == 1 && args[0].equals("empty-ramdisk")) {
+                emptyRamdiskBoot(work);
+                System.out.println("PASS " + checks + " empty-ramdisk boot production/recovery checks; file fixtures only");
+                return;
+            }
             if (args.length == 1 && args[0].equals("namespace")) {
                 namespace(work);
                 System.out.println("PASS " + checks + " deployment namespace checks; no boot/bridge/SDK execution");
@@ -1114,14 +1172,7 @@ public final class UltraInitBootProducerTest {
             metadataManifest(work, raw, parameterModule(32), 4064, null);
             UltraInitBootProducer.Artifact artifact = UltraInitBootProducer.readArtifact(work.resolve("artifact.json").toFile())
                     .withDeploymentNamespace(namespaceRecord("0123456789abcdef"));
-            for (byte[] emptyKernel : new byte[][]{new byte[0], raw}) {
-                byte[] emptyRamdiskImage = image(emptyKernel, new byte[0]); Files.write(source, emptyRamdiskImage);
-                fails("ULTRA_INIT_BOOT_CONTAINER", () -> UltraInitBootProducer.produce(source.toFile(), output.toFile(), artifact));
-                fails("ULTRA_INIT_BOOT_RAMDISK_SIZE", () -> UltraInitBootProducer.component(source.toFile(),
-                        BootImageInspector.inspect(source.toFile())));
-                check(!Files.exists(output) && Arrays.equals(emptyRamdiskImage, Files.readAllBytes(source)),
-                        "Init injection keeps the nonempty ramdisk guard for boot and init_boot");
-            }
+            emptyRamdiskBoot(Files.createDirectory(work.resolve("empty-ramdisk")));
             manifest(work, artifact);
             for (boolean crc : new boolean[]{false, true}) for (boolean symlink : new boolean[]{false, true}) {
                 byte[] cpio = stock(crc, symlink), edited = UltraInitRamdisk.install(cpio, handoff(), artifact.bridge);

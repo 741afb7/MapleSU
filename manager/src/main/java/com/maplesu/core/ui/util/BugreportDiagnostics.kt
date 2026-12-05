@@ -72,6 +72,7 @@ internal object BugreportDiagnostics {
         val sources = protectedFiles.map { (source, name) -> File(protectedDirectory, source) to name } +
             listOf(
                 File(filesDirectory, "installer-io-failures.log") to "installer-io-failures.log",
+                File(filesDirectory, "installer-service-failure.json") to "installer-service-failure.json",
                 File(filesDirectory, "jailbreak/status.json") to "jailbreak-status.json",
                 // T13 / §6.6: degraded events are append-only evidence, never a stage.
                 File(filesDirectory, "jailbreak/degraded.jsonl") to "degraded.jsonl",

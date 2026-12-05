@@ -31,6 +31,15 @@ final class UltraInitRamdisk {
                           byte[] deploymentNamespace) throws IOException {
         if (credential != null) UltraInitBootProducer.credentialShape(credential);
         if (deploymentNamespace != null) UltraInitBootProducer.deploymentNamespaceShape(deploymentNamespace);
+        if (cpio.length == 0) {
+            // Fixed KernelSU creates a ramdisk and hands off to /system/bin/init when no init exists.
+            ByteArrayOutputStream seed = new ByteArrayOutputStream();
+            byte[] fallback = entry("init", 0120777, "/system/bin/init".getBytes(StandardCharsets.US_ASCII), false);
+            append(seed, fallback, 0, fallback.length);
+            byte[] trailer = entry("TRAILER!!!", 0, new byte[0], false);
+            append(seed, trailer, 0, trailer.length);
+            cpio = seed.toByteArray();
+        }
         cpio = UltraInitForeignRamdisk.normalize(cpio, ksuInitSha256);
         RamdiskInspector.Report report = inspect(cpio);
         RamdiskInspector.Entry init = null;

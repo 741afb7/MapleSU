@@ -9,7 +9,7 @@ class RootServiceBootstrapTest {
     @Test fun explicitSuConnectsDirectlyWithoutAReadinessProbe() {
         var launched = 0
         var awaited = 0
-        val value = RootServiceBootstrap.connect(listOf(RootServiceBootstrap.Candidate("external-su") { command ->
+        val value = RootServiceBootstrap.connect<String>(listOf(RootServiceBootstrap.Candidate("external-su") { command ->
             launched++
             assertTrue(command.contains("start-service"))
             assertFalse(command.contains("MAPLESU_ROOT_SERVICE_READY"))
@@ -23,21 +23,74 @@ class RootServiceBootstrapTest {
         assertEquals(1, awaited)
     }
 
-    @Test fun aFailedServiceConnectionReleasesItsBindingBeforeTryingTheNextSu() {
+    @Test fun anAcceptedLaunchReleasesItsFailedBindingWithoutTryingAnotherSu() {
         var bound = 0
         val events = mutableListOf<String>()
         val sources = listOf("first-su", "second-su").map { name ->
             RootServiceBootstrap.Candidate(name) { events += name; RootServiceBootstrap.Result(0, "") }
         }
-        val value = RootServiceBootstrap.connect(sources, {
+        val failure = assertThrows(RootServiceBootstrap.Failure::class.java) {
+            RootServiceBootstrap.connect<String>(sources, {
             val attempt = ++bound
             RootServiceBootstrap.Binding(script = { "start-service" }, await = {
                 if (attempt == 1) throw java.util.concurrent.TimeoutException("No Binder reply")
                 "connected"
             }, close = { events += "close-$attempt" })
-        })
+            })
+        }
+        assertEquals("connect", failure.phase)
+        assertEquals(0, failure.launchResult?.code)
+        assertEquals(listOf("first-su", "close-1"), events)
+    }
+
+    @Test fun aCompletePrelaunchFailureAllowsTheNextSource() {
+        val tried = mutableListOf<String>()
+        val value = RootServiceBootstrap.connect<String>(listOf(
+            RootServiceBootstrap.Candidate("missing-su") {
+                tried += "missing-su"
+                RootServiceBootstrap.Result(-1, "", "START_FAILED:IOException:errno=2", notStarted = true)
+            },
+            RootServiceBootstrap.Candidate("denied-su") {
+                tried += "denied-su"
+                RootServiceBootstrap.Result(1, "permission denied", commandCompleted = true)
+            },
+            RootServiceBootstrap.Candidate("sdk") {
+                tried += "sdk"
+                RootServiceBootstrap.Result(0, "")
+            }), { RootServiceBootstrap.Binding({ "start-service" }, { "connected" }, {}) })
         assertEquals("connected", value)
-        assertEquals(listOf("first-su", "close-1", "second-su"), events)
+        assertEquals(listOf("missing-su", "denied-su", "sdk"), tried)
+    }
+
+    @Test fun aCompletedPayloadFailureIsNotARejectionBeforeLaunch() {
+        val failure = assertThrows(RootServiceBootstrap.Failure::class.java) {
+            RootServiceBootstrap.connect<String>(listOf(
+                RootServiceBootstrap.Candidate("first") { command ->
+                    val marker = Regex("MAPLESU_ROOT_SERVICE_STARTED:[a-zA-Z0-9-]+")
+                        .find(command)!!.value
+                    RootServiceBootstrap.Result(13, "\n$marker\npayload-failure", commandCompleted = true)
+                },
+                RootServiceBootstrap.Candidate("other") { error("must not replay") }),
+                { RootServiceBootstrap.Binding({ "start-service" }, { "connected" }, {}) })
+        }
+        assertEquals(13, failure.result.code)
+        assertEquals("INSTALLER_SERVICE_LAUNCH_FAILED", failure.message)
+        assertEquals("payload-failure", failure.result.output)
+        assertFalse(failure.result.notStarted)
+    }
+
+    @Test fun anUnknownLaunchResultPreservesTheOriginalFailureWithoutReplay() {
+        val result = RootServiceBootstrap.Result(-19997, "stdout", "systemError=1", "stderr")
+        val failure = assertThrows(RootServiceBootstrap.Failure::class.java) {
+            RootServiceBootstrap.connect<String>(listOf(
+                RootServiceBootstrap.Candidate("first") { result },
+                RootServiceBootstrap.Candidate("other") { error("must not replay") }),
+                { RootServiceBootstrap.Binding({ "start-service" }, { "connected" }, {}) })
+        }
+        assertEquals(-19997, failure.result.code)
+        assertEquals("systemError=1", failure.result.detail)
+        assertEquals("stdout", failure.result.output)
+        assertEquals("stderr", failure.result.stderr)
     }
 
     @Test fun aConnectedServiceDoesNotLaunchAnotherSu() {

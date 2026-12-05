@@ -79,8 +79,8 @@ private:
 // This witnesses local session continuity; the gateway still revalidates authority.
 bool maplesu_request_owner_lifetime_capture(RequestOwnerLifetimeToken& token);
 bool maplesu_request_owner_lifetime_matches(const RequestOwnerLifetimeToken& token);
-// Cold QUERY + internal descriptor READ; warm bound descriptor READ confirms
-// current authority before returning cached facts. Failed operations are not replayed.
+// Without a live management session, use cold QUERY + internal descriptor READ.
+// A live session alone pins the warm descriptor generation. Failed operations are not replayed.
 KModErr maplesu_request_owner_channel(maplesu_metadata_owner_v3& metadata,
     uint64_t& descriptor, RequestOwnerBinding& binding);
 // Explicit EarlyHelper mode only: native current-executable/installation/service

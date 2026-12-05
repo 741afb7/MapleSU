@@ -552,16 +552,18 @@ internal object InstallerServiceClient {
         var phase = "BIND"
         try {
             installerServiceWaitNanos(20_000L, PageReadDeadline.currentNanos())
+            val activation = ModeRuntime.activation
             val target = rootTarget ?: actionTarget.get()
             // Explicit installation requests use SU directly; cached runtime observations
             // cannot select or withhold the authority for this destination.
             val route = if (target != null) InstallerServiceLaunchRoute.SHELL
-                else installerServiceLaunchRoute(ModeRuntime.active, null, false,
+                else installerServiceLaunchRoute((activation as? ModeActivation.Active)?.mode, null, false,
                     dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.usesUltraBackend(context))
-            val key = ServiceBindingKey(context.applicationContext, ModeRuntime.activation, persistent, target, route)
-            return actionBindings.withBinding(key, { openService(context, persistent, route) }) { binder ->
+            val key = ServiceBindingKey(context.applicationContext, activation, persistent, target, route)
+            return actionBindings.withBinding(key, { openService(context, persistent, route, key.activation) }) { binder ->
                 phase = "IPC"
                 installerServiceWaitNanos(20_000L, PageReadDeadline.currentNanos())
+                if (ModeRuntime.activation !== key.activation) throw java.util.concurrent.CancellationException("INSTALLER_CONTEXT_CHANGED")
                 check(binder.isBinderAlive) { "INSTALLER_SERVICE_DISCONNECTED" }
                 // Reuse establishment only; each requested operation is dispatched once.
                 action(IInstallerService.Stub.asInterface(binder))
@@ -578,13 +580,19 @@ internal object InstallerServiceClient {
     }
 
     private fun openService(context: Context, persistent: Boolean,
-                            route: InstallerServiceLaunchRoute): InstallerServiceActionScope.Binding<IBinder> {
+                            route: InstallerServiceLaunchRoute,
+                            activation: ModeActivation): InstallerServiceActionScope.Binding<IBinder> {
         val handler = Handler(Looper.getMainLooper())
+        val deadline = PageReadDeadline.currentNanos()
         var phase = "BIND"
         var activeBinding: RootServiceBootstrap.Binding<IBinder>? = null
         var retained = false
+        fun current() {
+            if (ModeRuntime.activation !== activation) throw java.util.concurrent.CancellationException("INSTALLER_CONTEXT_CHANGED")
+            installerServiceWaitNanos(5_000L, deadline)
+        }
         fun bind(): RootServiceBootstrap.Binding<IBinder> {
-            installerServiceWaitNanos(5_000L, PageReadDeadline.currentNanos())
+            current()
             val connected = CompletableFuture<IBinder>()
             val task = CompletableFuture<Shell.Task?>()
             val connection = object : ServiceConnection {
@@ -599,10 +607,11 @@ internal object InstallerServiceClient {
                     connected.completeExceptionally(IllegalStateException("INSTALLER_SERVICE_DISCONNECTED"))
                 }
             }
-            var closed = false
+            val closed = java.util.concurrent.atomic.AtomicBoolean()
             val binding = RootServiceBootstrap.Binding(script = {
                 phase = "BIND"
-                val launch = task.get(installerServiceWaitNanos(5_000L, PageReadDeadline.currentNanos()), TimeUnit.NANOSECONDS)
+                val launch = task.get(installerServiceWaitNanos(5_000L, deadline), TimeUnit.NANOSECONDS)
+                current()
                 if (launch == null) null else {
                     val script = ByteArrayOutputStream()
                     launch.run(script, ByteArrayInputStream(ByteArray(0)), ByteArrayInputStream(ByteArray(0)))
@@ -610,12 +619,13 @@ internal object InstallerServiceClient {
                 }
             }, await = {
                 phase = "CONNECT"
-                connected.get(installerServiceWaitNanos(20_000L, PageReadDeadline.currentNanos()), TimeUnit.NANOSECONDS).also {
+                current()
+                connected.get(installerServiceWaitNanos(20_000L, deadline), TimeUnit.NANOSECONDS).also {
+                    current()
                     check(it.isBinderAlive) { "INSTALLER_SERVICE_DISCONNECTED" }
                 }
             }, close = {
-                if (!closed) {
-                    closed = true
+                if (closed.compareAndSet(false, true)) {
                     // The next bind is posted to this same handler, after this lane is released.
                     handler.post { RootService.unbind(connection) }
                 }
@@ -623,6 +633,8 @@ internal object InstallerServiceClient {
             activeBinding = binding
             handler.post {
                 try {
+                    if (closed.get()) throw java.util.concurrent.CancellationException("INSTALLER_BINDING_CLOSED")
+                    current()
                     val intent = Intent(context, InstallerPartitionService::class.java).apply {
                         if (persistent) addCategory(RootService.CATEGORY_DAEMON_MODE)
                     }
@@ -632,17 +644,21 @@ internal object InstallerServiceClient {
             return binding
         }
         try {
+            val sdk = RootServiceBootstrap.Candidate("sdk") { script ->
+                current()
+                runBlocking(PageReadDeadline.context(5_000L)) {
+                    val client = UltraSdkCredentials.client(context).scoped { ModeRuntime.activation === activation }
+                    val command = UltraRootCommandReceipt(script)
+                    val receipt = client.runRootCommand(command.command)
+                    val result = command.decodeSdk(receipt, client::decodeText)
+                    RootServiceBootstrap.Result(result.code, result.output, result.detail,
+                        commandCompleted = result.commandCompleted,
+                        notStarted = receipt.data == null && receipt.sdkError in setOf("MAPLESU_BRIDGE_UNAVAILABLE", "MAPLESU_SDK_BUSY"))
+                }
+            }
             val candidates = buildList {
                 if (route == InstallerServiceLaunchRoute.ROOT_EXEC) {
-                    add(RootServiceBootstrap.Candidate("sdk") { script ->
-                        runBlocking(PageReadDeadline.context(5_000L)) {
-                            val client = UltraSdkCredentials.client(context)
-                            val command = UltraRootCommandReceipt(script)
-                            val receipt = client.runRootCommand(command.command)
-                            val result = command.decodeSdk(receipt, client::decodeText)
-                            RootServiceBootstrap.Result(result.code, result.output, result.detail)
-                        }
-                    })
+                    add(sdk)
                     return@buildList
                 }
                 if (route == InstallerServiceLaunchRoute.HOOK) {
@@ -653,17 +669,20 @@ internal object InstallerServiceClient {
                     })
                 }
                 // Use the same inventory as SU detection, even with a missing/stale SDK key.
-                // Each explicit installation launch has its own budget; one timeout cannot
-                // consume the later sources' chance to establish root and connect the service.
+                // Only a proven pre-launch failure may advance to another source.
                 for (candidate in SuRootCandidates.all(context)) {
                     add(RootServiceBootstrap.Candidate(candidate.source) { script ->
                         val result = ProcessSuExec.exec(candidate.argv, 5_000L, "$script\n")
                         RootServiceBootstrap.Result(
                             if (result.ok) 0 else result.exitCode.takeUnless { it == 0 } ?: -1,
-                            result.output, result.failure ?: if (result.timedOut) "SU_TIMEOUT" else "")
+                            result.output, result.failure ?: if (result.timedOut) "SU_TIMEOUT" else "",
+                            commandCompleted = result.failure == null && !result.timedOut &&
+                                !result.cleanupPending && result.cleanupFailure == null,
+                            notStarted = result.failure?.startsWith("START_FAILED:") == true || result.failure == "EMPTY_ARGV")
                     })
                 }
                 if (route == InstallerServiceLaunchRoute.SHELL) {
+                    add(sdk)
                     add(RootServiceBootstrap.Candidate("hook") { script ->
                         runBlocking(PageReadDeadline.context(5_000L)) {
                             RootServiceBootstrap.Result(RootExec.executeHook(context, script))
@@ -691,7 +710,11 @@ internal object InstallerServiceClient {
                         .put("source", error.source).put("phase", error.phase)
                         .put("reason", error.message).put("exitCode", error.result.code)
                         .put("output", error.result.output).put("stderr", error.result.stderr)
-                        .put("detail", error.result.detail).toString())
+                        .put("detail", error.result.detail).apply {
+                            error.launchResult?.let { launch -> put("launch", org.json.JSONObject()
+                                .put("exitCode", launch.code).put("output", launch.output)
+                                .put("stderr", launch.stderr).put("detail", launch.detail)) }
+                        }.toString())
                 } catch (diagnostic: Exception) {
                     rethrowInstallerCancellation(diagnostic)
                     error.addSuppressed(diagnostic)

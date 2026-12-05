@@ -697,7 +697,12 @@ KModErr maplesu_request_owner_channel(maplesu_metadata_owner_v3& metadata,
     if (!maplesu_request_owner_mode()) return KModErr::ERR_MODULE_TEST_CHANNEL;
     if (owner_management.uncertain) return KModErr::ERR_MODULE_TEST_CHANNEL;
     if (maplesu_request_helper_mode()) return helper_management_channel(metadata, descriptor, binding);
-    if (owner_channel.ready && !maplesu_request_owner_binding_matches(owner_channel.binding))
+    // Only a live current-task session pins an Owner generation. Between
+    // independent calls an installation event may revoke that binding, even
+    // while the local PID, UID and auth tag are unchanged. Start the existing
+    // QUERY/READ exchange cold instead of submitting its stale descriptor.
+    if (owner_channel.ready && (!owner_management.session ||
+        !maplesu_request_owner_binding_matches(owner_channel.binding)))
         owner_channel = {};
     RequestOwnerBinding identity{};
     identity.auth_state = maplesu_request_auth_state();

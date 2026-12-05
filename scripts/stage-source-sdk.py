@@ -10,7 +10,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from source_sdk_delivery import checked, record, source_helper_identity, source_inputs, verify_source_build_status, verify_source_delivery
+from source_sdk_delivery import checked, record, source_helper_identity, source_inputs, verify_source_build_status, verify_source_delivery, verify_retained_entry_files
 from policy_backend_identity import describe_backend
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +64,7 @@ def _stage_candidate(build_dir, output, base, backend_bundle, source_validation_
                            allow_completed_gate_failure=gate_revalidation is not None)
     baseline_path = base / 'SDK-RELEASE.json'
     baseline = json.loads(baseline_path.read_text(encoding='utf-8-sig'))
+    verify_retained_entry_files(baseline, base / 'maintenance/entry')
     member_manifest = build_dir / 'manifest.jsonl'
     assert member_manifest.is_file(), 'Fresh isolated build manifest is required'
     archive = copy_file(checked(dict(path=report['pack']['archive'], size=report['pack']['bytes'], sha256=report['pack']['sha256']), ROOT, build_dir),
