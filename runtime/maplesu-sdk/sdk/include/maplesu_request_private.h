@@ -90,6 +90,22 @@ KModErr maplesu_request_owner_channel(maplesu_metadata_owner_v3& metadata,
 KModErr maplesu_request_helper_open();
 // Worker creation preserves the selected protocol; each child authenticates its operations.
 KModErr maplesu_request_worker_admission();
+enum class RequestOwnerFailurePhase : uint32_t {
+    None, IdentityBefore, HelperQuery, Dispatch, Completion, Shape,
+    Status, IdentityAfter, Metadata, Admission
+};
+// First failed QUERY/READ in this SDK call. Scalars only: no pointers, host,
+// session, credential or response payload. Diagnostic state grants no authority.
+struct RequestOwnerFailureDiagnostic {
+    RequestOwnerFailurePhase phase = RequestOwnerFailurePhase::None;
+    int64_t code = 0;
+    int32_t system_errno = 0, status = 0;
+    uint32_t command = 0, selector = 0, auth_mode = 0;
+    uint32_t full_uid = 0, actual_uid = 0, current_uid = 0, current_euid = 0, epoch = 0;
+    bool dispatch_attempted = false, completed = false, identity_matches = false;
+};
+void maplesu_request_owner_failure_reset() noexcept;
+RequestOwnerFailureDiagnostic maplesu_request_owner_failure_diagnostic() noexcept;
 KModErr maplesu_request_owner_read(uint64_t source, void* destination, uint32_t size,
     const RequestOwnerBinding& binding);
 KModErr maplesu_request_owner_echo(uint64_t value, uint64_t& result);

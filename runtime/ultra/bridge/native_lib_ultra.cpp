@@ -667,11 +667,37 @@ private:
     jmethodID update_ = nullptr, finish_ = nullptr, reset_ = nullptr;
 };
 
+OwnedJson owner_request_failure_json() noexcept {
+    const auto value = kernel_module::maplesu_request_owner_failure_diagnostic();
+    if (value.phase == kernel_module::RequestOwnerFailurePhase::None) return {};
+    char code[32];
+    std::snprintf(code, sizeof(code), "%lld", static_cast<long long>(value.code));
+    OwnedJson detail(cJSON_CreateObject());
+    if (!detail ||
+        !cJSON_AddNumberToObject(detail.get(), "phase", static_cast<uint32_t>(value.phase)) ||
+        !cJSON_AddStringToObject(detail.get(), "nativeCode", code) ||
+        !cJSON_AddNumberToObject(detail.get(), "systemErrno", value.system_errno) ||
+        !cJSON_AddNumberToObject(detail.get(), "command", value.command) ||
+        !cJSON_AddNumberToObject(detail.get(), "querySelector", value.selector) ||
+        !cJSON_AddNumberToObject(detail.get(), "status", value.status) ||
+        !cJSON_AddNumberToObject(detail.get(), "authMode", value.auth_mode) ||
+        !cJSON_AddNumberToObject(detail.get(), "fullUid", value.full_uid) ||
+        !cJSON_AddNumberToObject(detail.get(), "actualUid", value.actual_uid) ||
+        !cJSON_AddNumberToObject(detail.get(), "currentUid", value.current_uid) ||
+        !cJSON_AddNumberToObject(detail.get(), "currentEuid", value.current_euid) ||
+        !cJSON_AddNumberToObject(detail.get(), "expectedEpoch", value.epoch) ||
+        !cJSON_AddBoolToObject(detail.get(), "dispatchAttempted", value.dispatch_attempted) ||
+        !cJSON_AddBoolToObject(detail.get(), "completed", value.completed) ||
+        !cJSON_AddBoolToObject(detail.get(), "identityMatches", value.identity_matches)) return {};
+    return detail;
+}
+
 // Every entry funnels through this guard: a C++ exception must never cross JNI, and a
 // caught exception must never be reported as success.
 template <typename Body>
 jstring guarded(JNIEnv* env, const char* operation, Body&& body, const KModErr* sdk_error = nullptr) {
     const auto trace_id = maplesu::sdk_call_trace_begin(operation);
+    kernel_module::maplesu_request_owner_failure_reset();
     cJSON* root = begin(operation);
     try {
         maplesu::SdkCallScope scope(operation, trace_id);
@@ -682,6 +708,11 @@ jstring guarded(JNIEnv* env, const char* operation, Body&& body, const KModErr* 
                 mark_call_bridge_error(root, sdk_error, kBridgeException, "MAPLESU_BRIDGE_EXCEPTION", error.what());
             } catch (...) {
                 mark_call_bridge_error(root, sdk_error, kBridgeException, "MAPLESU_BRIDGE_EXCEPTION", "unknown C++ exception");
+            }
+            // Snapshot before cleanup; its errno/session changes belong to cleanup.
+            if (cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(root, "ok"))) {
+                auto diagnostic = owner_request_failure_json();
+                if (diagnostic) (void)attach_owned_json(root, "sdkOwnerRequestDiagnostic", diagnostic.release());
             }
             // Finalize after the body and its receipt have returned, before the
             // single JSON publication. Root/helper effects remain body-owned.
@@ -2895,12 +2926,21 @@ Java_dev_maplesu_manager_runtime_ultra_bridge_NativeBridge_parasiteImplantSuEnv(
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_dev_maplesu_manager_runtime_ultra_bridge_NativeBridge_captureModuleEnvironment(
     JNIEnv* env, jclass) {
+    kernel_module::maplesu_request_owner_failure_reset();
     maplesu::SdkCallScope scope("capture_module_environment");
     std::vector<std::string> facts;
     const auto error = scope.acquired() ? maplesu::capture_module_environment(facts) :
         static_cast<KModErr>(-EBUSY);
     if (is_failed(error)) {
-        const std::string reason = "MODULE_ENVIRONMENT_CAPTURE_FAILED:" + std::to_string(static_cast<int64_t>(error));
+        std::string reason = "MODULE_ENVIRONMENT_CAPTURE_FAILED:" + std::to_string(static_cast<int64_t>(error));
+        auto diagnostic = owner_request_failure_json();
+        if (diagnostic) {
+            std::unique_ptr<char, decltype(&cJSON_free)> json(cJSON_PrintUnformatted(diagnostic.get()), cJSON_free);
+            if (json) {
+                try { reason += std::string(":sdkOwnerRequestDiagnostic=") + json.get(); }
+                catch (...) { /* Optional diagnostic allocation preserves the original error. */ }
+            }
+        }
         env->ThrowNew(env->FindClass("java/io/IOException"), reason.c_str());
         return nullptr;
     }

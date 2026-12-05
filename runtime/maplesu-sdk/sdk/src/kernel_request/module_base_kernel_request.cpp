@@ -355,6 +355,8 @@ struct HelperChannel {
 thread_local HelperChannel helper_channel;
 thread_local RequestManagementReply management_reply;
 thread_local RequestUidReadbackDiagnostic uid_readback_diagnostic;
+thread_local RequestOwnerFailureDiagnostic owner_failure_diagnostic;
+thread_local pid_t owner_failure_process = 0;
 thread_local pid_t management_process = 0;
 void management_reset_after_fork() {
     const pid_t process = getpid();
@@ -386,6 +388,33 @@ bool owner_identity_matches(const RequestOwnerBinding& binding) {
         binding.auth_state == maplesu_request_auth_state();
 }
 
+KModErr remember_owner_failure(KModErr error, RequestOwnerFailurePhase phase,
+    const RequestOwnerBinding& binding, uint32_t command = 0, uint32_t selector = 0,
+    int32_t status = 0, bool dispatch_attempted = false, bool completed = false) {
+    const int saved_errno = errno;
+    if (owner_failure_process != getpid()) maplesu_request_owner_failure_reset();
+    if (owner_failure_diagnostic.phase == RequestOwnerFailurePhase::None) {
+        auto& value = owner_failure_diagnostic;
+        value.phase = phase;
+        value.code = to_num(error);
+        value.system_errno = saved_errno;
+        value.command = command;
+        value.selector = command == MAPLESU_REQUEST_QUERY ? selector : 0;
+        value.status = completed ? status : 0;
+        value.auth_mode = static_cast<uint32_t>(maplesu_request_auth_mode(binding.auth_state));
+        value.full_uid = binding.full_uid;
+        value.actual_uid = binding.actual_uid;
+        value.current_uid = getuid();
+        value.current_euid = geteuid();
+        value.epoch = binding.epoch;
+        value.dispatch_attempted = dispatch_attempted;
+        value.completed = completed;
+        value.identity_matches = owner_identity_matches(binding);
+    }
+    errno = saved_errno;
+    return error;
+}
+
 KModErr owner_failed(KModErr error, uint64_t failed_auth_state) {
     owner_channel = {};
     if (owner_management.session) owner_management.uncertain = true;
@@ -403,6 +432,19 @@ KModErr owner_raw_exchange(uint32_t command, uint64_t arg0, uint64_t arg1,
                            const RequestOwnerBinding& binding, maplesu_response_owner_v3& response,
                            bool management = false, bool* query_rejected = nullptr) {
     response = {};
+    maplesu_response_owner_v3 candidate{};
+    maplesu_request_owner_v3 request{};
+    bool dispatch_attempted = false;
+    const auto fail = [&](KModErr error, RequestOwnerFailurePhase phase) {
+        if (management || (command != MAPLESU_REQUEST_QUERY && command != MAPLESU_REQUEST_READ) ||
+            (query_rejected && *query_rejected)) return error;
+        const bool completed = dispatch_attempted && candidate.completion_magic == MAPLESU_RESPONSE_MAGIC &&
+            candidate.version == MAPLESU_OWNER_PROTOCOL_VERSION && candidate.length == sizeof(candidate) &&
+            candidate.command == command && candidate.request_id == request.request_id;
+        return remember_owner_failure(error, phase, binding, command,
+            command == MAPLESU_REQUEST_QUERY ? static_cast<uint32_t>(arg0) : 0,
+            candidate.status, dispatch_attempted, completed);
+    };
     if (query_rejected) *query_rejected = false;
     if (command != MAPLESU_REQUEST_QUERY && command != MAPLESU_REQUEST_ECHO64 &&
         command != MAPLESU_REQUEST_READ &&
@@ -410,16 +452,14 @@ KModErr owner_raw_exchange(uint32_t command, uint64_t arg0, uint64_t arg1,
           command == MAPLESU_REQUEST_EARLY_FIXED ||
           command == MAPLESU_REQUEST_LEGACY_MODULE_CREDENTIAL) && command != MAPLESU_REQUEST_VENDOR_STATE))
         return KModErr::ERR_MODULE_PARAM;
-    if (!owner_identity_matches(binding)) { errno = ESTALE; return KModErr::ERR_MODULE_ROOT_KEY; }
+    if (!owner_identity_matches(binding)) { errno = ESTALE; return fail(KModErr::ERR_MODULE_ROOT_KEY, RequestOwnerFailurePhase::IdentityBefore); }
     if (maplesu_request_auth_helper(binding.auth_state) && command == MAPLESU_REQUEST_QUERY) {
         errno = EPERM;
-        return KModErr::ERR_MODULE_ROOT_KEY;
+        return fail(KModErr::ERR_MODULE_ROOT_KEY, RequestOwnerFailurePhase::HelperQuery);
     }
-    maplesu_response_owner_v3 candidate{};
     const bool key_management = maplesu_request_auth_legacy(binding.auth_state);
     KModErr transport_error = KModErr::OK;
     int syscall_error = 0;
-    maplesu_request_owner_v3 request{};
     request.magic = MAPLESU_REQUEST_MAGIC;
     request.version = MAPLESU_OWNER_PROTOCOL_VERSION;
     request.length = sizeof(request);
@@ -440,11 +480,12 @@ KModErr owner_raw_exchange(uint32_t command, uint64_t arg0, uint64_t arg1,
     } else {
         const auto pointer = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&request));
         std::atomic_thread_fence(std::memory_order_release);
+        dispatch_attempted = true;
         const auto error = dispatch_kernel_request(KernelCmdFlag::SET_SUID_SGID,
             MAPLESU_REQUEST_SELECTOR_SUB, 0, static_cast<uint32_t>(pointer),
             static_cast<uint32_t>(pointer >> 32), MAPLESU_OWNER_ENVELOPE_PREFIX, &syscall_error);
         std::atomic_thread_fence(std::memory_order_acquire);
-        if (error) return static_cast<KModErr>(error);
+        if (error) return fail(static_cast<KModErr>(error), RequestOwnerFailurePhase::Dispatch);
     }
     // A cold discovery may reach ordinary execve without any channel response.
     // Partial replies and every bound/mutating operation remain uncertain errors.
@@ -455,14 +496,14 @@ KModErr owner_raw_exchange(uint32_t command, uint64_t arg0, uint64_t arg1,
         const auto* bytes = reinterpret_cast<const uint8_t*>(&candidate);
         if (std::all_of(bytes, bytes + sizeof(candidate), [](uint8_t byte) { return byte == 0; })) {
             errno = ENOENT;
-            return KModErr::ERR_MODULE_NO_BOOT;
+            return fail(KModErr::ERR_MODULE_NO_BOOT, RequestOwnerFailurePhase::Completion);
         }
     }
     if (!key_management && (candidate.completion_magic != MAPLESU_RESPONSE_MAGIC ||
         candidate.version != MAPLESU_OWNER_PROTOCOL_VERSION || candidate.length != sizeof(candidate) ||
         candidate.command != command || candidate.request_id != request.request_id)) {
         errno = EPROTO;
-        return KModErr::ERR_MODULE_TEST_CHANNEL;
+        return fail(KModErr::ERR_MODULE_TEST_CHANNEL, RequestOwnerFailurePhase::Completion);
     }
     if (management) {
         uint32_t effects = MAPLESU_EFFECT_QUARANTINED | MAPLESU_EFFECT_SESSION_CLOSED;
@@ -534,23 +575,23 @@ KModErr owner_raw_exchange(uint32_t command, uint64_t arg0, uint64_t arg1,
         !arg1 && !binding.epoch &&
         (candidate.status == MAPLESU_REQUEST_STATUS_INVALID || candidate.status == MAPLESU_REQUEST_STATUS_UNSUPPORTED) &&
         !candidate.result && !candidate.metadata_address && !candidate.metadata_length && !candidate.metadata_version) {
-        if (!owner_identity_matches(binding)) return KModErr::ERR_MODULE_ROOT_KEY;
+        if (!owner_identity_matches(binding)) return fail(KModErr::ERR_MODULE_ROOT_KEY, RequestOwnerFailurePhase::IdentityAfter);
         *query_rejected = true;
     }
     if (candidate.status > 0 || candidate.status < -4095) {
         errno = EPROTO;
-        return KModErr::ERR_MODULE_TEST_CHANNEL;
+        return fail(KModErr::ERR_MODULE_TEST_CHANNEL, RequestOwnerFailurePhase::Shape);
     }
     if (candidate.status) {
         errno = -candidate.status;
-        if (candidate.status == MAPLESU_REQUEST_STATUS_INVALID) return KModErr::ERR_MODULE_PARAM;
-        if (candidate.status == MAPLESU_REQUEST_STATUS_FAULT) return KModErr::ERR_MODULE_NOT_KADDR;
-        if (candidate.status == MAPLESU_REQUEST_STATUS_NOMEM) return KModErr::ERR_NO_MEM;
+        if (candidate.status == MAPLESU_REQUEST_STATUS_INVALID) return fail(KModErr::ERR_MODULE_PARAM, RequestOwnerFailurePhase::Status);
+        if (candidate.status == MAPLESU_REQUEST_STATUS_FAULT) return fail(KModErr::ERR_MODULE_NOT_KADDR, RequestOwnerFailurePhase::Status);
+        if (candidate.status == MAPLESU_REQUEST_STATUS_NOMEM) return fail(KModErr::ERR_NO_MEM, RequestOwnerFailurePhase::Status);
         if (candidate.status == MAPLESU_REQUEST_STATUS_DENIED || candidate.status == MAPLESU_REQUEST_STATUS_STALE)
-            return KModErr::ERR_MODULE_ROOT_KEY;
-        return KModErr::ERR_MODULE_TEST_CHANNEL;
+            return fail(KModErr::ERR_MODULE_ROOT_KEY, RequestOwnerFailurePhase::Status);
+        return fail(KModErr::ERR_MODULE_TEST_CHANNEL, RequestOwnerFailurePhase::Status);
     }
-    if (!owner_identity_matches(binding)) return KModErr::ERR_MODULE_ROOT_KEY;
+    if (!owner_identity_matches(binding)) return fail(KModErr::ERR_MODULE_ROOT_KEY, RequestOwnerFailurePhase::IdentityAfter);
     response = candidate;
     return KModErr::OK;
 }
@@ -565,7 +606,9 @@ KModErr owner_read_batch(uint64_t source, void* destination, uint32_t size,
     const auto error = owner_raw_exchange(MAPLESU_REQUEST_READ, source,
         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&read)), binding, response);
     if (is_failed(error)) return error;
-    return response.result == size ? KModErr::OK : KModErr::ERR_MODULE_TEST_CHANNEL;
+    return response.result == size ? KModErr::OK : remember_owner_failure(
+        KModErr::ERR_MODULE_TEST_CHANNEL, RequestOwnerFailurePhase::Metadata, binding,
+        MAPLESU_REQUEST_READ, 0, response.status, true, true);
 }
 
 bool valid_owner_metadata(const maplesu_metadata_owner_v3& metadata, uint64_t descriptor,
@@ -606,6 +649,16 @@ extern "C" __attribute__((visibility("hidden"))) bool maplesu_request_try_fork_p
 
 extern "C" __attribute__((visibility("hidden"))) void maplesu_request_fork_complete() noexcept {
     managed_address_after_fork();
+}
+
+void maplesu_request_owner_failure_reset() noexcept {
+    owner_failure_diagnostic = {};
+    owner_failure_process = getpid();
+}
+
+RequestOwnerFailureDiagnostic maplesu_request_owner_failure_diagnostic() noexcept {
+    if (owner_failure_process != getpid()) maplesu_request_owner_failure_reset();
+    return owner_failure_diagnostic;
 }
 
 bool maplesu_request_owner_binding_matches(const RequestOwnerBinding& binding) {
@@ -673,7 +726,8 @@ KModErr maplesu_request_owner_channel(maplesu_metadata_owner_v3& metadata,
         uint64_t checked = 0;
         if (query.metadata_length != sizeof(metadata) || query.metadata_version != MAPLESU_OWNER_METADATA_VERSION ||
             (query.metadata_address & 7) || !maplesu_kernel_read::metadata_address(query.metadata_address,
-                0, sizeof(metadata), checked)) return owner_failed(KModErr::ERR_MODULE_TEST_CHANNEL, identity.auth_state);
+                0, sizeof(metadata), checked)) return owner_failed(remember_owner_failure(
+                KModErr::ERR_MODULE_TEST_CHANNEL, RequestOwnerFailurePhase::Metadata, identity), identity.auth_state);
         address = query.metadata_address;
         capabilities = query.result;
     } else {
@@ -684,8 +738,10 @@ KModErr maplesu_request_owner_channel(maplesu_metadata_owner_v3& metadata,
     if (is_failed(error)) return owner_failed(error, identity.auth_state);
     if (!valid_owner_metadata(candidate, address, capabilities, identity) ||
         (owner_channel.ready && std::memcmp(&candidate, &owner_channel.metadata, sizeof(candidate))))
-        return owner_failed(KModErr::ERR_MODULE_INTERNAL_APPEND, identity.auth_state);
-    if (!owner_identity_matches(identity)) return owner_failed(KModErr::ERR_MODULE_ROOT_KEY, identity.auth_state);
+        return owner_failed(remember_owner_failure(KModErr::ERR_MODULE_INTERNAL_APPEND,
+            RequestOwnerFailurePhase::Metadata, identity), identity.auth_state);
+    if (!owner_identity_matches(identity)) return owner_failed(remember_owner_failure(
+        KModErr::ERR_MODULE_ROOT_KEY, RequestOwnerFailurePhase::IdentityAfter, identity), identity.auth_state);
     identity.epoch = candidate.owner_epoch;
     identity.host = candidate.host;
     owner_channel.descriptor = address;
@@ -717,7 +773,12 @@ KModErr maplesu_request_worker_admission() {
         return maplesu_request_helper_vendor(MAPLESU_INSTALLATION_READ, 0, installation);
     }
     errno = EPERM;
-    return KModErr::ERR_MODULE_ROOT_KEY;
+    RequestOwnerBinding identity{};
+    identity.auth_state = state;
+    identity.process = getpid();
+    identity.full_uid = identity.actual_uid = getuid();
+    return remember_owner_failure(KModErr::ERR_MODULE_ROOT_KEY,
+        RequestOwnerFailurePhase::Admission, identity);
 }
 
 KModErr maplesu_request_owner_read(uint64_t source, void* destination, uint32_t size,
