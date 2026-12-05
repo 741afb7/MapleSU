@@ -32,7 +32,7 @@ internal data class UltraKernelFields(
     /** Reply channel is the target's adjacent SUID/SGID words, not a fixed cred offset. */
     val credSuid: Int? = null,
     val credEuid: Int? = null,
-    /** Stack allocation replayed after a PAC/SCS instruction retained at its native address. */
+    /** Native instruction replayed after a PAC/SCS prefix retained at its original address. */
     val execvePrologue: Int? = null,
     /** Native page size decoded from this target's arm64 Image flags. */
     val pageShift: Int = 12,
@@ -3048,7 +3048,7 @@ internal object UltraKernelBodies {
             a.emit(UltraKernelA64.pair("ldp", pair.first, pair.second, SP, 2, true, 1))
         }
         if (f.execvePrologue != null) {
-            a.emit(f.execvePrologue)
+            replayExecvePrologue(a, r, f)
             a.bAbs(r.require("do_execveat_common") + 8)
         } else {
             a.bAbs(r.require("do_execveat_common") + 4)
@@ -3065,8 +3065,18 @@ internal object UltraKernelBodies {
         a.cbz(1, "native")
         a.bAbs(r.require("arm64_notify_die") + 28)
         a.mark("native")
-        a.emit(requireNotNull(f.execvePrologue))
+        replayExecvePrologue(a, r, f)
         a.bAbs(r.require("do_execveat_common") + 8)
+    }
+
+    private fun replayExecvePrologue(a: UltraKernelAsm, r: UltraKernelSymbolResolver, f: UltraKernelFields) {
+        val word = requireNotNull(f.execvePrologue)
+        if (word and 0xFC000000.toInt() == 0x14000000) {
+            a.emit(UltraKernelA64.relocateB(word, r.require("do_execveat_common").toLong() + 4,
+                a.here().toLong()))
+        } else {
+            a.emit(word)
+        }
     }
 
     /** Lookup the replacement init using a stack path, releasing the acquired VFS reference. */

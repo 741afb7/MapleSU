@@ -192,7 +192,7 @@ internal class UltraKernelRecipe(
                 legacyMetadataDisplacement)
                 .renderDetailed(symbols, kernel, credential, structOverrides, preservedMetadataDisplacement, deploymentNamespace)
         }
-        if (records.any { it.code == "execve-gate" } &&
+        if (records.any { it.code == "execve-gate" && it.length > 4 } &&
             records.none { it.code == "request-v2" } &&
             symbols.offsetOf("copy_from_user_nofault") != null &&
             symbols.offsetOf("copy_to_user_nofault") != null
@@ -237,14 +237,15 @@ internal class UltraKernelRecipe(
             if (entry + 8 > end) throw UltraKernelGenerateException(UltraKernelGenerateCodes.SITE,
                 "HOOK_FRAME_UNSUPPORTED:do_execveat_common")
             val word = UltraKernelA64.le32Bits(kernel, entry + 4)
-            // Replay only reviewed PC-independent prologues. Some 5.15 builds place a static
-            // STR LR,[X18],#8 after PAC instead of allocating their ordinary stack here.
+            // Some 5.15 builds push LR to SCS; outlined Android 16 prologues branch
+            // directly to their frame setup. The latter is re-encoded at each replay site.
             val savesFrame = word and 0xFFC07FFF.toInt() == 0xA9807BFD.toInt() &&
                 UltraKernelA64.signExtend(((word ushr 15) and 0x7F).toLong(), 7) < 0
             val allocatesStack = word and 0xFFC003FF.toInt() == 0xD10003FF.toInt() &&
                 (word ushr 10) and 0xFFF != 0
             val pushesShadow = word == 0xF800865E.toInt()
-            val supportedFrame = if (retainsPac) savesFrame || allocatesStack || pushesShadow else pushesShadow
+            val branchesToFrame = word and 0xFC000000.toInt() == 0x14000000
+            val supportedFrame = if (retainsPac) savesFrame || allocatesStack || pushesShadow || branchesToFrame else pushesShadow
             if (!supportedFrame) throw UltraKernelGenerateException(
                 UltraKernelGenerateCodes.SITE, "HOOK_FRAME_UNSUPPORTED:do_execveat_common")
             execvePrologue = word
@@ -278,6 +279,16 @@ internal class UltraKernelRecipe(
                 UltraKernelCaveAllocator.allocate(this, symbols, kernel, excluded,
                     preservedMetadataDisplacement)
             } catch (error: UltraKernelGenerateException) {
+                // The owner-v3 carrier enters through the frame and returns through die's
+                // single native-resume branch. Its old allocation/request bodies are uncalled.
+                // Keep the historic layout when it fits; on real allocation failure reserve
+                // only the resume instruction, leaving the connected carrier/SDK ABI intact.
+                if (credential == null && error.code == UltraKernelGenerateCodes.CAVE_UNAVAILABLE &&
+                    error.detail.startsWith("die:need=")
+                ) compactDispatch()?.let { compact ->
+                    return compact.renderDetailed(symbols, kernel, credential, structOverrides,
+                        preservedMetadataDisplacement, deploymentNamespace)
+                }
                 val executor = records.singleOrNull { it.code == "printfn-bracket" }
                 if (preservedMetadataDisplacement == null || legacyMetadataDisplacement != null ||
                     executor?.cave == null || error.code != UltraKernelGenerateCodes.CAVE_UNAVAILABLE ||
@@ -345,7 +356,10 @@ internal class UltraKernelRecipe(
             var dataOffsets = emptySet<Int>()
             val blob = when {
                 record.code != null -> {
-                    val body = UltraKernelBodies.generate(record.code, site, resolver, bodyFields)
+                    val body = if (record.code == "execve-gate" && record.length == 4) {
+                        val asm = UltraKernelBodies.assemble(record.code, site, resolver, bodyFields)
+                        UltraKernelBody(asm.finish(), asm.dataOffsets)
+                    } else UltraKernelBodies.generate(record.code, site, resolver, bodyFields)
                     dataOffsets = body.dataOffsets
                     body.bytes
                 }
@@ -406,6 +420,27 @@ internal class UltraKernelRecipe(
             )
         }
         return RenderResult(this, rendered, skipped, allocation.placements, layout)
+    }
+
+    private fun compactDispatch(): UltraKernelRecipe? {
+        val gate = records.singleOrNull { it.role == "die+0x0" && it.code == "execve-gate" &&
+            it.cave == "die" && it.delta == 0 && it.length == UltraKernelBodies.EXECVE_GATE_BYTES }
+            ?: return null
+        val unused = setOf("execve-tail", "request-v2", "module-alloc-adapter")
+        if (records.filter { it.cave == "die" }.any {
+                it !== gate && (it.code !in unused || it.relocs.isNotEmpty())
+            }) return null
+        val compact = records.mapNotNull { record ->
+            when {
+                record === gate -> Record(record.role, record.symbol, record.delta, 4, null,
+                    record.relocs, record.referenceOrigSha256, record.code, record.optional,
+                    record.space, record.slotExpectedSha256, record.slotAcceptedSha256, record.cave)
+                record.cave == "die" && record.code in unused -> null
+                else -> record
+            }
+        }
+        return UltraKernelRecipe(id, referenceRelease, credentialLength, initPathTemplate,
+            compact, legacyMetadataDisplacement)
     }
 
     /** `/data/<key16>/init`, built from the recipe's template so the two can never drift. */

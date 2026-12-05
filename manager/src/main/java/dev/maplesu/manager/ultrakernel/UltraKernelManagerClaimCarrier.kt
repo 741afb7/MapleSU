@@ -219,10 +219,20 @@ internal object UltraKernelManagerClaimCarrier {
         } else null
         val cacheAddressLength = resident && cacheUsesAddressLength(
             requireNotNull(payload.referenceAbi).bootstrapFunctions.getValue(cacheName))
-        val bootInstruction = storage?.let {
-            require(records.none { record -> record.offset < it.bootInitializerOffset + 4 &&
-                it.bootInitializerOffset < record.offset + record.length }) { "ULTRA_KERNEL_RESIDENT_BOOT_ENTRY_OCCUPIED" }
-            UltraKernelA64.le32Bits(kernel, it.bootInitializerOffset).also(::requireBootInstruction)
+        val bootInstructionOffset = storage?.let {
+            val entry = it.bootInitializerOffset
+            val prefix = UltraKernelA64.le32Bits(kernel, entry).also(::requireBootInstruction)
+            // Dynamic SCS rewrites PAC at its original EH-frame address together with the return.
+            // Keep that instruction in place and move only the following prologue instruction.
+            if (prefix == 0xd503233f.toInt() || prefix == 0xd503237f.toInt()) entry + 4 else entry
+        }
+        val bootInstruction = bootInstructionOffset?.let { at ->
+            require(records.none { record -> record.offset < at + 4 &&
+                at < record.offset + record.length }) { "ULTRA_KERNEL_RESIDENT_BOOT_ENTRY_OCCUPIED" }
+            UltraKernelA64.le32Bits(kernel, at).also { word ->
+                if (word != 0xf800865e.toInt() && word and 0xfc000000.toInt() != 0x14000000)
+                    requireBootInstruction(word)
+            }
         }
         require(deploymentNamespace == null || payload.deploymentBootEntryOffset != null) {
             "ULTRA_KERNEL_DEPLOYMENT_SUPPORT_MISSING"
@@ -243,7 +253,7 @@ internal object UltraKernelManagerClaimCarrier {
                 }
             }
         val bootBytes = if (storage == null) 0 else
-            bootInitializer(storage.bootInitializerOffset, storage, bootInstruction!!).size
+            bootInitializer(storage.bootInitializerOffset, storage, bootInstructionOffset!!, bootInstruction!!).size
         val startBytes = if (bootCall == null) 0 else if (sourceApi == null) BOOT_START_BYTES else
             UltraKernelCompressedSource.bootStart(0, storage!!.bootInitializerOffset, 0, 0, 0, 1,
                 4, 4, pageShift, sourceApi).size
@@ -291,7 +301,7 @@ internal object UltraKernelManagerClaimCarrier {
             bridge.second.copyInto(continuation, legacyEndAt - relayAt)
         }
         if (storage != null) {
-            bootInitializer(bootAt, storage, bootInstruction!!).copyInto(continuation, RELAY_BYTES)
+            bootInitializer(bootAt, storage, bootInstructionOffset!!, bootInstruction!!).copyInto(continuation, RELAY_BYTES)
             if (bootEntry != null) (if (sourceApi == null) bootStart(startAt, storage.bootInitializerOffset,
                 placed.bootstrapOffset + bootEntry, placed.anchorOffset) else UltraKernelCompressedSource.bootStart(
                     startAt, storage.bootInitializerOffset, placed.bootstrapOffset + bootEntry, placed.anchorOffset,
@@ -352,9 +362,9 @@ internal object UltraKernelManagerClaimCarrier {
                 else -> record
             }
         } + carrier + (if (storage == null) emptyList() else listOf(UltraKernelPlan.PatchRecord(
-            "manager_claim:boot_init", storage.bootInitializerOffset.toLong(),
-            kernel.copyOfRange(storage.bootInitializerOffset, storage.bootInitializerOffset + 4),
-            buffer(4).putInt(UltraKernelA64.encodeB(storage.bootInitializerOffset.toLong(), bootAt.toLong())).array()))) +
+            "manager_claim:boot_init", bootInstructionOffset!!.toLong(),
+            kernel.copyOfRange(bootInstructionOffset, bootInstructionOffset + 4),
+            buffer(4).putInt(UltraKernelA64.encodeB(bootInstructionOffset.toLong(), bootAt.toLong())).array()))) +
             (if (bootCall == null) emptyList() else listOf(UltraKernelPlan.PatchRecord(
                 "manager_claim:boot_start", bootCall.toLong(), kernel.copyOfRange(bootCall, bootCall + 4),
                 buffer(4).putInt(UltraKernelA64.encodeBl(bootCall.toLong(), startAt.toLong())).array())))
@@ -365,14 +375,15 @@ internal object UltraKernelManagerClaimCarrier {
     private val MANAGEMENT_EXPORTS = setOf("msu_management_owner_invalidated", "msu_credential_replace_current")
 
     private fun requireBootInstruction(word: Int) {
-        // These native first instructions are PC independent. PAC runs after the
-        // wrapper restores SP, so its signing context and SCS are unchanged.
+        // Reviewed PC-independent native prologues. PAC remains at its original address;
+        // a moved B is separately re-encoded from its original instruction address.
         require(word in setOf(UltraKernelA64.NOP, 0xd503233f.toInt(), 0xd503237f.toInt(), 0xd503245f.toInt()) ||
             word and 0xffc003ff.toInt() == 0xd10003ff.toInt() ||
             word and 0xffc07fff.toInt() == 0xa9807bfd.toInt()) { "ULTRA_KERNEL_RESIDENT_BOOT_PROLOGUE" }
     }
 
-    private fun bootInitializer(at: Int, storage: UltraKernelResidentStorage.Candidate, native: Int): ByteArray {
+    private fun bootInitializer(at: Int, storage: UltraKernelResidentStorage.Candidate,
+                                nativeOffset: Int, native: Int): ByteArray {
         val a = UltraKernelAsm(at)
         a.emit(UltraKernelA64.stpPre(0, 1, 31, -2))
         a.emit(UltraKernelA64.encodeAdrp(a.here().toLong(), storage.slotOffset.toLong(), 0))
@@ -382,8 +393,9 @@ internal object UltraKernelManagerClaimCarrier {
         a.emit(UltraKernelA64.encodeMovImm(1, 0x5242534d, sf = 0))
         a.emit(0x889ffc01.toInt()) // stlr w1, [x0]: boot initialization precedes every request.
         a.emit(UltraKernelA64.ldpPost(0, 1, 31, 2))
-        a.emit(native)
-        a.bAbs(storage.bootInitializerOffset + 4)
+        a.emit(if (native and 0xfc000000.toInt() == 0x14000000)
+            UltraKernelA64.relocateB(native, nativeOffset.toLong(), a.here().toLong()) else native)
+        a.bAbs(nativeOffset + 4)
         return a.finish()
     }
 
@@ -649,8 +661,6 @@ internal object UltraKernelManagerClaimCarrier {
                     record("compressed_source:${sourceChunks.lastIndex}", at, bytes)
                     cursor += count
                 }
-                if (sourceChunks.size > 256) throw UltraKernelGenerateException(UltraKernelGenerateCodes.CAVE_UNAVAILABLE,
-                    "MANAGER_CLAIM:sourceChunks=${sourceChunks.size}")
                 if (sourceChunks.size * 8 > sourceTableBudget) {
                     sourceTableBudget = sourceChunks.size * 8
                     return@repeat

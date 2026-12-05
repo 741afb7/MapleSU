@@ -128,7 +128,7 @@ internal object UltraKernelCompressedSource {
     /** Invoked once after kernel_init_freeable. Calls are direct and use the target's verified ABI. */
     fun bootStart(at: Int, native: Int, start: Int, anchor: Int, table: Int, chunks: Int,
                   encodedBytes: Int, sourceBytes: Int, pageShift: Int, api: Api): ByteArray {
-        require(chunks in 1..256 && encodedBytes > 0 && sourceBytes in 4..1048576 && sourceBytes % 4 == 0 &&
+        require(chunks > 0 && encodedBytes > 0 && sourceBytes in 4..1048576 && sourceBytes % 4 == 0 &&
             pageShift in setOf(12, 14, 16)) { "ULTRA_KERNEL_COMPRESSED_SOURCE_BOOT_ARGUMENTS" }
         val a = UltraKernelAsm(at)
         // Fixed-width immediates keep reservation size independent of the final placement.

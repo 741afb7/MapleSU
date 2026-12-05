@@ -67,6 +67,12 @@ internal object UltraKernelA64 {
 
     fun encodeB(here: Long, target: Long): Int = encodeBranch(0x14000000, here, target)
 
+    /** Replay an unconditional native B at a new PC without changing its original target. */
+    fun relocateB(word: Int, original: Long, replay: Long): Int {
+        require(word and 0xFC000000.toInt() == 0x14000000) { "RELOCATE_NOT_B" }
+        return encodeB(replay, original + signExtend((word and 0x03FFFFFF).toLong(), 26) * 4)
+    }
+
     fun encodeBl(here: Long, target: Long): Int = encodeBranch(0x94000000.toInt(), here, target)
 
     private fun encodeBranch(opcode: Int, here: Long, target: Long): Int {
