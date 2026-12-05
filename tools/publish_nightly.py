@@ -141,8 +141,9 @@ def verify_apk(apk, version, build_tools):
     signer = 'apksigner.bat' if os.name == 'nt' else 'apksigner'
     signature = run(Path(build_tools, signer), 'verify', '--verbose', '--print-certs', apk)
     expected_hash = json.loads(Path('third_party/kernelsu/ksu-payload.json').read_text(encoding='utf-8-sig'))['identity']['expectedHash']
-    certificates = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)$', signature, re.M)
-    if certificates != [expected_hash]:
+    certificates = [match[1] for line in signature.splitlines() if
+                    (match := re.fullmatch(r'(?:Signer #\d+|V2 Signer:) certificate SHA-256 digest: ([0-9a-f]+)', line))]
+    if certificates != [expected_hash] or signature.splitlines().count('Number of signers: 1') != 1:
         raise ValueError('APK signing certificate does not match the production identity')
     return actual
 
@@ -159,7 +160,7 @@ def verify_remote(github, tag, files):
     return release
 
 
-def verify_packaged_inputs(apk, inputs, lock_path=Path('.github/release-inputs.json')):
+def verify_packaged_inputs(apk, inputs, lock_path=Path('.github/release-inputs.json'), strip_tool=None):
     lock = json.loads(Path(lock_path).read_text(encoding='utf-8-sig'))
     raw = Path(inputs).read_bytes()
     if len(raw) != lock['bytes'] or hashlib.sha256(raw).hexdigest() != lock['sha256']:
@@ -193,14 +194,29 @@ def verify_packaged_inputs(apk, inputs, lock_path=Path('.github/release-inputs.j
             raise ValueError('Packaged SDK build identity mismatch')
         retained = [name for name in selected.namelist() if name.startswith('normal/') and name.endswith('.so')
                     and not name.endswith(('/libmaplesu_ksu.so', '/libadbroot.so'))]
+        transforms = []
         for name in retained:
-            if actual.read('lib/' + name.removeprefix('normal/')) != selected.read(name):
+            expected = selected.read(name)
+            if name == 'normal/arm64-v8a/libmaplesu_l3_su.so':
+                if strip_tool is None:
+                    raise ValueError('The selected NDK strip tool is required for the L3 packaging transform')
+                with tempfile.TemporaryDirectory() as directory:
+                    original = Path(directory, 'original.so')
+                    stripped = Path(directory, 'stripped.so')
+                    original.write_bytes(expected)
+                    run(strip_tool, '--strip-unneeded', '-o', stripped, original)
+                    expected = stripped.read_bytes()
+                transforms.append(dict(path=name, transform='llvm-strip --strip-unneeded',
+                    inputSha256=hashlib.sha256(selected.read(name)).hexdigest(),
+                    packagedSha256=hashlib.sha256(expected).hexdigest()))
+            if actual.read('lib/' + name.removeprefix('normal/')) != expected:
                 raise ValueError('Retained Normal input mismatch: ' + name)
         return dict(inputArchiveSha256=lock['sha256'], inputMembers=len(selected.namelist()),
                     exactComponentAssets=len(assets), retainedNormalLibraries=len(retained),
                     sdkBuildId=sdk['sdkBuildId'], helperAndSuEmbedded=True,
                     backendSha256=backend['sha256'], componentAppVersion=sdk['appVersion'],
-                    componentVersionCode=sdk['versionCode'], deviceAccepted=False)
+                    componentVersionCode=sdk['versionCode'], normalPackagingTransforms=transforms,
+                    deviceAccepted=False)
 
 
 def publish(github, version, apk, directory):
@@ -281,7 +297,8 @@ def main():
             parser.error('publish requires --apk, --build-tools, --inputs and --output')
         value = json.loads(args.identity.read_text(encoding='utf-8'))
         verify_apk(args.apk, value, args.build_tools)
-        closure = verify_packaged_inputs(args.apk, args.inputs)
+        strip_tool = args.build_tools.parent.parent / 'ndk/26.1.10909125/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe'
+        closure = verify_packaged_inputs(args.apk, args.inputs, strip_tool=strip_tool)
         args.output.mkdir(parents=True, exist_ok=False)
         write_json(args.output / 'PACKAGED-INPUTS.json', closure)
         publish(GitHub(), value, args.apk, args.output)

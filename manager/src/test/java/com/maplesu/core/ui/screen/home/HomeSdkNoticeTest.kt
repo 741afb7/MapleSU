@@ -15,8 +15,9 @@ class HomeSdkNoticeTest {
     }
 
     @Test
-    fun sameVersionBuildUpdateDoesNotClaimANewVersion() {
-        assertNull(homeSdkVersionUpdate(UltraEnvUpgrade.Available("5.2.1", "5.2.1")))
+    fun sameVersionBuildUpdateKeepsTheExistingPolicyDecision() {
+        val available = UltraEnvUpgrade.Available("5.2.1", "5.2.1")
+        assertEquals(available, homeSdkVersionUpdate(available))
     }
 
     @Test

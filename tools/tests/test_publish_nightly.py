@@ -202,6 +202,22 @@ class NightlyPublicationTest(unittest.TestCase):
             self.assertEqual(github.download('nightly-fixture', 'app.apk', self.root), b'original-apk')
         self.assertTrue(any('/releases/assets/81' in item for item in call.call_args.args[0]))
 
+    def test_actual_v2_and_numbered_certificate_output(self):
+        digest = json.loads(Path('third_party/kernelsu/ksu-payload.json').read_text(encoding='utf-8-sig'))['identity']['expectedHash']
+        badging = f"package: name='dev.maplesu.manager' versionCode='{self.version['versionCode']}' versionName='{self.version['versionName']}'"
+        for label in ['V2 Signer:', 'Signer #1']:
+            with self.subTest(label=label), patch.object(nightly, 'run', side_effect=[
+                    badging, f'Verifies\r\nNumber of signers: 1\r\n{label} certificate SHA-256 digest: {digest}\r\n']):
+                self.assertEqual(nightly.verify_apk(self.apk, self.version, self.root)['versionCode'], '100800')
+
+    def test_v2_certificate_mismatch_and_multiple_signers_still_fail(self):
+        digest = json.loads(Path('third_party/kernelsu/ksu-payload.json').read_text(encoding='utf-8-sig'))['identity']['expectedHash']
+        badging = f"package: name='dev.maplesu.manager' versionCode='{self.version['versionCode']}' versionName='{self.version['versionName']}'"
+        for signature in [f'Number of signers: 1\nV2 Signer: certificate SHA-256 digest: {"0" * 64}',
+                          f'Number of signers: 2\nV2 Signer: certificate SHA-256 digest: {digest}']:
+            with self.subTest(signature=signature), patch.object(nightly, 'run', side_effect=[badging, signature]), self.assertRaises(ValueError):
+                nightly.verify_apk(self.apk, self.version, self.root)
+
 
 if __name__ == '__main__':
     unittest.main()

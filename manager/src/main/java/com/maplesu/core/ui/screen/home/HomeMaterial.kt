@@ -11,9 +11,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -415,9 +414,7 @@ internal fun MaterialStatusCard(
             contentColor = contentColor,
             shape = MaterialTheme.shapes.large,
         ) {
-            Column {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val cardMinHeight = if (ksuActive) homeStatusCardMinHeight(maxWidth, decorationPrefs.homeLargeCard) else 0.dp
+            Box(Modifier.defaultMinSize(minHeight = if (artwork != null) 112.dp else 0.dp)) {
             if (ksuActive) StatusThemeBackdrop(themeArt)
             if (artwork != null) {
                 StatusDecorationImage(
@@ -439,7 +436,6 @@ internal fun MaterialStatusCard(
             }
             if (artwork == null || !decorationPrefs.statusDecorationHideText || keepProtectedText) {
             ListItem(
-                modifier = Modifier.heightIn(min = cardMinHeight),
                 leadingContent = if (ksuActive && (themeArt.hideIcon || themeArt.file != null || artwork != null)) null else ({
                     Icon(statusIcon, contentDescription = statusTitle,
                         modifier = if (ksuActive) Modifier.testTag("home-status-default-check") else Modifier)
@@ -492,8 +488,7 @@ internal fun MaterialStatusCard(
                 },
             )
             } else {
-                Spacer(Modifier.fillMaxWidth().height(cardMinHeight))
-            }
+                Spacer(Modifier.fillMaxWidth().height(112.dp))
             }
             }
         }

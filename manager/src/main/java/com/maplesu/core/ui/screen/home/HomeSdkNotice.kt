@@ -24,6 +24,7 @@ import com.maplesu.core.ui.component.material.WarningCard as MaterialWarningCard
 import com.maplesu.core.ui.component.miuix.WarningCard as MiuixWarningCard
 import com.maplesu.core.ui.screen.settings.UltraEnvironmentInstallPanel
 import com.maplesu.core.ui.screen.settings.UltraEnvironmentUpdatePanel
+import com.maplesu.core.ui.screen.settings.ultraEnvironmentLabel
 import com.maplesu.core.ui.screen.settings.ultraUpdateConfirmMessage
 import dev.maplesu.manager.runtime.ultra.EnvVersion
 import dev.maplesu.manager.runtime.ultra.UltraEnvUpgrade
@@ -48,7 +49,7 @@ internal fun homeSdkVersionUpdate(
     val available = upgrade as? UltraEnvUpgrade.Available ?: return null
     val installed = EnvVersion.parse(available.from) ?: return null
     val bundled = EnvVersion.parse(available.to) ?: return null
-    return available.takeIf { bundled > installed }
+    return available.takeIf { bundled >= installed }
 }
 
 @Composable
@@ -80,8 +81,13 @@ internal fun rememberHomeSdkNotice(
     }
     if (available != null) {
         return HomeSdkNoticeState(
-            stringResource(if (required != null) R.string.home_sdk_upgrade_required
-                else R.string.home_sdk_update_notice, available.from, available.to),
+            when {
+                required != null -> stringResource(R.string.home_sdk_upgrade_required, available.from, available.to)
+                available.isBuildUpdate -> stringResource(
+                    R.string.ultra_env_build_update_available, ultraEnvironmentLabel(available.to),
+                )
+                else -> stringResource(R.string.home_sdk_update_notice, available.from, available.to)
+            },
             enabled = !panel.busy && !installation.busy,
             onClick = {
                 if (upgradeMessage != null) upgradeDialog.showConfirm(
