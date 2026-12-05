@@ -302,6 +302,11 @@ fun FlashScreen(flashIt: FlashIt, onBackEnabledChange: (Boolean) -> Unit) {
         canSaveBoot = canSaveBoot,
         canRestore = canRestore,
         directInstall = directInstall,
+        installFlow = when {
+            flashIt !is FlashIt.FlashBoot -> null
+            patchOnly -> FlashInstallFlow.PATCH
+            else -> FlashInstallFlow.DIRECT
+        },
         generatedOnDevice = (flashIt as? FlashIt.FlashBoot)?.generatedOnDevice == true,
         canQuery = canQuery,
         querying = querying,

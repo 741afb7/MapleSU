@@ -156,7 +156,7 @@ enum class FlashOutcome {
 }
 
 /**
- * S5 的三个**粗粒度**阶段。
+ * 安装和文件导出的粗粒度阶段。
  *
  * 由 [installBoot] 通过 `onStage` 上报，页面只渲染、不解析自由文本日志
  * （47 报告 R5：修补阶段以前只有中文 `onStdout`，不可判定、不可本地化）。
@@ -166,6 +166,9 @@ enum class InstallStage {
 
     /** 识别 release、选变体、构建候选、全部摘要校验。 */
     PATCHING,
+
+    /** 候选已生成，正在发布到公共下载目录。 */
+    EXPORTING,
 
     /** 事务 prepare → commit → 回读。 */
     WRITING,
@@ -1264,6 +1267,7 @@ private fun installStockTarget(
         return signing.finish(compatible, source).also { bootCandidate = it }
     }
     fun publish(candidate: InstallCandidateImage): String {
+        onStage(InstallStage.EXPORTING)
         if (!lenovoSigning.enabled && candidate.compatibilityImages.isEmpty())
             return dev.maplesu.manager.BootCandidatePublisher.publish(ksuApp, candidate.image, candidate.sha256)
         val images = linkedMapOf(candidate.partition to candidate.image).apply {

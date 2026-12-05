@@ -33,7 +33,7 @@ permissions:
 
 concurrency:
   group: manager-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   manager:
@@ -49,6 +49,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Set up Java 21
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
         with:
@@ -111,6 +112,18 @@ jobs:
             "-PmaplesuMingwBin=$env:MINGW_ROOT/ucrt64/bin" `
             --no-daemon --no-build-cache --no-configuration-cache --max-workers=2 --console=plain --stacktrace
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Freeze Beta Manager version
+        if: github.event_name == 'workflow_dispatch' && inputs.variant == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SELECTED_BRANCH: ${{ github.ref_name }}
+        run: |
+          if ($env:SELECTED_BRANCH -ne $env:DEFAULT_BRANCH) {
+            throw 'Signed release builds must run from the default branch.'
+          }
+          python tools/publish_nightly.py prepare --identity manager-version.json --github-env $env:GITHUB_ENV
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build and sign release Manager
         if: github.event_name == 'workflow_dispatch' && inputs.variant == 'release'
         env:
@@ -144,6 +157,25 @@ jobs:
             Write-Output '::endgroup::'
             Remove-Item -LiteralPath $env:MAPLE_RELEASE_STORE_FILE -Force -ErrorAction SilentlyContinue
           }
+      - name: Preserve signed Manager APK and source identity
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: MapleSU-${{ inputs.variant || 'debug' }}-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            manager/build/outputs/apk/**/*.apk
+            manager/build/outputs/mapping/release/mapping.txt
+            manager-version.json
+      - name: Publish verified Beta archive and update channel
+        if: github.event_name == 'workflow_dispatch' && inputs.variant == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $apks = @(Get-ChildItem -LiteralPath manager/build/outputs/apk/release -Filter '*.apk')
+          if ($apks.Count -ne 1) { throw 'Expected exactly one signed Manager APK.' }
+          $locked = Get-Content -LiteralPath .github/release-inputs.json -Raw | ConvertFrom-Json
+          python tools/publish_nightly.py publish --identity manager-version.json --apk $apks[0].FullName --inputs (Join-Path $env:RUNNER_TEMP $locked.asset) --build-tools "$env:ANDROID_HOME/build-tools/37.0.0" --output manager/build/nightly-publication
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Upload native logs on build failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -155,11 +187,11 @@ jobs:
             manager/build/jailbreakProviders/**/build.json
             manager/build/jailbreakProviders/**/build.log
             manager/build/jailbreakProviders/**/verify-build.txt
-      - name: Upload Manager APK and release mapping
+      - name: Preserve Nightly publication receipts
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.variant == 'release'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: MapleSU-${{ inputs.variant || 'debug' }}-${{ github.sha }}
-          if-no-files-found: error
+          name: MapleSU-nightly-publication-${{ github.sha }}
+          if-no-files-found: ignore
           path: |
-            manager/build/outputs/apk/**/*.apk
-            manager/build/outputs/mapping/release/mapping.txt
+            manager/build/nightly-publication/*.json

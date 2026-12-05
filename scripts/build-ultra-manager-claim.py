@@ -1126,10 +1126,10 @@ def verify_runtime_claim(full_path, runtime_path):
 def claim_release_version():
     source = ROOT / "manager/build.gradle.kts"
     version = source.read_text(encoding="utf-8-sig")
-    names = re.findall(r'^\s*versionName\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$', version, re.M)
-    codes = re.findall(r'^\s*versionCode\s*=\s*([0-9]+)\s*$', version, re.M)
+    names = re.findall(r'^val ultraComponentAppVersion = "([0-9]+\.[0-9]+\.[0-9]+)"$', version, re.M)
+    codes = re.findall(r'^val ultraComponentVersionCode = ([0-9]+)$', version, re.M)
     if len(names) != 1 or len(codes) != 1 or int(codes[0]) <= 0:
-        raise ValueError("Claim publication requires one exact Manager release version")
+        raise ValueError("Claim publication requires one exact component release version")
     return dict(appVersion=names[0], versionCode=int(codes[0]))
 
 

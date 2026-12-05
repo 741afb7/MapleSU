@@ -250,7 +250,8 @@ internal fun HomeManagerUpdateBannerMaterial(
     ) {
         val updateDialog = rememberConfirmDialog(onConfirm = { actions.onOpenUrl(newVersion.downloadUrl) })
         WarningCard(
-            message = stringResource(id = R.string.new_version_available, newVersion.versionCode),
+            message = stringResource(id = R.string.new_version_available,
+                newVersion.versionName.ifBlank { newVersion.versionCode.toString() }),
             level = WarningLevel.Warning,
             modifier = Modifier.testTag("home_manager_update_banner"),
         ) {

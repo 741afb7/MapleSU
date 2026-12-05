@@ -701,8 +701,16 @@ def verify(args, receipt):
             lines = [line for line in text.splitlines() if line.startswith('package:')]
             require(len(lines) == 1, 'APK_PACKAGE_IDENTITY_MISSING')
             values = dict(re.findall(r"\b(name|versionCode|versionName)='([^']*)'", lines[0]))
-            require(values == dict(name=pin['packageName'], versionName=release['appVersion'],
-                                   versionCode=str(release['versionCode'])), 'APK_PACKAGE_IDENTITY_MISMATCH')
+            manager_version = release
+            if args.manager_version is not None:
+                manager_version, version_record = load_bound_json(args.manager_version, 'MANAGER_VERSION_INPUT_CHANGED')
+                require(manager_version.get('channel') == 'nightly' and
+                        type(manager_version.get('versionCode')) is int and
+                        manager_version['versionCode'] > release['versionCode'], 'MANAGER_VERSION_IDENTITY')
+                receipt['managerVersion'] = version_record
+            require(values == dict(name=pin['packageName'],
+                                   versionName=manager_version.get('versionName', manager_version.get('appVersion')),
+                                   versionCode=str(manager_version['versionCode'])), 'APK_PACKAGE_IDENTITY_MISMATCH')
             receipt['package'] = values
         else:
             receipt['certificateSha256'] = certificate(text, pin['expectedHash'])
@@ -797,6 +805,8 @@ def verify(args, receipt):
     require(record(args.execution) == execution_record, 'RELEASE_EXECUTION_INPUT_CHANGED')
     require(record(sdk_release_path) == release_record, 'SDK_RELEASE_INPUT_CHANGED')
     require(record(pin_path) == pin_record, 'KSU_IDENTITY_MANIFEST_INPUT_CHANGED')
+    if args.manager_version is not None:
+        require(record(args.manager_version) == receipt['managerVersion'], 'MANAGER_VERSION_INPUT_CHANGED')
     if component_only:
         verify_component_package_unchanged(receipt['componentPackage'])
         verify_retained_claim_assets_unchanged(receipt['retainedClaimAssets'])
@@ -852,6 +862,7 @@ def verify_legacy_bridge_inputs(execution, bundle, bundle_sources_path, bundle_s
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=ROOT)
+    parser.add_argument('--manager-version', type=Path)
     for name in ('apk', 'execution', 'sdk', 'manager-build', 'build-tools',
                  'component-package-receipt', 'component-plan', 'component-assets'):
         parser.add_argument('--' + name, type=Path)

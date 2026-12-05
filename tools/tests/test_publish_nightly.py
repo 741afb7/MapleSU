@@ -1,0 +1,207 @@
+import importlib.util
+from datetime import datetime, timezone, timedelta
+import json
+import hashlib
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+import zipfile
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location('publish_nightly', Path(__file__).parents[1] / 'publish_nightly.py')
+nightly = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(nightly)
+SHA = '12345678' + 'a' * 32
+
+
+class FakeGitHub:
+    def __init__(self, corrupt=False):
+        self.releases = {}
+        self.events = []
+        self.corrupt = corrupt
+        self.tags = {}
+
+    def release(self, tag, optional=False):
+        value = self.releases.get(tag)
+        if value is None and not optional:
+            raise ValueError('Missing release')
+        return None if value is None else {key: item for key, item in value.items() if key != 'files'}
+
+    def current(self):
+        value = self.releases.get('update')
+        return None if value is None else json.loads(value['files']['update.json'])
+
+    def tag_sha(self, tag, optional=False):
+        return self.tags.get(tag)
+
+    def create_tag(self, tag, sha):
+        if tag in self.tags:
+            raise AssertionError('Tag overwrite')
+        self.tags[tag] = sha
+
+    def command(self, action, tag, *args):
+        self.events.append((action, tag))
+        if action == 'create':
+            self.releases[tag] = dict(id=len(self.releases)+1, draft='--draft' in args, prerelease='--prerelease' in args,
+                                     target_commitish=args[args.index('--target') + 1], assets=[], files={})
+        elif action == 'upload':
+            release = self.releases[tag]
+            for path in args:
+                if str(path).startswith('--'):
+                    continue
+                path = Path(path)
+                release['files'][path.name] = path.read_bytes()
+            release['assets'] = [dict(name=name) for name in release['files']]
+        elif action == 'edit':
+            self.releases[tag]['draft'] = False
+        else:
+            raise AssertionError(action)
+
+    def download(self, tag, name, directory):
+        self.events.append(('download', tag))
+        value = self.releases[tag]['files'][name]
+        return value + b'corrupted' if self.corrupt and name.endswith('.apk') else value
+
+
+class NightlyPublicationTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.apk = self.root / 'original.apk'
+        self.apk.write_bytes(b'signed-apk-fixture')
+        self.out = self.root / 'publication'
+        self.out.mkdir()
+        self.version = nightly.identity(SHA, 800, datetime(2026, 12, 5, tzinfo=timezone.utc))
+
+    def git(self, *args):
+        return '800' if args[1] == 'rev-list' else SHA
+
+    def test_version_uses_utc_and_commit_count(self):
+        actual = nightly.identity(SHA, 801, datetime(2026, 12, 6, 1, tzinfo=timezone(timedelta(hours=8))))
+        self.assertEqual(actual['versionName'], 'Beta-2026-12-05-12345678')
+        self.assertEqual(actual['releaseTag'], 'nightly-2026-12-05-12345678')
+        self.assertEqual(actual['versionCode'], 100801)
+        self.assertGreater(actual['versionCode'], 50201)
+
+    def test_invalid_source_count_and_android_overflow(self):
+        for sha, count in [('abc', 800), (SHA, 0), (SHA, 2_100_000_000)]:
+            with self.subTest(sha=sha, count=count), self.assertRaises(ValueError):
+                nightly.identity(sha, count, datetime.now(timezone.utc))
+
+    def test_channel_version_strictly_increases(self):
+        for code in [100800, 100801, '100799', True]:
+            with self.subTest(code=code), self.assertRaises(ValueError):
+                nightly.require_newer(dict(versionCode=code), self.version)
+        nightly.require_newer(dict(versionCode=100799), self.version)
+        nightly.require_newer(None, self.version)
+
+    def test_pointer_published_after_public_archive_readback(self):
+        github = FakeGitHub()
+        with patch.object(nightly, 'run', side_effect=self.git):
+            value = nightly.publish(github, self.version, self.apk, self.out)
+        self.assertEqual(github.current(), value)
+        self.assertEqual(github.events[-1], ('upload', 'update'))
+        tag = value['releaseTag']
+        self.assertEqual(github.events.count(('download', tag)), 4)
+        self.assertLess(github.events.index(('edit', tag)), github.events.index(('create', 'update')))
+        self.assertEqual(value['apk']['sizeBytes'], len(b'signed-apk-fixture'))
+        self.assertTrue(json.loads((self.out / 'PUBLICATION.json').read_text())['pointerReadback'])
+
+    def test_archive_readback_failure_never_updates_channel(self):
+        github = FakeGitHub(corrupt=True)
+        with patch.object(nightly, 'run', side_effect=self.git), self.assertRaises(ValueError):
+            nightly.publish(github, self.version, self.apk, self.out)
+        self.assertNotIn('update', github.releases)
+        self.assertTrue(github.releases[self.version['releaseTag']]['draft'])
+
+    def test_same_commit_rerun_never_replaces_archive(self):
+        github = FakeGitHub()
+        github.releases[self.version['releaseTag']] = dict(draft=True)
+        with patch.object(nightly, 'run', side_effect=self.git), self.assertRaises(ValueError):
+            nightly.publish(github, self.version, self.apk, self.out)
+        self.assertEqual(github.events, [])
+
+    def test_tampered_version_stops_before_any_publish(self):
+        github = FakeGitHub()
+        self.version['versionCode'] += 1
+        with patch.object(nightly, 'run', side_effect=self.git), self.assertRaises(ValueError):
+            nightly.publish(github, self.version, self.apk, self.out)
+        self.assertEqual(github.events, [])
+
+    def test_apk_metadata_failure_stops_before_signer(self):
+        with patch.object(nightly, 'run', return_value="package: name='dev.maplesu.manager' versionCode='50201' versionName='5.2.1'") as run:
+            with self.assertRaises(ValueError):
+                nightly.verify_apk(self.apk, self.version, self.root)
+        self.assertEqual(run.call_count, 1)
+
+    def test_wrong_actual_tag_stops_before_publication(self):
+        github = FakeGitHub()
+        original = github.tag_sha
+        github.tag_sha = lambda tag, optional=False: original(tag, optional) if optional else 'b' * 40
+        with patch.object(nightly, 'run', side_effect=self.git), self.assertRaises(ValueError):
+            nightly.publish(github, self.version, self.apk, self.out)
+        self.assertNotIn('update', github.releases)
+        self.assertTrue(github.releases[self.version['releaseTag']]['draft'])
+
+    def packaged_fixture(self, changed=False):
+        archive = self.root / 'inputs.zip'
+        lock = self.root / 'lock.json'
+        sdk = dict(appVersion='5.2.1', versionCode=50201, sdkBuildId='selected-sdk',
+                   environmentPolicyBoot=dict(backend=dict(size=7, sha256=hashlib.sha256(b'backend').hexdigest())))
+        claim = json.dumps(dict(appVersion='5.2.1', versionCode=50201)).encode()
+        assets = {'assets/ultra-manager-claim/manifest.json': claim,
+                  'assets/ultra-init-bridge/fixture.bin': b'original-component'}
+        with zipfile.ZipFile(archive, 'w') as output:
+            output.writestr('sdk/SDK-RELEASE.json', json.dumps(sdk))
+            output.writestr('sdk/helper/autorun_bootstrap', b'helper')
+            output.writestr('sdk/assets/su.bin', b'su-payload')
+            output.writestr('normal/arm64-v8a/libksud_ksu.so', b'normal-retained')
+            for name, raw in assets.items():
+                output.writestr(name, raw)
+        with zipfile.ZipFile(self.apk, 'w') as output:
+            for name, raw in assets.items():
+                output.writestr(name, raw + b'changed' if changed else raw)
+            output.writestr('lib/arm64-v8a/libmaplesu_policy_boot.so', b'backend')
+            output.writestr('lib/arm64-v8a/libmaplesu_ultra_bridge.so', b'helper|su-payload|selected-sdk')
+            output.writestr('lib/arm64-v8a/libksud_ksu.so', b'normal-retained')
+            output.writestr('classes.dex', b'selected-sdk')
+        nightly.write_json(lock, dict(bytes=archive.stat().st_size, sha256=hashlib.sha256(archive.read_bytes()).hexdigest()))
+        return archive, lock
+
+    def test_packaged_inputs_preserve_original_component_identity(self):
+        archive, lock = self.packaged_fixture()
+        value = nightly.verify_packaged_inputs(self.apk, archive, lock)
+        self.assertEqual(value['componentVersionCode'], 50201)
+        self.assertEqual(value['componentAppVersion'], '5.2.1')
+        self.assertEqual(value['exactComponentAssets'], 2)
+        self.assertEqual(value['retainedNormalLibraries'], 1)
+        self.assertFalse(value['deviceAccepted'])
+
+    def test_changed_component_bytes_stop_before_publication(self):
+        archive, lock = self.packaged_fixture(changed=True)
+        with self.assertRaisesRegex(ValueError, 'component bytes mismatch'):
+            nightly.verify_packaged_inputs(self.apk, archive, lock)
+
+    def test_draft_resolves_authenticated_exact_release_id(self):
+        draft = dict(id=42, tag_name='nightly-fixture', draft=True, assets=[])
+        github = nightly.GitHub()
+        failure = SimpleNamespace(returncode=1, stderr='gh: Not Found (HTTP 404)', stdout='')
+        with patch.object(nightly.subprocess, 'run', return_value=failure), patch.object(
+                nightly, 'run', side_effect=[json.dumps([[draft]]), json.dumps(draft), json.dumps(draft)]) as run:
+            self.assertEqual(github.release('nightly-fixture'), draft)
+            self.assertEqual(github.release('nightly-fixture'), draft)
+        self.assertEqual(github.draft_ids['nightly-fixture'], 42)
+        self.assertIn('/releases/42', run.call_args.args[-1])
+
+    def test_draft_asset_download_uses_exact_asset_id(self):
+        github = nightly.GitHub()
+        with patch.object(github, 'release', return_value=dict(assets=[dict(id=81, name='app.apk')])), patch.object(
+                nightly.subprocess, 'check_output', return_value=b'original-apk') as call:
+            self.assertEqual(github.download('nightly-fixture', 'app.apk', self.root), b'original-apk')
+        self.assertTrue(any('/releases/assets/81' in item for item in call.call_args.args[0]))
+
+
+if __name__ == '__main__':
+    unittest.main()

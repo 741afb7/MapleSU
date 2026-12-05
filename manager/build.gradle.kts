@@ -93,6 +93,21 @@ val ultraSdkIdentity = UltraSdkIdentity(
 // release 变体上；默认（不加该属性）与本改动之前完全一致。
 val acceptance = providers.gradleProperty("maplesuSdkAcceptanceRelease").orNull == "true"
 
+// Component publication identity remains independent of the Manager release channel.
+val ultraComponentAppVersion = "5.2.1"
+val ultraComponentVersionCode = 50201
+val managerVersionName = providers.gradleProperty("maplesuManagerVersionName").orNull
+val managerVersionCode = providers.gradleProperty("maplesuManagerVersionCode").orNull
+require((managerVersionName == null) == (managerVersionCode == null)) {
+    "Manager version name and code must be supplied together"
+}
+require(managerVersionName == null || managerVersionName.matches(Regex("Beta-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{8}"))) {
+    "Manager prerelease version must contain its UTC date and source commit"
+}
+val selectedManagerVersionCode = managerVersionCode?.toIntOrNull()
+require(managerVersionCode == null || selectedManagerVersionCode != null &&
+    selectedManagerVersionCode in 100001..2_100_000_000) { "Invalid Manager version code" }
+
 android {
     namespace = "com.maplesu.core"
     compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -105,8 +120,8 @@ android {
         applicationId = "dev.maplesu.manager"
         minSdk = 31
         targetSdk = 37
-        versionCode = 50201
-        versionName = "5.2.1"
+        versionCode = selectedManagerVersionCode ?: ultraComponentVersionCode
+        versionName = managerVersionName ?: ultraComponentAppVersion
         buildConfigField("boolean", "IS_PR_BUILD", "false")
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
@@ -117,6 +132,7 @@ android {
         }
         // Values describe the selected, verified source delivery.
         buildConfigField("String", "ULTRA_SDK_BUILD_ID", ultraSdkJavaString(ultraSdkIdentity.buildId))
+        buildConfigField("String", "ULTRA_SDK_APP_VERSION", ultraSdkJavaString(ultraComponentAppVersion))
         buildConfigField(
             "String", "ULTRA_SDK_UPSTREAM_VERSION", ultraSdkJavaString(ultraSdkIdentity.sdkVersion))
         buildConfigField("String", "ULTRA_SDK_VERSION", ultraSdkJavaString(ultraSdkIdentity.sdkVersion))
@@ -1007,8 +1023,8 @@ abstract class PackageUltraManagerClaim : DefaultTask() {
 }
 val ultraManagerClaimDirectory = providers.gradleProperty("maplesuUltraClaimDirectory").orNull
 val packageUltraManagerClaim = tasks.register<PackageUltraManagerClaim>("packageUltraManagerClaim") {
-    appVersion.set(android.defaultConfig.versionName!!)
-    releaseVersionCode.set(android.defaultConfig.versionCode!!)
+    appVersion.set(ultraComponentAppVersion)
+    releaseVersionCode.set(ultraComponentVersionCode)
     if (ultraManagerClaimDirectory != null) claimDirectory.set(rootProject.file(ultraManagerClaimDirectory))
     providers.gradleProperty("maplesuUltraClaimPublicationReceipt").orNull?.let {
         publicationReceipt.set(rootProject.file(it))

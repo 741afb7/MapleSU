@@ -72,4 +72,25 @@
     <string name="install_paired_boot_checking">正在解析所选镜像组…</string>
     <string name="install_paired_boot_ready">已解析 %1$s · 修补并保存</string>
     <string name="install_paired_boot_current">当前设备 boot · %1$s</string>
+    <!-- 安装与导出真实回调的阶段边界，不表示字节百分比。 -->
+    <string name="install_progress_step_prepare">准备安装</string>
+    <string name="install_progress_step_environment">更新运行环境</string>
+    <string name="install_progress_step_patch">构建修补镜像</string>
+    <string name="install_progress_step_write">写入分区</string>
+    <string name="install_progress_step_reboot">等待重启</string>
+    <string name="install_progress_step_read">读取镜像</string>
+    <string name="install_progress_step_export">导出镜像</string>
+    <string name="install_progress_step_existing">镜像已修补</string>
+    <string name="install_progress_step_counter">%1$d / %2$d</string>
+    <string name="install_progress_hint_prepare_direct">正在准备目标分区与原始镜像。</string>
+    <string name="install_progress_hint_prepare_environment">正在更新 MapleSU 运行环境。</string>
+    <string name="install_progress_hint_read">正在读取所选镜像，并核对大小与摘要。</string>
+    <string name="install_progress_hint_patch">正在匹配内核、生成补丁并校验镜像。</string>
+    <string name="install_progress_hint_write">正在提交事务、写入分区，并在完成后读回确认。</string>
+    <string name="install_progress_hint_reboot">已写入，重启设备后生效。</string>
+    <string name="install_progress_hint_export">正在把修补后的镜像保存到 Download。</string>
+    <string name="install_progress_hint_complete">修补后的镜像已保存。</string>
+    <string name="install_progress_hint_failed">操作停在当前阶段。</string>
+    <string name="install_progress_hint_waiting">正在等待所需的原始镜像。</string>
+    <string name="install_progress_hint_pending">正在等待本次操作的真实结果。</string>
 </resources>

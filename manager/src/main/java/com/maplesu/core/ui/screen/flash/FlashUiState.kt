@@ -43,6 +43,8 @@ data class FlashUiState(
     val canRestore: Boolean = false,
     /** 成功后只保留固定在底部的保存 Boot 与重启动作。 */
     val directInstall: Boolean = false,
+    /** 分阶段进度的入口；模块、还原和下载保持原有反馈。 */
+    val installFlow: FlashInstallFlow? = null,
     val showCloseAction: Boolean = false,
     val actionInProgress: Boolean = false,
     /** Recovery always queries the original task; it does not submit another installation. */

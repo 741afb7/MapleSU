@@ -45,7 +45,7 @@ class ClaimReleaseVersionTests(unittest.TestCase):
         self.env = dict(ROOT=self.root, Path=Path, re=re, gzip=gzip, lzma=lzma, hashlib=hashlib,
                         json=json, RAW_FAMILIES=RAW_FAMILIES)
         exec(CODE, self.env)
-        self.write_gradle('versionName = "5.2.1"\nversionCode = 50201\n')
+        self.write_gradle('val ultraComponentAppVersion = "5.2.1"\nval ultraComponentVersionCode = 50201\n')
 
     def write_gradle(self, text):
         path = self.root / "manager/build.gradle.kts"
@@ -102,26 +102,26 @@ class ClaimReleaseVersionTests(unittest.TestCase):
                          dict(appVersion="5.2.1", versionCode=50201))
 
     def test_version_changes_follow_gradle(self):
-        self.write_gradle('versionName = "5.3.4"\nversionCode = 50304\n')
+        self.write_gradle('val ultraComponentAppVersion = "5.3.4"\nval ultraComponentVersionCode = 50304\n')
         self.assertEqual(self.env["claim_release_version"](),
                          dict(appVersion="5.3.4", versionCode=50304))
 
     def test_version_accepts_utf8_bom(self):
-        self.write_gradle('\ufeffversionName = "5.2.1"\nversionCode = 50201\n')
+        self.write_gradle('\ufeffval ultraComponentAppVersion = "5.2.1"\nval ultraComponentVersionCode = 50201\n')
         self.assertEqual(self.env["claim_release_version"]()["versionCode"], 50201)
 
     def test_invalid_or_ambiguous_version_is_rejected(self):
-        for text in ('', 'versionName = "5.2.1"\n', 'versionCode = 50201\n',
-                'versionName = "5.2.1-beta"\nversionCode = 50201\n',
-                'versionName = "5.2.1"\nversionCode = 0\n',
-                'versionName = "5.2.1"\nversionCode = -1\n',
-                'versionName = "5.2.1"\nversionCode = 50201.5\n',
-                'versionName = "5.2.1"\nversionCode = "50201"\n',
-                'versionName = "5.2.1"\nversionName = "5.2.2"\nversionCode = 50201\n',
-                'versionName = "5.2.1"\nversionCode = 50201\nversionCode = 50202\n'):
+        for text in ('', 'val ultraComponentAppVersion = "5.2.1"\n', 'val ultraComponentVersionCode = 50201\n',
+                'val ultraComponentAppVersion = "5.2.1-beta"\nval ultraComponentVersionCode = 50201\n',
+                'val ultraComponentAppVersion = "5.2.1"\nval ultraComponentVersionCode = 0\n',
+                'val ultraComponentAppVersion = "5.2.1"\nval ultraComponentVersionCode = -1\n',
+                'val ultraComponentAppVersion = "5.2.1"\nval ultraComponentVersionCode = 50201.5\n',
+                'val ultraComponentAppVersion = "5.2.1"\nval ultraComponentVersionCode = "50201"\n',
+                'val ultraComponentAppVersion = "5.2.1"\nval ultraComponentAppVersion = "5.2.2"\nval ultraComponentVersionCode = 50201\n',
+                'val ultraComponentAppVersion = "5.2.1"\nval ultraComponentVersionCode = 50201\nval ultraComponentVersionCode = 50202\n'):
             with self.subTest(text=text):
                 self.write_gradle(text)
-                with self.assertRaisesRegex(ValueError, "one exact Manager release version"):
+                with self.assertRaisesRegex(ValueError, "one exact component release version"):
                     self.env["claim_release_version"]()
 
     def test_before_snapshot_hashes_actual_gradle_bytes(self):
@@ -134,7 +134,7 @@ class ClaimReleaseVersionTests(unittest.TestCase):
         env = self.snapshot_environment()
         env["before"] = self.snapshot(env)
         self.assertTrue(eval(compile(ast.Expression(body=UNCHANGED), str(ARGS.builder), "eval"), env))
-        self.write_gradle('versionName = "5.2.2"\nversionCode = 50202\n')
+        self.write_gradle('val ultraComponentAppVersion = "5.2.2"\nval ultraComponentVersionCode = 50202\n')
         self.assertFalse(eval(compile(ast.Expression(body=UNCHANGED), str(ARGS.builder), "eval"), env))
 
     def test_manifest_binds_version_inputs_and_support(self):
@@ -145,7 +145,7 @@ class ClaimReleaseVersionTests(unittest.TestCase):
         self.assertEqual(manifest["support"], support)
 
     def test_manifest_version_is_not_hardcoded(self):
-        self.write_gradle('versionName = "8.9.10"\nversionCode = 80910\n')
+        self.write_gradle('val ultraComponentAppVersion = "8.9.10"\nval ultraComponentVersionCode = 80910\n')
         manifest, _, _ = self.publish()
         self.assertEqual((manifest["appVersion"], manifest["versionCode"]), ("8.9.10", 80910))
 
@@ -202,8 +202,8 @@ class ClaimReleaseVersionTests(unittest.TestCase):
         self.assertEqual(json.loads(lzma.decompress(compressed))["support"], payload["support"])
 
     def test_invalid_version_does_not_publish_manifest(self):
-        self.write_gradle('versionName = "5.2.1"\nversionCode = 0\n')
-        with self.assertRaisesRegex(ValueError, "one exact Manager release version"):
+        self.write_gradle('val ultraComponentAppVersion = "5.2.1"\nval ultraComponentVersionCode = 0\n')
+        with self.assertRaisesRegex(ValueError, "one exact component release version"):
             self.publish()
         self.assertFalse((self.assets / "manifest.json").exists())
         self.assertFalse((self.out / "runtime-manifest-packaging.json").exists())

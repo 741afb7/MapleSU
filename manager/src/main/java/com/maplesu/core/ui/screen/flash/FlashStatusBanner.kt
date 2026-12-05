@@ -25,10 +25,12 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
  */
 @Composable
 internal fun FlashStatusBanner(state: FlashUiState, modifier: Modifier = Modifier) {
-    val stageText: String? = if (state.flashingStatus == FlashingStatus.FLASHING) {
+    // 分阶段入口由进度卡展示当前阶段。
+    val stageText: String? = if (state.flashingStatus == FlashingStatus.FLASHING && state.installFlow == null) {
         when (state.stage) {
             InstallStage.UPGRADING_ENVIRONMENT -> stringResource(R.string.ultra_env_update_running)
             InstallStage.PATCHING -> stringResource(R.string.install_boot_stage_patching)
+            InstallStage.EXPORTING -> stringResource(R.string.install_progress_step_export)
             InstallStage.WRITING -> stringResource(R.string.install_boot_stage_writing)
             InstallStage.AWAITING_REBOOT -> stringResource(R.string.install_boot_stage_awaiting_reboot)
             null -> null

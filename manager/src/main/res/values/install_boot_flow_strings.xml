@@ -78,4 +78,25 @@
     <string name="install_paired_boot_checking">Checking the selected image pair…</string>
     <string name="install_paired_boot_ready">Resolved for %1$s · patch and save</string>
     <string name="install_paired_boot_current">Current device boot · %1$s</string>
+    <!-- Stage boundaries from the installation and export callbacks, not byte percentages. -->
+    <string name="install_progress_step_prepare">Preparing installation</string>
+    <string name="install_progress_step_environment">Updating runtime</string>
+    <string name="install_progress_step_patch">Building patched image</string>
+    <string name="install_progress_step_write">Writing partition</string>
+    <string name="install_progress_step_reboot">Awaiting restart</string>
+    <string name="install_progress_step_read">Reading image</string>
+    <string name="install_progress_step_export">Exporting image</string>
+    <string name="install_progress_step_existing">Image already patched</string>
+    <string name="install_progress_step_counter">%1$d / %2$d</string>
+    <string name="install_progress_hint_prepare_direct">Preparing the target partition and original image.</string>
+    <string name="install_progress_hint_prepare_environment">Updating the MapleSU runtime.</string>
+    <string name="install_progress_hint_read">Reading the selected image and verifying its size and digest.</string>
+    <string name="install_progress_hint_patch">Matching the kernel, generating the patches and verifying the image.</string>
+    <string name="install_progress_hint_write">Committing the transaction, writing the partition and reading it back.</string>
+    <string name="install_progress_hint_reboot">Written. Restart the device to apply it.</string>
+    <string name="install_progress_hint_export">Saving the patched image to Download.</string>
+    <string name="install_progress_hint_complete">The patched image has been saved.</string>
+    <string name="install_progress_hint_failed">Stopped at this step.</string>
+    <string name="install_progress_hint_waiting">Waiting for the requested original images.</string>
+    <string name="install_progress_hint_pending">Waiting for the result of this operation.</string>
 </resources>

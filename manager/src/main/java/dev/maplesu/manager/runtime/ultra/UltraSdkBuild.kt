@@ -11,6 +11,6 @@ object UltraSdkBuild {
     const val SDK_SHA256 = BuildConfig.ULTRA_SDK_SHA256
     const val HELPER_SHA256 = BuildConfig.ULTRA_SDK_HELPER_SHA256
     const val HELPER_BUILD_ID = BuildConfig.ULTRA_SDK_HELPER_BUILD_ID
-    const val APP_VERSION = BuildConfig.VERSION_NAME
+    const val APP_VERSION = BuildConfig.ULTRA_SDK_APP_VERSION
     val known: Boolean get() = BUILD_ID != "unknown" && HELPER_SHA256.length == 64
 }

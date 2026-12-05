@@ -119,6 +119,7 @@ fun FlashScreenMiuix(
                 }
                 Spacer(Modifier.height(innerPadding.calculateTopPadding()))
                 FlashStatusBanner(state)
+                FlashProgressSection(state)
                 if (state.showLog) {
                     Text(
                         modifier = Modifier.padding(8.dp),
