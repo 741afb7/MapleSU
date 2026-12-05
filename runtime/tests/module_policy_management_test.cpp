@@ -3,6 +3,7 @@
 #include "module_err_def.h"
 #include "maplesu_sdk/maplesu_root.h"
 #include "maplesu_storage_private.h"
+#include "maplesu_root_private.h"
 #include <cassert>
 #include <cerrno>
 #include <cstdio>
@@ -18,11 +19,13 @@
 static const char* scenario;
 static pid_t session_process;
 static unsigned forks = 0;
+static unsigned admissions = 0;
 static bool interrupted = false;
 static unsigned requested = 1;
 static bool is(const char* value) { return strcmp(scenario, value) == 0; }
 
 namespace default_modules::module_root {
+RootTransitionResult current_root_transition() { return {}; }
 KModErr set_current_root(bool owner) {
     assert(owner == !is("helper_success"));
     if (is("root_error")) return KModErr::ERR_MODULE_ROOT_KEY;
@@ -31,7 +34,9 @@ KModErr set_current_root(bool owner) {
 }
 }
 namespace kernel_module {
-KModErr maplesu_request_worker_admission() { return is("admission_error") ? KModErr::ERR_MODULE_ROOT_KEY : KModErr::OK; }
+RequestManagementReply maplesu_request_management_reply() { return {}; }
+RequestOwnerFailureDiagnostic maplesu_request_owner_failure_diagnostic() noexcept { return {}; }
+KModErr maplesu_request_worker_admission() { ++admissions; return is("admission_error") ? KModErr::ERR_MODULE_ROOT_KEY : KModErr::OK; }
 uint64_t maplesu_request_auth_state() {
     if (is("invalid_auth")) return 0;
     if (is("exhausted_auth")) return UINT64_MAX;
@@ -147,12 +152,12 @@ int main(int argc, char** argv) {
     else if (is("wait_mismatch")) expected = "MODULE_POLICY_WAIT:";
     else if (is("child_signal")) expected = "MODULE_POLICY_CHILD_SIGNAL:" + std::to_string(SIGTERM);
     else if (is("child_exit")) expected = "MODULE_POLICY_CHILD_EXIT:17";
-    else if (is("root_error") || is("admission_error")) expected = "MODULE_POLICY_ROOT:" + std::to_string(static_cast<int64_t>(KModErr::ERR_MODULE_ROOT_KEY));
+    else if (is("root_error")) expected = "MODULE_POLICY_ROOT:" + std::to_string(static_cast<int64_t>(KModErr::ERR_MODULE_ROOT_KEY));
     else if (is("close_error")) expected = "MODULE_POLICY_CLOSE:" + std::to_string(static_cast<int64_t>(KModErr::ERR_MODULE_ROOT_KEY));
     else if (is("store_error") || is("store_close_error")) expected = "MODULE_POLICY_CONFIG_TEST";
     if (!expected.empty()) {
         const bool matches = is("wait_mismatch") ? strncmp(result.reason, expected.c_str(), expected.size()) == 0 : result.reason == expected;
-        if (!matches || result.error != ((is("root_error") || is("admission_error") || is("close_error")) ? static_cast<int64_t>(KModErr::ERR_MODULE_ROOT_KEY) : -1)) {
+        if (!matches || result.error != ((is("root_error") || is("close_error")) ? static_cast<int64_t>(KModErr::ERR_MODULE_ROOT_KEY) : -1)) {
             fprintf(stderr, "FAIL %s: error=%lld reason=%s expected=%s\n", scenario, static_cast<long long>(result.error), result.reason, expected.c_str());
             return 1;
         }
@@ -163,6 +168,7 @@ int main(int argc, char** argv) {
         assert(result.effective == 3 && result.capabilities == 42);
         assert(result.unverified_hide && result.can_try_unverified && result.hide_failed);
     }
-    assert(forks == ((is("invalid_auth") || is("exhausted_auth") || is("invalid_request") || is("pipe_error") || is("admission_error")) ? 0u : 1u));
+    assert(forks == ((is("invalid_auth") || is("exhausted_auth") || is("invalid_request") || is("pipe_error")) ? 0u : 1u));
+    assert(admissions == 0);
     printf("PASS module policy management %s\n", scenario);
 }

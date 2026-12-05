@@ -8,6 +8,7 @@ struct FailureDiagnostic {
     FailureStage stage = FailureStage::None;
     int64_t native_error = 0;
     int system_errno = 0;
+    kernel_module::RequestOwnerFailureDiagnostic owner_request{};
     uint32_t root_phase = 0;
     kernel_module::RequestManagementReply management{};
     bool close_attempted = false;

@@ -667,8 +667,7 @@ private:
     jmethodID update_ = nullptr, finish_ = nullptr, reset_ = nullptr;
 };
 
-OwnedJson owner_request_failure_json() noexcept {
-    const auto value = kernel_module::maplesu_request_owner_failure_diagnostic();
+OwnedJson owner_request_failure_json(const kernel_module::RequestOwnerFailureDiagnostic& value) noexcept {
     if (value.phase == kernel_module::RequestOwnerFailurePhase::None) return {};
     char code[32];
     std::snprintf(code, sizeof(code), "%lld", static_cast<long long>(value.code));
@@ -690,6 +689,10 @@ OwnedJson owner_request_failure_json() noexcept {
         !cJSON_AddBoolToObject(detail.get(), "completed", value.completed) ||
         !cJSON_AddBoolToObject(detail.get(), "identityMatches", value.identity_matches)) return {};
     return detail;
+}
+
+OwnedJson owner_request_failure_json() noexcept {
+    return owner_request_failure_json(kernel_module::maplesu_request_owner_failure_diagnostic());
 }
 
 // Every entry funnels through this guard: a C++ exception must never cross JNI, and a
@@ -2388,6 +2391,9 @@ Java_dev_maplesu_manager_runtime_ultra_bridge_NativeBridge_modulePolicySettings(
                 OwnedJson data(cJSON_CreateObject());
                 cJSON* diagnostic = data ? cJSON_AddObjectToObject(data.get(), "modulePolicyDiagnostic") : nullptr;
                 cJSON* management = diagnostic ? cJSON_AddObjectToObject(diagnostic, "lastManagement") : nullptr;
+                auto owner_request = owner_request_failure_json(value.owner_request);
+                if (diagnostic && owner_request)
+                    (void)attach_owned_json(diagnostic, "ownerRequest", owner_request.release());
                 const char* phase = default_modules::module_root::root_transition_phase_name(value.root_phase);
                 if (management &&
                     cJSON_AddStringToObject(diagnostic, "stage",

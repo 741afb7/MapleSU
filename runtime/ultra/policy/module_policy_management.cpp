@@ -27,6 +27,7 @@ FailureDiagnostic capture_failure(FailureStage stage, KModErr error, int system_
     diagnostic.stage = stage;
     diagnostic.native_error = static_cast<int64_t>(error);
     diagnostic.system_errno = system_errno;
+    diagnostic.owner_request = kernel_module::maplesu_request_owner_failure_diagnostic();
     diagnostic.management = kernel_module::maplesu_request_management_reply();
     diagnostic.root_phase = default_modules::module_root::root_transition_phase_code(
         default_modules::module_root::current_root_transition().phase);
@@ -78,15 +79,6 @@ Reply manage(int request) {
     const auto auth = kernel_module::maplesu_request_auth_state();
     if (!kernel_module::maplesu_request_auth_usable(auth) ||
         (request != -1 && request != 7 && !valid_mode(static_cast<unsigned>(request)))) return failed("INVALID", 0);
-    const auto admission = kernel_module::maplesu_request_worker_admission();
-    if (is_failed(admission)) {
-        const int saved_errno = errno;
-        const auto diagnostic = capture_failure(FailureStage::Admission, admission, saved_errno);
-        auto rejected = failed("ROOT", static_cast<int64_t>(admission));
-        rejected.error = static_cast<int64_t>(admission);
-        rejected.diagnostic = diagnostic;
-        return rejected;
-    }
     int pipes[2];
     if (pipe2(pipes, O_CLOEXEC)) return failed("PIPE", errno);
     pid_t pid = fork();
