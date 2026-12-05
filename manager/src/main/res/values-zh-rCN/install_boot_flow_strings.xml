@@ -63,6 +63,7 @@
     <!-- 修补日志（只在日志行里出现；结果页不展示） -->
     <string name="install_boot_generate_notice">本包没有 %1$s 的补丁集，正在本机现场生成（未上机验证）</string>
     <string name="install_boot_generate_failed">该内核的补丁集生成失败（%1$s）</string>
+    <string name="install_boot_non_stock_image">当前镜像非原厂镜像，请更换后重新修补（%1$s）</string>
     <string name="install_boot_saved_no_root">没有 boot 分区访问权限；已只生成修补镜像。</string>
     <string name="install_boot_saved_no_transaction">当前入口无法直接写入分区；已只生成修补镜像。</string>
     <string name="install_boot_saved_release_mismatch">该镜像对应内核 %1$s，而设备当前内核是 %2$s；已只生成修补镜像。</string>

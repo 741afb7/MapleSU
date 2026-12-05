@@ -64,6 +64,19 @@ class GitHub:
     def __init__(self):
         self.draft_ids = {}
 
+    def create_release(self, tag, sha, title, notes, draft=False):
+        value = json.loads(run('gh', 'api', f'repos/{REPOSITORY}/releases', '--method', 'POST',
+            '-f', f'tag_name={tag}', '-f', f'target_commitish={sha}', '-f', f'name={title}',
+            '-f', f'body={notes}', '-F', f'draft={str(draft).lower()}',
+            '-F', 'prerelease=true', '-f', 'make_latest=false'))
+        if (type(value.get('id')) is not int or value['id'] <= 0 or value.get('tag_name') != tag or
+                value.get('target_commitish') != sha or value.get('draft') is not draft or
+                value.get('prerelease') is not True):
+            raise ValueError('Created release identity or prerelease state mismatch')
+        # The create receipt identifies the draft even when tag/list reads omit it.
+        self.draft_ids[tag] = value['id']
+        return value
+
     def create_tag(self, tag, sha):
         run('gh', 'api', f'repos/{REPOSITORY}/git/refs', '--method', 'POST',
             '-f', f'ref=refs/tags/{tag}', '-f', f'sha={sha}')
@@ -243,10 +256,8 @@ def publish(github, version, apk, directory):
     write_json(Path(directory, 'TAG-INTENT.json'), dict(tag=tag, sha=sha, attemptedRequests=1))
     github.create_tag(tag, sha)
     write_json(Path(directory, 'TAG-READBACK.json'), dict(tag=tag, sha=github.tag_sha(tag)))
-    github.command('create', tag, '--verify-tag', '--target', sha, '--title', version['versionName'],
-                   '--notes', 'Manager Beta; device and kernel acceptance remain separately recorded.',
-                   '--draft', '--prerelease', '--latest=false')
-    write_json(Path(directory, 'ARCHIVE-CREATED.json'), github.release(tag))
+    write_json(Path(directory, 'ARCHIVE-CREATED.json'), github.create_release(tag, sha, version['versionName'],
+        'Manager Beta; device and kernel acceptance remain separately recorded.', draft=True))
     github.command('upload', tag, target, update)
     if github.tag_sha(tag) != sha:
         raise ValueError('Draft archive tag does not resolve to the source commit')
@@ -262,8 +273,7 @@ def publish(github, version, apk, directory):
     # This workflow is serialized without cancellation. Recheck immediately before moving the pointer.
     require_newer(github.current(), version)
     if github.release('update', optional=True) is None:
-        github.command('create', 'update', '--target', sha, '--title', 'Nightly updates',
-                       '--notes', 'Current Manager Beta manifest.', '--prerelease', '--latest=false')
+        github.create_release('update', sha, 'Nightly updates', 'Current Manager Beta manifest.')
     write_json(Path(directory, 'UPDATE-INTENT.json'), dict(releaseTag=tag,
         manifestSha256=hashlib.sha256(update.read_bytes()).hexdigest(), attemptedRequests=1))
     github.command('upload', 'update', update, '--clobber')

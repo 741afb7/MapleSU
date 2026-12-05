@@ -22,7 +22,6 @@ import dev.maplesu.manager.workmode.ModeRuntime
 import dev.maplesu.manager.workmode.ModeActivation
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.runtime.RootExec
-import dev.maplesu.manager.runtime.HookRootExecutor
 import dev.maplesu.manager.runtime.PageReadDeadline
 import dev.maplesu.manager.runtime.RootServiceBootstrap
 import dev.maplesu.manager.runtime.SuRootCandidates
@@ -423,7 +422,7 @@ internal object InstallerServiceClient {
     /** Used only by an explicit continue action for this exact persisted PREPARED task. */
     fun continueInstallation(context: Context, taskId: String): Bundle {
         dev.maplesu.manager.runtime.ultra.UltraEnvironmentUpgrade.invalidateObservation()
-        return withService(context, persistent = true) {
+        return withService(context, persistent = true, rootTarget = installTargetOf(context, taskId)) {
             val status = it.getBootInstall(taskId)
             check(status.getString("kind") != "NATIVE") { "INSTALLER_PATCH_INTERRUPTED" }
             check(status.getString("state") == "PREPARED") { "INSTALLER_TRANSACTION_NOT_PREPARED" }
@@ -437,7 +436,7 @@ internal object InstallerServiceClient {
             check(result?.ok == true) { result?.code ?: "INSTALLER_CANCELLATION_NOT_ALLOWED" }
             modeStatus(result.status, taskId).also { observeUltraTransaction(context, it) }
         }
-        return withService(context, persistent = true) {
+        return withService(context, persistent = true, rootTarget = installTargetOf(context, taskId)) {
             it.cancelBootInstall(taskId).also { result ->
                 check(result.getString("taskId") == taskId && result.getString("state") == "CANCELLED") {
                     "INSTALLER_SERVICE_RESPONSE_INVALID"
@@ -493,7 +492,7 @@ internal object InstallerServiceClient {
             modeStatus(restored?.status, taskId).apply {
                 if (restored?.ok == true) putString("state", "RESTORED")
             }
-        } else withService(context, persistent = true) { service ->
+        } else withService(context, persistent = true, rootTarget = installTargetOf(context, taskId)) { service ->
             service.restoreBootInstall(taskId)
         }
         observeUltraTransaction(context, result)
@@ -510,7 +509,7 @@ internal object InstallerServiceClient {
     fun rebootAfterInstallation(context: Context, taskId: String? = lastTaskId(context)): Boolean {
         if (taskId == null) return false
         if (modeTask(context, taskId)) return runBlocking(Dispatchers.IO) { modeFacade(context).reboot(taskId) }
-        return withService(context, persistent = true) { service ->
+        return withService(context, persistent = true, rootTarget = installTargetOf(context, taskId)) { service ->
             val status = service.getBootInstall(taskId)
             observeUltraTransaction(context, status)
             if (!status.getBoolean("rebootRequired")) false else service.rebootAfterBootInstall(taskId)
@@ -554,9 +553,11 @@ internal object InstallerServiceClient {
         try {
             installerServiceWaitNanos(20_000L, PageReadDeadline.currentNanos())
             val target = rootTarget ?: actionTarget.get()
-            val route = installerServiceLaunchRoute(ModeRuntime.active, target,
-                target == InstallTargetMode.ULTRA && HookRootExecutor.production(context).available(),
-                dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.usesUltraBackend(context))
+            // Explicit installation requests use SU directly; cached runtime observations
+            // cannot select or withhold the authority for this destination.
+            val route = if (target != null) InstallerServiceLaunchRoute.SHELL
+                else installerServiceLaunchRoute(ModeRuntime.active, null, false,
+                    dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.usesUltraBackend(context))
             val key = ServiceBindingKey(context.applicationContext, ModeRuntime.activation, persistent, target, route)
             return actionBindings.withBinding(key, { openService(context, persistent, route) }) { binder ->
                 phase = "IPC"
@@ -663,8 +664,13 @@ internal object InstallerServiceClient {
                     })
                 }
                 if (route == InstallerServiceLaunchRoute.SHELL) {
+                    add(RootServiceBootstrap.Candidate("hook") { script ->
+                        runBlocking(PageReadDeadline.context(5_000L)) {
+                            RootServiceBootstrap.Result(RootExec.executeHook(context, script))
+                        }
+                    })
                     add(RootServiceBootstrap.Candidate("installer-shell") { script ->
-                        InstallerRootSession.open(context).use { session ->
+                        InstallerRootSession.open(context, RootSource.EXPLICIT_SU).use { session ->
                             // Keep libsu's interactive shell alive for its own job receipt.
                             val result = session.execute("(\n$script\n)")
                             RootServiceBootstrap.Result(result.code, result.out.joinToString("\n"),

@@ -1,42 +1,27 @@
 package dev.maplesu.manager.installer
 
 import android.content.Context
-import dev.maplesu.manager.workmode.ModeRuntime
-import dev.maplesu.manager.workmode.service.ModeSwitchRootSession
-import dev.maplesu.manager.runtime.HookRootExecutor
-import dev.maplesu.manager.runtime.RootExec
 
-/** Called only after choosing an installation source, on an IO thread. */
+/** Actual SU read result; a failed slot discovery remains a failure with its original output. */
+internal class InstallerSourceReadFailure(
+    val command: String,
+    val exitCode: Int,
+    val output: String,
+    val stderr: String,
+) : IllegalStateException("INSTALLER_READ_FAILED: $command:exit=$exitCode")
+
+/** Called only when the execution needs to discover an unspecified installation target. */
 internal object StockInstallPreflight {
-    fun discoverTarget(context: Context, rootTarget: InstallTargetMode? = null): InstallerBootTarget {
-        if (usesHook(context, rootTarget)) {
-            val result = RootExec.executeHook(context, "/system/bin/getprop ro.boot.slot_suffix")
-            check(result.ok) { "INSTALLER_ROOT_UNAVAILABLE" }
-            val slot = InstallerSnapshotParser.slot(result.output.trim())
-            val nodes = RootExec.executeHook(context, InstallerBootTarget.discoveryCommand(slot))
-            check(nodes.ok) { "INSTALLER_BLOCK_DEVICE_REQUIRED" }
-            return InstallerBootTarget.fromOutput(slot, nodes.output)
+    @Suppress("UNUSED_PARAMETER")
+    fun discoverTarget(context: Context, rootTarget: InstallTargetMode? = null): InstallerBootTarget =
+        InstallerRootSession.open(context, RootSource.EXPLICIT_SU).use { session ->
+            fun read(command: String): String {
+                val result = session.execute(command)
+                if (!result.isSuccess) throw InstallerSourceReadFailure(command, result.code,
+                    result.out.joinToString("\n"), result.err.joinToString("\n"))
+                return result.out.joinToString("\n").trim()
+            }
+            val slot = InstallerSnapshotParser.slot(read("getprop ro.boot.slot_suffix"))
+            InstallerBootTarget.fromOutput(slot, read(InstallerBootTarget.discoveryCommand(slot)))
         }
-        if (ModeRuntime.active == null && !hasUltraIdentity(context)) {
-            return InstallerRootSession.open(context).use { it.discoverBootTarget() }
-        }
-        val session = ModeSwitchRootSession(context)
-        val ready = session.ensureReady()
-        check(ready.ok) { ready.code }
-        val result = session.execute("/system/bin/getprop ro.boot.slot_suffix")
-        check(result.ok) { result.detail.ifBlank { "INSTALLER_ROOT_UNAVAILABLE" } }
-        val slot = InstallerSnapshotParser.slot(result.output.trim())
-        val nodes = session.execute(InstallerBootTarget.discoveryCommand(slot))
-        check(nodes.ok) { "INSTALLER_BLOCK_DEVICE_REQUIRED" }
-        return InstallerBootTarget.fromOutput(slot, nodes.output)
-    }
-
-    private fun usesHook(context: Context, target: InstallTargetMode?): Boolean =
-        installerServiceLaunchRoute(ModeRuntime.active, target,
-            target == InstallTargetMode.ULTRA && HookRootExecutor.production(context).available(),
-            hasUltraIdentity(context)) ==
-            InstallerServiceLaunchRoute.HOOK
-
-    private fun hasUltraIdentity(context: Context): Boolean =
-        dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe.usesUltraBackend(context)
 }

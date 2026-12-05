@@ -6,14 +6,14 @@ import org.junit.Test
 
 class InstallerServiceLaunchPolicyTest {
     @Test
-    fun persistentUltraKeepsItsUltraRootChannelEvenWhenAHookExists() {
-        assertEquals(InstallerServiceLaunchRoute.ROOT_EXEC,
+    fun persistentUltraInstallationUsesItsStandardSuChannel() {
+        assertEquals(InstallerServiceLaunchRoute.SHELL,
             installerServiceLaunchRoute(WorkMode.LITE, InstallTargetMode.ULTRA, true, verifiedUltraIdentity = true))
     }
 
     @Test
-    fun cachedUltraWithoutVerifiedUltraUsesTheCurrentHookForAnExplicitInstall() {
-        assertEquals(InstallerServiceLaunchRoute.HOOK,
+    fun cachedUltraDoesNotChooseTheInstallationAuthority() {
+        assertEquals(InstallerServiceLaunchRoute.SHELL,
             installerServiceLaunchRoute(WorkMode.LITE, InstallTargetMode.ULTRA, true))
     }
 
@@ -24,8 +24,8 @@ class InstallerServiceLaunchPolicyTest {
     }
 
     @Test
-    fun existingKsuWithAnExplicitUltraHookUsesTheHook() {
-        assertEquals(InstallerServiceLaunchRoute.HOOK,
+    fun existingKsuInstallationKeepsItsGrantedSuChannel() {
+        assertEquals(InstallerServiceLaunchRoute.SHELL,
             installerServiceLaunchRoute(WorkMode.KSU, InstallTargetMode.ULTRA, true))
     }
 
@@ -42,20 +42,24 @@ class InstallerServiceLaunchPolicyTest {
     }
 
     @Test
-    fun anExplicitFirstUltraInstallCanUseTheHookBeforeModeActivation() {
-        assertEquals(InstallerServiceLaunchRoute.HOOK,
+    fun anExplicitFirstUltraInstallUsesSuBeforeModeActivation() {
+        assertEquals(InstallerServiceLaunchRoute.SHELL,
             installerServiceLaunchRoute(null, InstallTargetMode.ULTRA, true))
     }
 
     @Test
-    fun aVerifiedUltraIdentityWorksBeforeModeActivation() {
-        assertEquals(InstallerServiceLaunchRoute.ROOT_EXEC,
+    fun aVerifiedIdentityDoesNotGateExplicitInstallation() {
+        assertEquals(InstallerServiceLaunchRoute.SHELL,
             installerServiceLaunchRoute(null, InstallTargetMode.ULTRA, false, verifiedUltraIdentity = true))
     }
 
     @Test
-    fun aVerifiedUltraIdentityNeverFallsBackToTheTemporaryHook() {
-        assertEquals(InstallerServiceLaunchRoute.ROOT_EXEC,
+    fun aVerifiedIdentityDoesNotChooseTheInstallationTransport() {
+        assertEquals(InstallerServiceLaunchRoute.SHELL,
             installerServiceLaunchRoute(null, InstallTargetMode.ULTRA, true, verifiedUltraIdentity = true))
+    }
+    @Test fun ordinaryUltraManagementKeepsItsCurrentSdkRoute() {
+        assertEquals(InstallerServiceLaunchRoute.ROOT_EXEC,
+            installerServiceLaunchRoute(WorkMode.LITE, null, false, verifiedUltraIdentity = true))
     }
 }

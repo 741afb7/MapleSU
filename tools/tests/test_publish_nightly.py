@@ -40,6 +40,13 @@ class FakeGitHub:
             raise AssertionError('Tag overwrite')
         self.tags[tag] = sha
 
+    def create_release(self, tag, sha, title, notes, draft=False):
+        args = ['--target', sha, '--title', title, '--notes', notes, '--prerelease', '--latest=false']
+        if draft:
+            args.append('--draft')
+        self.command('create', tag, *args)
+        return self.release(tag)
+
     def command(self, action, tag, *args):
         self.events.append((action, tag))
         if action == 'create':
@@ -201,6 +208,53 @@ class NightlyPublicationTest(unittest.TestCase):
                 nightly.subprocess, 'check_output', return_value=b'original-apk') as call:
             self.assertEqual(github.download('nightly-fixture', 'app.apk', self.root), b'original-apk')
         self.assertTrue(any('/releases/assets/81' in item for item in call.call_args.args[0]))
+
+    def test_created_draft_uses_creation_id_without_tag_or_listing_reads(self):
+        draft = dict(id=42, tag_name='nightly-fixture', target_commitish=SHA,
+                     draft=True, prerelease=True, assets=[])
+        github = nightly.GitHub()
+        with patch.object(nightly, 'run', side_effect=[json.dumps(draft), json.dumps(draft)]) as run, patch.object(
+                nightly.subprocess, 'run', side_effect=AssertionError('No tag or list lookup after create')):
+            self.assertEqual(github.create_release('nightly-fixture', SHA, 'Fixture', 'Notes', draft=True), draft)
+            self.assertEqual(github.release('nightly-fixture'), draft)
+        self.assertEqual(github.draft_ids['nightly-fixture'], 42)
+        self.assertIn('/releases/42', run.call_args.args[2])
+        self.assertEqual(run.call_count, 2)
+
+    def test_created_release_mismatch_stops_without_caching_an_id(self):
+        valid = dict(id=42, tag_name='nightly-fixture', target_commitish=SHA,
+                     draft=True, prerelease=True, assets=[])
+        for changed in [dict(id=True), dict(id=0), dict(tag_name='other-tag'), dict(target_commitish='b' * 40),
+                        dict(draft=False), dict(prerelease=False)]:
+            with self.subTest(changed=changed):
+                github = nightly.GitHub()
+                with patch.object(nightly, 'run', return_value=json.dumps(dict(valid, **changed))) as run:
+                    with self.assertRaisesRegex(ValueError, 'Created release identity'):
+                        github.create_release('nightly-fixture', SHA, 'Fixture', 'Notes', draft=True)
+                self.assertEqual(github.draft_ids, {})
+                self.assertEqual(run.call_count, 1)
+
+    def test_created_pointer_receipt_keeps_typed_prerelease_flags(self):
+        release = dict(id=43, tag_name='update', target_commitish=SHA,
+                       draft=False, prerelease=True, assets=[])
+        github = nightly.GitHub()
+        with patch.object(nightly, 'run', return_value=json.dumps(release)) as run:
+            self.assertEqual(github.create_release('update', SHA, 'Nightly updates', 'Notes'), release)
+        self.assertEqual(github.draft_ids['update'], 43)
+        argv = run.call_args.args
+        self.assertIn(('-F', 'draft=false'), list(zip(argv, argv[1:])))
+        self.assertIn(('-F', 'prerelease=true'), list(zip(argv, argv[1:])))
+        self.assertIn(('-f', 'make_latest=false'), list(zip(argv, argv[1:])))
+
+    def test_create_receipt_loss_is_not_replayed(self):
+        github = nightly.GitHub()
+        for response in ['{broken-json', None]:
+            with self.subTest(response=response), patch.object(nightly, 'run', side_effect=(
+                    RuntimeError('create receipt missing') if response is None else [response])) as run:
+                with self.assertRaises((RuntimeError, json.JSONDecodeError)):
+                    github.create_release('nightly-fixture', SHA, 'Fixture', 'Notes', draft=True)
+            self.assertEqual(github.draft_ids, {})
+            self.assertEqual(run.call_count, 1)
 
     def test_actual_v2_and_numbered_certificate_output(self):
         digest = json.loads(Path('third_party/kernelsu/ksu-payload.json').read_text(encoding='utf-8-sig'))['identity']['expectedHash']

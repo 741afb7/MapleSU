@@ -63,13 +63,6 @@ internal fun InstallUltraStatusSection(state: InstallUiState,
     modifier: Modifier = Modifier) {
     if (state.targetMode != InstallTargetMode.ULTRA) return
     Column(modifier) {
-        if (state.installMethod == InstallMethod.DirectInstall) InstallTargetInfo(
-            title = stringResource(R.string.install_ultra_current_carrier),
-            summary = listOfNotNull(
-                state.observedCarrier ?: stringResource(R.string.install_ultra_carrier_unknown),
-                state.observedSlotSuffix?.takeIf { it.isNotEmpty() },
-            ).joinToString(" / "),
-        )
         if (state.hasInstallSource) state.ultraRoute.blocker?.let { reason ->
             InstallTargetInfo(title = stringResource(R.string.install_step_kernel_unavailable), summary = reason)
         }

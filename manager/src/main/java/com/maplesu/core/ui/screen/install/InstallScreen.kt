@@ -39,8 +39,6 @@ import com.maplesu.core.ui.security.HiddenStartupConfirm
 import com.maplesu.core.ui.util.LkmSelection
 import com.maplesu.core.ui.util.packagedKmiCatalog
 import dev.maplesu.manager.installer.InstallPartitionPolicy
-import dev.maplesu.manager.installer.InstallerServiceClient
-import dev.maplesu.manager.installer.rethrowInstallerCancellation
 import dev.maplesu.manager.installer.InstallPartition
 import dev.maplesu.manager.installer.LenovoSigningOptions
 import dev.maplesu.manager.installer.lenovoFingerprint
@@ -52,7 +50,6 @@ import dev.maplesu.manager.installer.UltraDirectInstallPolicy
 import dev.maplesu.manager.workmode.ui.WorkModeSwitchSession
 import dev.maplesu.manager.workmode.ModeRuntime
 import dev.maplesu.manager.workmode.detect.probes.EnvironmentCheckProduction
-import dev.maplesu.manager.runtime.ultra.UltraEnvironmentProbe
 import top.yukonga.miuix.kmp.basic.SnackbarHostState as MiuixSnackbarHostState
 
 /**
@@ -136,16 +133,12 @@ fun InstallScreen(
 
     // ── 步骤 ①：目标工作模式 + 目标分区 ────────────────────────────────────
     // 默认 Ultra（每次打开本页都是 Ultra：选择**不持久化**，避免"上次选过 Normal 就再也回不到
-    // 默认值"）。Normal 按实际分区和 KMI 选择；Ultra 更新保持已观测载体。
+    // 默认值"）。Normal 按实际分区和 KMI 选择；Ultra 按本次选择修补实际源镜像。
     var targetMode by rememberSaveable { mutableStateOf(initialTarget) }
     val ultraAction = UltraInstallAction.AUTOMATIC
     var storedPartition by rememberSaveable { mutableStateOf(InstallPartitionPolicy.NORMAL_DEFAULT) }
     var partitionTouched by rememberSaveable { mutableStateOf(false) }
     var imagePartition by remember { mutableStateOf<InstallPartition?>(null) }
-    var observedCarrier by remember { mutableStateOf<String?>(null) }
-    var observedSlotSuffix by remember { mutableStateOf<String?>(null) }
-    var availableCarriers by remember { mutableStateOf<Set<String>?>(null) }
-    var carrierLoading by remember { mutableStateOf(false) }
     // 事务进行中：选择器仍然可见但不可操作（`InstallTargetModePolicy` 是既有策略，纯函数）。
     val selectionsLocked = !InstallTargetModePolicy.selectable(
         installRunning = installInFlight,
@@ -160,7 +153,7 @@ fun InstallScreen(
     val partition = if (installMethod is InstallMethod.SelectFile && imagePartition != null) imagePartition!!
         else if (targetMode == InstallTargetMode.ULTRA) {
             if (partitionTouched) storedPartition
-            else InstallPartition.fromWire(observedCarrier) ?: InstallPartition.BOOT
+            else InstallPartition.BOOT
         }
         else if (partitionTouched) storedPartition
         else InstallPartitionPolicy.automaticNormal(null,
@@ -205,35 +198,6 @@ fun InstallScreen(
             // 返回手势/暂时离开不改变来源选择；操作仍由 pageResumed 限制。
             job.cancel()
         }
-    }
-    LaunchedEffect(context, pageResumed, installMethod, sourceRequest, installInFlight, targetMode) {
-        observedCarrier = null
-        observedSlotSuffix = null
-        availableCarriers = null
-        carrierLoading = false
-        if (!pageResumed || installInFlight || installMethod != InstallMethod.DirectInstall) return@LaunchedEffect
-        carrierLoading = true
-        val observed = withContext(Dispatchers.IO) {
-            try {
-                InstallerServiceClient.observeBootChain(context)
-            } catch (error: Exception) {
-                rethrowInstallerCancellation(error)
-                null
-            }
-        }
-        if (observed != null) {
-            observedSlotSuffix = observed.slotSuffix
-            availableCarriers = observed.partitions.keys
-            if (targetMode == InstallTargetMode.ULTRA) observedCarrier = withContext(Dispatchers.IO) {
-                try {
-                    InstallerServiceClient.installedCarrierPartition(context, observed)
-                } catch (error: Exception) {
-                    rethrowInstallerCancellation(error)
-                    null
-                }
-            }
-        }
-        carrierLoading = false
     }
     val selectFileTip = stringResource(id = R.string.install_select_image_summary)
 
@@ -317,8 +281,8 @@ fun InstallScreen(
         if (method == InstallMethod.DirectInstall && directInstallSuppressed) return@onInstall
         if (method == InstallMethod.DirectInstall && !existingRootConflictAccepted) return@onInstall
         if (targetMode == InstallTargetMode.ULTRA) {
-            val route = ultraInstallRoute(ultraAction, partition.wire, observedCarrier,
-                availableCarriers, method == InstallMethod.DirectInstall, null)
+            val route = ultraInstallRoute(ultraAction, partition.wire, null,
+                null, method == InstallMethod.DirectInstall, null)
             if (route.blocker != null) {
                 showMessage(route.blocker)
                 return@onInstall
@@ -339,7 +303,7 @@ fun InstallScreen(
         val mode = targetMode
         val selectedPartition = partition
         val requestedPartition = selectedPartition.wire
-        val resolvedAction = resolvedUltraInstallAction(ultraAction, requestedPartition, observedCarrier,
+        val resolvedAction = resolvedUltraInstallAction(ultraAction, requestedPartition, null,
             method == InstallMethod.DirectInstall)
         val signingSnapshot = signing
         if (signingSnapshot.enabled && method is InstallMethod.SelectFile &&
@@ -449,18 +413,14 @@ fun InstallScreen(
         partition = partition,
         partitionOptions = if (targetMode == InstallTargetMode.ULTRA) {
             if (installMethod is InstallMethod.SelectFile && imagePartition != null) listOf(imagePartition!!)
-            else InstallPartition.ALLOWED.filter { availableCarriers?.contains(it.wire) != false }
+            else InstallPartition.ALLOWED
         } else InstallPartitionPolicy.optionsFor(targetMode),
         targetSelectable = !selectionsLocked,
         normalDecision = normalDecision,
         migrationEntry = migrationEntry,
         managerInstalled = managerInstalled,
         directAccessReady = !directInstallSuppressed && pageResumed && existingRootConflictAccepted,
-        sourceUsesManagedRoot = ModeRuntime.active != null || UltraEnvironmentProbe.usesUltraBackend(context),
-        sourceLoading = carrierLoading,
-        observedCarrier = observedCarrier,
-        observedSlotSuffix = observedSlotSuffix,
-        availableCarriers = availableCarriers,
+        sourceUsesManagedRoot = ModeRuntime.active != null,
         restoreOriginalImage = restoreOriginalImage,
         originalManagers = originalManagers,
         originalManagerPackage = originalManagerPackage,

@@ -115,7 +115,10 @@ internal fun ultraGenerateFailureMessage(error: UltraKernelGenerateException): S
     } else {
         val detail = dev.maplesu.manager.runtime.ultra.UltraSdkLogging.redact(error.detail)
             .replace('\n', ' ').replace('\r', ' ').take(200)
-        ksuApp.getString(R.string.install_boot_generate_failed,
+        val message = if (error.code == UltraKernelGenerateCodes.SITE &&
+            error.detail == "HOOK_FRAME_UNSUPPORTED:do_execveat_common")
+            R.string.install_boot_non_stock_image else R.string.install_boot_generate_failed
+        ksuApp.getString(message,
             error.code + detail.takeIf { it.isNotBlank() }?.let { ":$it" }.orEmpty())
     }
 

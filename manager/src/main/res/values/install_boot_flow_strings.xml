@@ -69,6 +69,7 @@
     <!-- 修补日志（只在日志行里出现；结果页不展示） -->
     <string name="install_boot_generate_notice">No patch set ships for %1$s; generating one on this device (not booted yet)</string>
     <string name="install_boot_generate_failed">Could not generate a patch set for this kernel (%1$s)</string>
+    <string name="install_boot_non_stock_image">This is not a stock image. Replace it and patch again (%1$s)</string>
     <string name="install_boot_saved_no_root">No access to the boot partition; the patched image was saved only.</string>
     <string name="install_boot_saved_no_transaction">This entry cannot write a partition directly; the patched image was saved only.</string>
     <string name="install_boot_saved_release_mismatch">This image targets kernel %1$s but the running kernel is %2$s; the patched image was saved only.</string>

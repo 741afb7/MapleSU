@@ -55,6 +55,12 @@ public final class UltraInitBootProducerTest {
                 entry("TRAILER!!!", 0, new byte[0], crc), new byte[17]);
     }
     private static byte[] ascii(String text) { return text.getBytes(StandardCharsets.US_ASCII); }
+    private static RamdiskInspector.Entry retainedInit(byte[] cpio) {
+        var entries = RamdiskInspector.inspectRamdisk(cpio);
+        var saved = entries.entry(UltraInitRamdisk.ORIGINAL);
+        return saved.isSymbolicLink() && saved.sha256.equals(KernelIdentity.sha256(ascii("init.real")))
+                ? entries.entry("init.real") : saved;
+    }
     private static byte[] image(byte[] kernel, byte[] ramdisk) {
         int ramdiskAt = align(4096 + kernel.length), end = align(ramdiskAt + ramdisk.length);
         byte[] image = new byte[Math.max(end + 8192, 131072)];
@@ -726,7 +732,7 @@ public final class UltraInitBootProducerTest {
         var entries = RamdiskInspector.inspectRamdisk(cpio);
         check(entries.entry("init").sha256.equals(artifact.handoffSha256), "repatch installs selected handoff bytes");
         check(entries.entry(UltraInitRamdisk.BRIDGE).sha256.equals(artifact.bridgeSha256), "repatch installs selected bridge including changed SDK-call bytes");
-        check(entries.entry(UltraInitRamdisk.ORIGINAL).sha256.equals(originalInitHash), "repatch saves original Android or third-party init, not the previous handoff");
+        check(retainedInit(cpio).sha256.equals(originalInitHash), "repatch saves original Android or third-party init, not the previous handoff");
         check(entries.entry(UltraInitRamdisk.CREDENTIAL) == null, "cross-artifact keyless update never introduces a credential entry");
         check(Arrays.equals(namespace, UltraInitBootProducer.readDeploymentNamespace(image.toFile())), "cross-artifact update preserves deployment namespace");
     }
@@ -913,6 +919,72 @@ public final class UltraInitBootProducerTest {
                 ", recoveryRecord=" + recordBytes + ", container=8388608; rejected with complete recovery retained");
     }
 
+    private static void ksuCapacity(Path work) throws Exception {
+        var files = kmiBundle();
+        for (var file : files.entrySet()) Files.write(work.resolve(file.getKey()), file.getValue());
+        var artifact = UltraInitBootProducer.readArtifact(work.resolve("manifest.json").toFile())
+                .withDeploymentNamespace(namespaceRecord("DeploySpace123ab"));
+        byte[] androidInit = new byte[3 * 1024 * 1024], oldModule = new byte[512 * 1024];
+        new java.util.Random(93260).nextBytes(androidInit);
+        new java.util.Random(93261).nextBytes(oldModule);
+        byte[] cpio = join(entry("init", 0100755, ascii("old KSU shim"), false),
+                entry("init.real", 0100750, androidInit, false),
+                entry("kernelsu.ko", 0100600, oldModule, false),
+                entry("TRAILER!!!", 0, new byte[0], false));
+        byte[] encoded = KernelCompression.encode(cpio, "LZ4_LEGACY"), body = image(new byte[0], encoded);
+        byte[] baseline = Arrays.copyOf(body, 8 * 1024 * 1024);
+        ByteBuffer.wrap(baseline).put(body.length, ascii("AVB0"));
+        int footerAt = baseline.length - 64;
+        ByteBuffer footer = ByteBuffer.wrap(baseline).order(ByteOrder.BIG_ENDIAN);
+        footer.put(footerAt, ascii("AVBf")).putInt(footerAt + 4, 1).putLong(footerAt + 12, body.length)
+                .putLong(footerAt + 20, body.length).putLong(footerAt + 28, 256);
+        Path source = work.resolve("init_boot.img"), output = work.resolve("patched.img"),
+                restored = work.resolve("restored.img"), repeated = work.resolve("repeated.img");
+        Files.write(source, baseline);
+        var produced = UltraInitBootProducer.produce(source.toFile(), output.toFile(), artifact);
+        check(Files.size(output) == baseline.length, "KSU carrier fits the original eight MiB AVB container");
+        var layout = BootImageInspector.inspect(output.toFile());
+        byte[] installed = KernelCompression.decode(UltraInitBootProducer.component(output.toFile(), layout),
+                "LZ4_LEGACY", 16 * 1024 * 1024);
+        var actual = RamdiskInspector.inspectRamdisk(installed);
+        var saved = actual.entry(UltraInitRamdisk.ORIGINAL);
+        var real = actual.entry("init.real");
+        check(saved.isSymbolicLink() && saved.mode == 0120777 && saved.uid == 0 && saved.gid == 0 && saved.links == 1 &&
+                saved.sha256.equals(KernelIdentity.sha256(ascii("init.real"))), "KSU handoff uses one rooted relative symlink to init.real");
+        check(real.mode == 0100750 && real.sha256.equals(KernelIdentity.sha256(androidInit)), "original init.real mode and bytes retained");
+        check(Arrays.equals(cpio, RamdiskInspector.inspectRamdisk(cpio).entry("init.real").headerOffset,
+                RamdiskInspector.inspectRamdisk(cpio).entry("init.real").endOffset, installed, real.headerOffset, real.endOffset),
+                "complete init.real CPIO entry retained byte for byte");
+        check(actual.entry("kernelsu.ko").sha256.equals(KernelIdentity.sha256(oldModule)), "inert old module bytes retained");
+        check(actual.entries.stream().filter(item -> item.sha256.equals(real.sha256)).count() == 1,
+                "real Android init payload occurs in one CPIO entry");
+        Path root = Path.of("/"), beforeRename = root.resolve(UltraInitRamdisk.ORIGINAL).getParent().resolve("init.real").normalize(),
+                afterRename = root.resolve("init").getParent().resolve("init.real").normalize();
+        check(beforeRename.equals(afterRename) && afterRename.equals(root.resolve("init.real")),
+                "handoff rename preserves the relative symlink target in the root directory");
+        UltraInitBootProducer.restore(output.toFile(), restored.toFile());
+        check(Arrays.equals(baseline, Files.readAllBytes(restored)), "eight MiB KSU restores exact first input including old shim and AVB");
+        UltraInitBootProducer.produce(output.toFile(), repeated.toFile(), artifact);
+        check(Arrays.equals(Files.readAllBytes(output), Files.readAllBytes(repeated)), "KSU repatch remains byte idempotent");
+        check(Arrays.equals(baseline, Files.readAllBytes(source)), "KSU source bytes unchanged");
+        byte[] ordinary = stock(true, false), ordinaryEdited = UltraInitRamdisk.install(ordinary, handoff(), artifact.bridge);
+        check(retainedInit(ordinaryEdited).mode == RamdiskInspector.inspectRamdisk(ordinary).entry("init").mode &&
+                retainedInit(ordinaryEdited).sha256.equals(RamdiskInspector.inspectRamdisk(ordinary).entry("init").sha256),
+                "ordinary init copy path keeps its original type mode and bytes");
+        byte[] oldSymlink = join(entry("init", 0100755, ascii("old KSU shim"), false),
+                entry("init.real", 0120777, ascii("system/bin/init"), false),
+                entry("kernelsu.ko", 0100600, oldModule, false), entry("TRAILER!!!", 0, new byte[0], false));
+        var symlink = RamdiskInspector.inspectRamdisk(UltraInitRamdisk.install(oldSymlink, handoff(), artifact.bridge)).entry(UltraInitRamdisk.ORIGINAL);
+        check(symlink.isSymbolicLink() && symlink.sha256.equals(KernelIdentity.sha256(ascii("system/bin/init"))),
+                "preexisting KSU symlink keeps its original target");
+        byte[] looped = join(entry("init", 0100755, ascii("old KSU shim"), false),
+                entry("init.real", 0120777, ascii("system/../init"), false),
+                entry("kernelsu.ko", 0100600, oldModule, false), entry("TRAILER!!!", 0, new byte[0], false));
+        fails("ULTRA_INIT_CPIO_INIT_SYMLINK_LOOP", () -> UltraInitRamdisk.install(looped, handoff(), artifact.bridge));
+        System.out.println("8MiB KSU: originalRamdisk=" + encoded.length + ", installedRamdisk=" + produced.installedRamdiskBytes +
+                ", recoveryRecord=" + produced.recoveryRecordBytes + ", container=" + Files.size(output));
+    }
+
     private static void compactTemplate(Path work) throws Exception {
         var files = kmiBundle("6.6.1-fixture");
         byte[] bridge = files.get("bridge.ko"), handoff = handoff();
@@ -978,6 +1050,12 @@ public final class UltraInitBootProducerTest {
     public static void main(String[] args) throws Exception {
         Path work = Files.createTempDirectory("maplesu-init-producer-fixture-");
         try {
+            if (args.length == 1 && args[0].equals("ksu-capacity")) {
+                ksuCapacity(work);
+                kmiCapacity(Files.createDirectory(work.resolve("true-capacity-limit")), kmiBundle());
+                System.out.println("PASS " + checks + " KSU alias/capacity checks; production producer/recovery, no device execution");
+                return;
+            }
             if (args.length == 1 && args[0].equals("compact-template")) {
                 compactTemplate(work);
                 System.out.println("PASS " + checks + " compact template checks; production binding/carrier/recovery, no device execution");
@@ -1018,6 +1096,7 @@ public final class UltraInitBootProducerTest {
                 System.out.println("PASS " + checks + " historic decoder and keyless upgrade checks; no boot/bridge/SDK execution");
                 return;
             }
+            ksuCapacity(Files.createDirectory(work.resolve("ksu-capacity")));
             kmiComponent(Files.createDirectory(work.resolve("kmi-component")));
             artifactSidecars(Files.createDirectory(work.resolve("artifact-sidecars")));
             runtimeCredential(Files.createDirectory(work.resolve("runtime-credential")));
@@ -1083,7 +1162,7 @@ public final class UltraInitBootProducerTest {
                     entry("kernelsu.ko", 0100600, ascii("old module remains inert"), false),
                     entry("TRAILER!!!", 0, new byte[0], false));
             byte[] directMigration = UltraInitRamdisk.install(compatible, handoff(), artifact.bridge);
-            check(RamdiskInspector.inspectRamdisk(directMigration).entry(UltraInitRamdisk.ORIGINAL).sha256.equals(
+            check(retainedInit(directMigration).sha256.equals(
                     KernelIdentity.sha256(androidInit)), "KSU structural KeepInitReal needs no external shim or backup ticket");
             fails("ULTRA_INIT_CPIO_KSU_INIT_PROVENANCE_MISMATCH", () -> UltraInitRamdisk.install(
                     compatible, handoff(), artifact.bridge, KernelIdentity.sha256(ascii("another shim"))));
@@ -1092,8 +1171,8 @@ public final class UltraInitBootProducerTest {
             byte[] migrated = UltraInitRamdisk.install(compatible, handoff(), artifact.bridge, KernelIdentity.sha256(oldShim));
             var migration = RamdiskInspector.inspectRamdisk(migrated);
             check(migration.entry("init").sha256.equals(KernelIdentity.sha256(handoff())), "first hop is Ultra handoff");
-            check(migration.entry(UltraInitRamdisk.ORIGINAL).sha256.equals(KernelIdentity.sha256(androidInit)) &&
-                    migration.entry(UltraInitRamdisk.ORIGINAL).mode == 0100750, "handoff target is preserved Android init, not old shim");
+            check(retainedInit(migrated).sha256.equals(KernelIdentity.sha256(androidInit)) &&
+                    retainedInit(migrated).mode == 0100750, "handoff target is preserved Android init, not old shim");
             check(migration.entries.stream().noneMatch(item -> item.sha256.equals(KernelIdentity.sha256(oldShim))), "old shim has no active CPIO entry");
             check(migration.has("kernelsu.ko") && migration.has("init.real"), "old module/original stay inert");
             byte[] looped = join(entry("init", 0100755, oldShim, false),

@@ -81,7 +81,11 @@ final class UltraInitRamdisk {
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         append(out, cpio, 0, init.headerOffset);
-        byte[] renamed = rename(cpio, original, ORIGINAL);
+        // KSU already retains this file at /init.real. Both handoff paths stay in /,
+        // so a relative alias survives the atomic rename without duplicating its payload.
+        byte[] renamed = original != init && original.isRegularFile()
+                ? entry(ORIGINAL, 0120777, "init.real".getBytes(StandardCharsets.US_ASCII), original.crc)
+                : rename(cpio, original, ORIGINAL);
         append(out, renamed, 0, renamed.length);
         byte[] shim = entry("init", 0100755, handoff, init.crc);
         append(out, shim, 0, shim.length);
