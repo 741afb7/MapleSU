@@ -894,7 +894,12 @@ public final class UltraInitBootProducerTest {
                 .replace(KernelIdentity.sha256(files.get("bridge.ko")), KernelIdentity.sha256(bridge));
         Files.write(work.resolve("bridge.ko"), bridge); Files.write(work.resolve("handoff.bin"), files.get("handoff.bin"));
         Files.writeString(work.resolve("manifest.json"), json);
-        byte[] original = KernelCompression.encode(join(entry("bulk", 0100644, noise, false), stock(false, false)), "GZIP");
+        byte[] oldShim = new byte[4 * 1024 * 1024];
+        new java.util.Random(1730).nextBytes(oldShim);
+        byte[] original = KernelCompression.encode(join(entry("init", 0100755, oldShim, false),
+                entry("init.real", 0100750, ascii("retained Android init"), false),
+                entry("kernelsu.ko", 0100600, ascii("inert old module"), false),
+                entry("TRAILER!!!", 0, new byte[0], false)), "GZIP");
         byte[] body = image(new byte[0], original), baseline = Arrays.copyOf(body, 8 * 1024 * 1024);
         ByteBuffer.wrap(baseline).put(body.length, ascii("AVB0"));
         int footerAt = baseline.length - 64;

@@ -56,7 +56,8 @@ class InstallerPartitionService : RootService() {
         super.onDestroy()
     }
 
-    private fun receipts(userId: Int) = File("/data/user/$userId/$packageName/files/ultra-flash")
+    private fun receipts(userId: Int) = dev.maplesu.manager.compat.UltraStateStorage.flash(
+        File("/data/user/$userId/$packageName/files"))
     private fun prepareNormalUserland() {
         val result = ensureNormalBootUserland(File(applicationInfo.nativeLibraryDir), KsuFileCommandRunner(),
             onStdout = { android.util.Log.i("NormalBoot", it) },
@@ -66,8 +67,8 @@ class InstallerPartitionService : RootService() {
     }
     private fun retainedOriginals(userId: Int) = listOf(
         File("/data/user/$userId/$packageName/files/images/imported.img"),
-        File(receipts(userId), "boot-current.img"),
-    )
+    ) + dev.maplesu.manager.compat.UltraStateStorage.flashReceiptDirectories(receipts(userId))
+        .map { File(it, "boot-current.img") }
 
     override fun onBind(intent: Intent): IBinder = object : IInstallerService.Stub() {
         override fun observeBootChain(): Bundle {

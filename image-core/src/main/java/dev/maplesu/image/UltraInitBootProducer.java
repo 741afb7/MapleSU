@@ -285,8 +285,17 @@ public final class UltraInitBootProducer {
             File replacement = work.resolve("ramdisk.bin").toFile();
             Files.write(replacement.toPath(), encoded, StandardOpenOption.CREATE_NEW);
             File candidate = work.resolve("candidate.img").toFile();
-            BootImageRebuilder.Report rebuilt = BootImageRebuilder.rebuildRamdiskWithRecoveryFile(
-                    base, replacement, candidate, record, POLICY);
+            BootImageRebuilder.Report rebuilt;
+            try {
+                rebuilt = BootImageRebuilder.rebuildRamdiskWithRecoveryFile(base, replacement, candidate, record, POLICY);
+            } catch (BootImageRebuilder.ValidationException capacity) {
+                if (!"AVB_PARTITION_SIZE_LIMIT".equals(capacity.getMessage())) throw capacity;
+                byte[] delta = InitBootRecoveryDelta.encode(original, encoded);
+                if (delta == null) throw capacity;
+                record = work.resolve("delta-record.bin").toFile();
+                writeRecord(record, snapshot, original, encoded, delta);
+                rebuilt = BootImageRebuilder.rebuildRamdiskWithRecoveryFile(base, replacement, candidate, record, POLICY);
+            }
             if (rebuilt.image.kernelSize != layout.kernelSize || !rebuilt.equivalence.ok() ||
                     !Arrays.equals(encoded, component(candidate, rebuilt.image))) throw error("READBACK");
             // Exercise the exact recovery bytes before exposing a candidate to the caller.
@@ -382,17 +391,24 @@ public final class UltraInitBootProducer {
             if (input.size() < HEADER_BYTES + 32) throw error("RECOVERY_FORMAT");
             ByteBuffer header = ByteBuffer.wrap(BootImageRebuilder.read(input, 0, HEADER_BYTES)).order(ByteOrder.LITTLE_ENDIAN);
             header.position(8);
-            if (header.getInt() != 1 || header.getInt() != HEADER_BYTES) throw error("RECOVERY_VERSION");
+            int version = header.getInt();
+            if ((version != 1 && version != 2) || header.getInt() != HEADER_BYTES) throw error("RECOVERY_VERSION");
             long snapshotBytes = header.getLong(), originalBytes = header.getLong();
+            long storedBytes = input.size() - HEADER_BYTES - snapshotBytes - 32;
             if (snapshotBytes <= 0 || snapshotBytes > BootImageRecovery.MAX_SNAPSHOT_BYTES || originalBytes <= 0 ||
                     originalBytes > RamdiskInspector.MAX_COMPONENT_BYTES ||
-                    snapshotBytes + originalBytes != input.size() - HEADER_BYTES - 32) throw error("RECOVERY_SIZE");
+                    (version == 1 ? storedBytes != originalBytes : storedBytes <= 0 || storedBytes >= originalBytes))
+                throw error("RECOVERY_SIZE");
             byte[] installedHash = new byte[32]; header.get(installedHash);
-            if (!hex(installedHash).equals(KernelIdentity.sha256(component(image, layout))) ||
+            byte[] installed = version == 2 ? component(image, layout) : null;
+            if (!hex(installedHash).equals(KernelIdentity.sha256(installed == null ? component(image, layout) : installed)) ||
                     !hex(BootImageRebuilder.read(input, input.size() - 32, 32)).equals(
                             BootImageRebuilder.hash(input, 0, input.size() - 32))) throw error("RECOVERY_CHECKSUM");
             copyRange(input, HEADER_BYTES, snapshotBytes, work.resolve("snapshot.bin"));
-            copyRange(input, HEADER_BYTES + snapshotBytes, originalBytes, work.resolve("original.bin"));
+            if (version == 1) copyRange(input, HEADER_BYTES + snapshotBytes, originalBytes, work.resolve("original.bin"));
+            else Files.write(work.resolve("original.bin"), InitBootRecoveryDelta.decode(
+                    BootImageRebuilder.read(input, HEADER_BYTES + snapshotBytes, (int) storedBytes),
+                    installed, (int) originalBytes), StandardOpenOption.CREATE_NEW);
             BootImageRecovery.Snapshot snapshot = BootImageRecovery.read(work.resolve("snapshot.bin").toFile());
             if (snapshot.target != BootImageRecovery.Component.RAMDISK || snapshot.targetComponentBytes != originalBytes ||
                     !snapshot.targetComponentSha256.equals(hash(work.resolve("original.bin")))) throw error("RECOVERY_TARGET");
@@ -410,18 +426,23 @@ public final class UltraInitBootProducer {
     }
 
     private static void writeRecord(File file, File snapshot, byte[] original, byte[] installed) throws IOException {
+        writeRecord(file, snapshot, original, installed, null);
+    }
+
+    private static void writeRecord(File file, File snapshot, byte[] original, byte[] installed, byte[] delta) throws IOException {
         long snapshotSize = Files.size(snapshot.toPath());
-        if (HEADER_BYTES + snapshotSize + original.length + 32 > BootImageRebuilder.MAX_RECOVERY_FILE_BYTES)
+        byte[] stored = delta == null ? original : delta;
+        if (HEADER_BYTES + snapshotSize + stored.length + 32 > BootImageRebuilder.MAX_RECOVERY_FILE_BYTES)
             throw error("RECOVERY_SIZE");
         try (FileChannel out = FileChannel.open(file.toPath(), StandardOpenOption.CREATE_NEW,
                 StandardOpenOption.READ, StandardOpenOption.WRITE);
              FileChannel saved = FileChannel.open(snapshot.toPath(), StandardOpenOption.READ)) {
             ByteBuffer header = ByteBuffer.allocate(HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN);
-            header.put(MAGIC).putInt(1).putInt(HEADER_BYTES).putLong(snapshotSize).putLong(original.length)
+            header.put(MAGIC).putInt(delta == null ? 1 : 2).putInt(HEADER_BYTES).putLong(snapshotSize).putLong(original.length)
                     .put(unhex(KernelIdentity.sha256(installed)));
             header.flip(); BootImageRebuilder.write(out, header);
             BootImageRebuilder.copy(saved, 0, snapshotSize, out);
-            BootImageRebuilder.write(out, ByteBuffer.wrap(original));
+            BootImageRebuilder.write(out, ByteBuffer.wrap(stored));
             byte[] digest = unhex(BootImageRebuilder.hash(out, 0, out.position()));
             BootImageRebuilder.write(out, ByteBuffer.wrap(digest)); out.force(true);
         }

@@ -56,12 +56,24 @@ object UltraStateStorage {
         return target
     }
 
-    fun flash(root: File): File = file(root, "ultra-flash")
+    /** App output must not inherit a directory previously created by a root recovery reader. */
+    fun flash(root: File): File = File(root, "ultra-flash-app").also {
+        if (Files.isSymbolicLink(it.toPath())) throw IOException("MAPLESU_STATE_INPUT_LINK")
+    }
+
+    /** Historical receipts remain available in place; reading them never moves root-owned data. */
+    fun flashReceiptDirectories(directory: File): List<File> {
+        val parent = directory.parentFile
+        val inputs = if (directory.name == "ultra-flash-app" && parent != null)
+            listOf(directory, File(parent, "ultra-flash"), File(parent, StoredInputs.FLASH_DIRECTORY))
+        else listOf(directory)
+        return inputs.filterNot { Files.isSymbolicLink(it.toPath()) }
+    }
 
     @Synchronized
     fun file(root: File, name: String): File {
+        if (name == "ultra-flash") return flash(root)
         val input = when (name) {
-            "ultra-flash" -> StoredInputs.FLASH_DIRECTORY
             "ultra-operations.jsonl" -> StoredInputs.OPERATIONS_FILE
             "ultra-module-evidence.jsonl" -> StoredInputs.MODULE_EVIDENCE_FILE
             else -> return File(root, name)

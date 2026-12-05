@@ -124,17 +124,20 @@ internal class UltraKernelOriginalRecovery(private val assets: UltraKernelAssetS
     fun retainPreviouslySignedCandidate(signed: File, receiptsDirectory: File): Boolean = runCatching {
         if (!signed.isFile || signed.length() !in 1..UltraKernelCatalog.MAX_IMAGE_BYTES) return false
         val signedSha = UltraKernelSpec.sha256(signed)
-        val existing = File(receiptsDirectory, "signed-candidates/$signedSha/binding.json")
-        if (existing.exists() && readSignedReceipt(existing, signed, signedSha) != null) return true
-        val candidates = receiptsDirectory.listFiles { file ->
+        val directories = dev.maplesu.manager.compat.UltraStateStorage.flashReceiptDirectories(receiptsDirectory)
+        if (directories.any { directory ->
+            val existing = File(directory, "signed-candidates/$signedSha/binding.json")
+            existing.exists() && readSignedReceipt(existing, signed, signedSha) != null
+        }) return matchingReceipt(signed, receiptsDirectory, generatedOnly = false) != null
+        val candidates = directories.flatMap { directory -> directory.listFiles { file ->
             file.isFile && file.name.startsWith("candidate-") && file.name.endsWith(".json")
-        }.orEmpty().mapNotNull { record ->
+        }.orEmpty().toList() }.mapNotNull { record ->
             runCatching {
                 if (record.length() !in 1..65_536) return@runCatching null
                 val json = Json.parseToJsonElement(record.readText()) as? JsonObject ?: return@runCatching null
                 val kernelSha = (json["patchedKernelSha256"] as? JsonPrimitive)?.contentOrNull
                     ?.takeIf(SHA256::matches) ?: return@runCatching null
-                val image = File(receiptsDirectory, "${record.name.removeSuffix(".json")}-${kernelSha.take(12)}.img")
+                val image = File(record.parentFile, "${record.name.removeSuffix(".json")}-${kernelSha.take(12)}.img")
                 val receipt = readReceipt(record, image, UltraKernelSpec.sha256(image)) ?: return@runCatching null
                 if (originalKernel(decode(image, BootImageInspector.inspect(image)), receipt) == null ||
                     !sameSignedPayload(image, signed)) return@runCatching null
@@ -272,7 +275,7 @@ internal class UltraKernelOriginalRecovery(private val assets: UltraKernelAssetS
             return reverseEmbedded(currentBoot, pristine.kernel, output, Source.ARCHIVED_KERNEL_REVERSE, pristine.deploymentNamespace)
         }
         if (generatedOnly) exactEmbedded(currentBoot, output)?.let { return it }
-        if (generatedOnly) embeddedKernel(currentBoot, output)?.let { pristine ->
+        if (generatedOnly) embeddedKernel(currentBoot)?.let { pristine ->
             return reverseEmbedded(currentBoot, pristine.kernel, output, deploymentNamespace = pristine.deploymentNamespace)
         }
         val pinned = if (generatedOnly) null else runCatching { pinnedReceipt(currentBoot, output) }.getOrNull()
@@ -280,7 +283,11 @@ internal class UltraKernelOriginalRecovery(private val assets: UltraKernelAssetS
         val originalReceipts = listOfNotNull(pinned, receipt)
         if (originalReceipts.isEmpty()) return null
         if (!output.isDirectory && !output.mkdirs()) throw IOException("ULTRA_KERNEL_RECOVERY_OUTPUT_CREATE_FAILED:$output")
-        originals.forEachIndexed { index, original ->
+        val retainedOriginals = originals + dev.maplesu.manager.compat.UltraStateStorage
+            .flashReceiptDirectories(receiptsDirectory).flatMap { directory ->
+                listOf(File(directory, "boot-current.img"), File(directory, "base-stock.img"))
+            }
+        retainedOriginals.distinct().forEachIndexed { index, original ->
             val originalReceipt = originalReceipts.firstOrNull { candidate ->
                 runCatching { proveOriginal(original, candidate, File(output, "local-proof-$index")) }
                     .getOrElse { error ->
@@ -316,7 +323,7 @@ internal class UltraKernelOriginalRecovery(private val assets: UltraKernelAssetS
 
     fun generatedKernelWithDeployment(currentBoot: File, receiptsDirectory: File): RecoveredKernel? {
         archivedKernel(currentBoot)?.let { return it }
-        embeddedKernel(currentBoot, receiptsDirectory)?.let { return it }
+        embeddedKernel(currentBoot)?.let { return it }
         return runCatching {
             val receipt = matchingReceipt(currentBoot, receiptsDirectory, generatedOnly = true)
                 ?: pinnedReceipt(currentBoot, receiptsDirectory) ?: return null
@@ -332,10 +339,9 @@ internal class UltraKernelOriginalRecovery(private val assets: UltraKernelAssetS
     /** A complete archived identity proves a legacy image, not an unknown current executor. */
     fun archivedKernelUpdateRequired(currentBoot: File): Boolean = archivedKernel(currentBoot) != null
 
-    private fun embeddedKernel(currentBoot: File, workspace: File): RecoveredKernel? {
+    private fun embeddedKernel(currentBoot: File): RecoveredKernel? {
         if (!currentBoot.isFile || currentBoot.length() !in 1..UltraKernelCatalog.MAX_IMAGE_BYTES) return null
-        check(workspace.isDirectory || workspace.mkdirs()) { "ULTRA_KERNEL_RECOVERY_OUTPUT_CREATE_FAILED" }
-        val directory = Files.createTempDirectory(workspace.toPath(), "recovery-read-").toFile()
+        val directory = Files.createTempDirectory("maplesu-recovery-read-").toFile()
         val record = File(directory, "record.bin")
         try {
             if (!BootImageRebuilder.extractRecoveryRecord(currentBoot, record,
@@ -470,6 +476,18 @@ internal class UltraKernelOriginalRecovery(private val assets: UltraKernelAssetS
 
     private fun matchingReceipt(currentBoot: File, receiptsDirectory: File, generatedOnly: Boolean): Receipt? {
         if (!currentBoot.isFile || currentBoot.length() !in 1..UltraKernelCatalog.MAX_IMAGE_BYTES) return null
+        var selected: Receipt? = null
+        for (directory in dev.maplesu.manager.compat.UltraStateStorage.flashReceiptDirectories(receiptsDirectory)) {
+            val matching = matchingReceipts(currentBoot, directory, generatedOnly)
+            if (matching.size > 1) return null
+            val receipt = matching.singleOrNull() ?: continue
+            if (selected != null && pinnedRecord(selected) != pinnedRecord(receipt)) return null
+            if (selected == null) selected = receipt
+        }
+        return selected
+    }
+
+    private fun matchingReceipts(currentBoot: File, receiptsDirectory: File, generatedOnly: Boolean): List<Receipt> {
         val receipts = receiptsDirectory.listFiles { file ->
             file.isFile && file.name.startsWith(if (generatedOnly) "candidate-generated-" else "candidate-") &&
                 file.name.endsWith(".json")
@@ -481,8 +499,7 @@ internal class UltraKernelOriginalRecovery(private val assets: UltraKernelAssetS
             readSignedReceipt(File(receiptsDirectory, "signed-candidates/$currentSha/binding.json"), currentBoot, currentSha)
                 ?.takeIf { !generatedOnly || it.asset.id.startsWith("generated-") }
         }.getOrNull())
-        if (matching.size != 1) return null
-        return matching.single()
+        return matching
     }
 
     private fun reverse(currentBoot: File, receipt: Receipt, output: File, source: Source,
