@@ -894,6 +894,7 @@
     "CONFIG_ZSWAP": "n"
   },
   "equivalentConfigs": [],
+  "payloadVariants": [],
   "functions": [
     {
       "name": "___ratelimit",
@@ -1252,6 +1253,7 @@
       ]
     }
   ],
+  "declarationConfigs": [],
   "dataImports": [
     "dynamic_scs_enabled",
     "init_task",
@@ -1264,22 +1266,22 @@
     "selinux_state"
   ],
   "inputSha256": {
-    "policy-view.so": "bfbe02fbcf1151b0cc4a453756c1eff764c91bf7669cc4e54970ab4f5fa2fc3f",
+    "policy-view.so": "fb027fc61ea6f470fa7dddbab0d7bbc539512642538596d7fb682037751c6258",
     "vmlinux.btf": "36aa83ee2304df5577abf19354c9b5e83223fdefdb9726af3c238823b0d6c7e1",
-    "target.config": "ab3963438929b31f86c5a621d3cc2a00adc28fd8c2954c896033cea668db40ed",
-    "target-identity.json": "fb74ecf7666f8720df4dce34373767e9022dea6299482baf4dcc0f12332240a9",
+    "target.config": "bd0488610530ac721df8cd6efa4d9199bb1ddcc7f3eb6df59005f01db1d561ce",
+    "target-identity.json": "92eb2838a3847789d20d663c03daa7ffa975be525c9d9c286227afbf19b3dcbd",
     "compiled-layout.json": "04ebfbad5033260404f4ae74b5baca85312d5bf39f7c511d2bdf2d134c9f510d",
-    ".policy_view.o.cmd": "77d578d9c3ac6b15e3892caac29ccb66ac0e863d9747d727523a25a7747fdc81",
-    ".ksu_context.o.cmd": "c043bb2feb7f5629e142161d1e4512905fa9e67ebd7d621982130fc51229e58a",
-    ".ksu_sid.o.cmd": "5bdbb4d04341d351de5e06fb1f270e7ed4b717a9e4ecda3d59e385790e93442a",
-    ".ksu_queries.o.cmd": "7f9238fe3c4d62cc1b93074e07c3c3b87f1d46344a704fdbc0c6d960c7e51460",
-    ".ksu_setprocattr.o.cmd": "033a853b88dc6236e0feee5aab94984cffc1d0d01f4601fc844fe93ea51bf83d",
-    ".ksu_av.o.cmd": "d300690401b55b2c18885ecaad935801f697c7aa50cbf9b6789e6346d7747803",
-    ".policy_status.o.cmd": "a84d2f026521cacf56d26480a2a03fa368e4720a8eac6da6cab5e73da1299161",
-    ".policy_notifications.o.cmd": "01cfdcf514e6cbcb4af886a4ec8e3778d0c998f4a615eaaf5a1417f49c89bc0a",
-    ".policy_reload.o.cmd": "17d4e018d98c8131e65efd334a1c8e6d24f195d3fab489ad220a463db5e375b7",
-    ".policy_cred_status.o.cmd": "6320c8bac937999f2b51b59490ed0c84d13bd2df618309daacae8028fde6c358",
-    ".policy_dynamic_layout.o.cmd": "dab4b6acb7f81cfc56fee4a7a4fbe884b308e69eda40cfb6a55d0d55db9f8c86",
-    ".policy_entry.o.cmd": "241eb257d723a62fa6036096e5293f932db832cbed4b7f24b4fef588c3c227de"
+    ".policy_view.o.cmd": "7d96de90abd04bd452eff2597d96c9462c18f1d5734932ce8c7cd0aa1a1f61d0",
+    ".ksu_context.o.cmd": "0ba2184ee23ce6ccbacf55ab1c185be84e09fb1f40be980ece8aa0d3043c6911",
+    ".ksu_sid.o.cmd": "3dd545c8289a015352434c72bfb841a5887c3b4bc4dc0482d4185224b16b1e40",
+    ".ksu_queries.o.cmd": "1f8b0f3314c8648c673844888ef3aa5b068f9fd926cfe47544b6d982e0fba587",
+    ".ksu_setprocattr.o.cmd": "09dc9bed02f9d3c04bfd0bcdbe355c239f380c571a91ba817e1162cc0442fc63",
+    ".ksu_av.o.cmd": "9219abe352c150639ccad84b03b62ecc8a7e07e647b56a119e97aa38e441c2a4",
+    ".policy_status.o.cmd": "533ba2e4ace1fea44b1ff74d69d81331356d5cc61886eb737fcac6c56321bb0f",
+    ".policy_notifications.o.cmd": "e8e6dfdbd92f11c191098361458b9c1d1649527637682c06ae487043ad2e651b",
+    ".policy_reload.o.cmd": "2785cffec9c02589e47300ff0a6d77cfe204248669524481e800ce8682fa6a3e",
+    ".policy_cred_status.o.cmd": "928bcd24fd1dd2818a19e94fc46695c505563761bae06a2c5855c56bd1907674",
+    ".policy_dynamic_layout.o.cmd": "e1058ba1ea9dcf8af4ac0c09ee378866836c05451dbecda9f0713d83e863ff14",
+    ".policy_entry.o.cmd": "50bbd8f3d144b9d507d019b4cf319d7264156ccad66ccc1c6593ebc68bfdb7c9"
   }
 }

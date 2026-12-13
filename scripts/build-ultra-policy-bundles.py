@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 from policy_payload_inspect import inspect_payload
-from policy_config_profiles import required_profiles
+from policy_config_profiles import declared_profiles, required_profiles
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("directories", nargs="+", type=Path)
@@ -73,7 +73,13 @@ for i, directory in enumerate(args.directories):
         if contract["schemaVersion"] != 1:
             raise ValueError("unknown compatibility contract")
         payload_variants = contract.get('payloadVariants', [])
-        for variant, is_payload in required_profiles(profile_policy, contract):
+        # Check the declared matrix, not just the projection: once the target
+        # config already matches a declaration the projection is empty, and a
+        # dropped proof has to be caught by the declaration itself.
+        required = list(required_profiles(profile_policy, contract))
+        required.extend(item for item in declared_profiles(profile_policy, contract)
+                        if item not in required)
+        for variant, is_payload in required:
             verified = [p['config'] for p in payload_variants] if is_payload else contract['equivalentConfigs']
             if variant not in verified:
                 kind = 'payload variant' if is_payload else 'config profile'

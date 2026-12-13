@@ -99,5 +99,7 @@
   ],
   "release": "5.15.202-android13-5.15.202_r00-dirty",
   "configSha256": "8f3becf5d860fa01d1fa2248ed3a2a7c9952eeb6267bb3aa97fd6b8811af0516",
-  "scope": "Exact image identity and hook bytes, not OEM image family or runtime capability acceptance"
+  "scope": "Exact image identity and hook bytes, not OEM image family or runtime capability acceptance",
+  "targetConfigSha256": "0777848f4ce149a007f7c81f50b3d92daca9f297a2271900c3ea9693c60a3d3e",
+  "targetConfigBytes": 188367
 }

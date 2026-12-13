@@ -99,5 +99,7 @@
   ],
   "release": "5.10.252-dirty",
   "configSha256": "0eafd90ae5602d150e5248b7ca4f941becd4a66737896eeadf68d4d7b9c66e12",
-  "scope": "Exact image identity and hook bytes, not OEM image family or runtime capability acceptance"
+  "scope": "Exact image identity and hook bytes, not OEM image family or runtime capability acceptance",
+  "targetConfigSha256": "4dbc898a0f26407c7c4b0fc9ac7f8d4c65903387579157f60838ac648dd32bfd",
+  "targetConfigBytes": 181294
 }

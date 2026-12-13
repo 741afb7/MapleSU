@@ -139,7 +139,7 @@ LOCAL_PATH_RETAINED_PROVENANCE = {
     "runtime/ultra/boot/bootstrap-readiness/m053.patched.ll":
         "7876faab55a70ecbb247e5d05b4188bd536dc2aed0d520f30069a6b5247638ed",
     "runtime/ultra/policy/hook-bundles/policy-bundles.json":
-        "32fd24fea891c4a65cb5f8a664eccc9d8d00f65120106ed3533396a80059f29c",
+        "096b9a474354acb63cf9ad1742e4fcf9d1ec3d9fa2f771d6f78c8119b7df0ede",
 }
 
 #: The SDK record that pins part of the Ultra toolchain, and the scripts whose SHA-256 it (or the delivery and

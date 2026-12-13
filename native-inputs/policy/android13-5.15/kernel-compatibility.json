@@ -744,6 +744,7 @@
     "CONFIG_ZONE_DMA32": "y"
   },
   "equivalentConfigs": [],
+  "payloadVariants": [],
   "functions": [
     {
       "name": "___ratelimit",
@@ -1097,6 +1098,7 @@
       ]
     }
   ],
+  "declarationConfigs": [],
   "dataImports": [
     "init_task",
     "kasan_flag_enabled",
@@ -1107,10 +1109,10 @@
     "selinux_state"
   ],
   "inputSha256": {
-    "policy-view.so": "30b252cef50915c87cebe6ca1235781fb307083d5fc319888eae8addc26f0c1a",
+    "policy-view.so": "e78e55395a2ffba591df3a887f15c60dbeaa9eaf91b34649d665159bcc0c75d4",
     "vmlinux.btf": "080bc237de3dfab8434f11b214e8e056b04f5ba5f0f86c922c3e9e0711a05a6e",
     "target.config": "8f3becf5d860fa01d1fa2248ed3a2a7c9952eeb6267bb3aa97fd6b8811af0516",
-    "target-identity.json": "243d248c38f8afea04d47fd6b383e307cfc05219c71fcd17ad80a43fd5864bd7",
+    "target-identity.json": "70528d776dba53754d951505868ae1b7cdfc36a3b0c2ea22e979d917bd950798",
     "compiled-layout.json": "52179434413df62366e6a06d0fefba386000eb6b196a6f3cbd98572f0419c0fc",
     ".policy_view.o.cmd": "47265efbf02fbb176e5612febf8b1cca8b1c6df264531b8f2de8e92a7503d95a",
     ".ksu_context.o.cmd": "688c140a3b9f23752f16c096f886cc22b44e29b9b74ee3503750fe6389aeecc5",
@@ -1123,6 +1125,7 @@
     ".policy_reload.o.cmd": "ca24e5a45f51598f1c4067b099a04c9e34f6c20a6488d383bcbef0a9290e4c27",
     ".policy_cred_status.o.cmd": "a19d55fdfc1228634e3be18ee0545bf37f4c58f9c913b4edb5e2244712e037f8",
     ".policy_dynamic_layout.o.cmd": "bbf9c16fed1975fe57db72160aa61edfc1a6dc8b70269c35c741b5eaf3de9e24",
-    ".policy_entry.o.cmd": "dd746f48149a8c24d41c7353acc5b470b983b7d36d57427fe0df08f926071735"
+    ".policy_entry.o.cmd": "dd746f48149a8c24d41c7353acc5b470b983b7d36d57427fe0df08f926071735",
+    "config-declarations.json": "24b8601588ac0ce32ba7057964fbd4516c967e2ced275f9b29552d7c05c69e69"
   }
 }

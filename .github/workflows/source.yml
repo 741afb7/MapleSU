@@ -67,6 +67,13 @@ jobs:
         run: python scripts/tests/test-ultra-probe-direct-observation.py --out "${{ runner.temp }}/ultra-observation-tests"
       - name: Test native input restoration
         run: python -m unittest discover -s tools/tests -p "test_restore_release_inputs.py" -v
+      - name: Verify policy configuration profile scope
+        run: python -m unittest discover -s tools/tests -p "test_policy_config_profiles.py" -v
+      - name: Verify Issue 50 policy loader configuration
+        if: runner.os == 'Linux'
+        run: |
+          c++ -std=c++20 -UNDEBUG -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Iruntime/ultra/policy -Iruntime/tests runtime/ultra/policy/kernel_payload.cpp runtime/ultra/policy/kernel_layout.cpp runtime/ultra/policy/kernel_payload_loader.cpp runtime/tests/kernel_policy_issue50_test.cpp runtime/ultra/policy/hook-bundles/policy-bundles.cpp -o "${{ runner.temp }}/issue50-policy-loader"
+          "${{ runner.temp }}/issue50-policy-loader" native-inputs/policy/android14-6.1/vmlinux.btf
       - name: Test the packaged JNI shim gate
         run: python -m unittest discover -s tools/tests -p "test_check_su_jni_shim.py" -v
       - name: Test the JNI shim builder contract

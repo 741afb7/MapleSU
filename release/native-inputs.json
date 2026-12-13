@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "sdk_build_id": "maplesu-ultra-source-6bccace9c9388555",
-  "sdk_archive_sha256": "6bccace9c93885556f2869fdf853ba575a2599bb1a31f10a5c0d2fe66beb6f85",
-  "helper_sha256": "ec9107b37e8aa5c828030318da65473dbfac03cb4e4c50cc0a0a5e984214b55e",
-  "policy_backend_sha256": "41b1db8a14e5949303d9b027da027adedcaafbfefa5236ce6c6e1fd704c05cd5",
+  "sdk_build_id": "maplesu-ultra-source-496e06da0fc88746",
+  "sdk_archive_sha256": "496e06da0fc88746d1266cd103c287c9ae989f8142de6773a8a449a31bccc083",
+  "helper_sha256": "2f58e869db7b1f5976f63ea5e4d0824f27460f9835327937babb36ea57c755f3",
+  "policy_backend_sha256": "a9c330855aad54db248892b8457f5b343d56220e04f4bb97fe5db410b7c11f0e",
   "files": [
     {
       "path": ".deps/selinux/.circleci/config.yml",
@@ -9390,8 +9390,8 @@
     },
     {
       "path": "manager/src/main/jniLibs/arm64-v8a/libmaplesu_l3_su.so",
-      "bytes": 19944,
-      "sha256": "d3d760e20c1a0acac10860aea88852005b1d4c4b18f0e841d346e7eb8406a8f9"
+      "bytes": 20952,
+      "sha256": "1c8622b6a30b02c5f51bd911cdbf29922434d75f845ddb45243f1e3b26312ceb"
     },
     {
       "path": "manager/src/test/resources/parasite/libmsspike.so.bin",
@@ -9490,13 +9490,13 @@
     },
     {
       "path": "native-inputs/policy/android12-5.10/policy-view.so",
-      "bytes": 39544,
-      "sha256": "189f767c9299419d6db720c4048ef58d0056a7abc6bc08e0991adedec223f867"
+      "bytes": 41136,
+      "sha256": "22242b414bddbacc27d8a51a4988ae347eed80830c663ed22cb6911fb2a3bef0"
     },
     {
       "path": "native-inputs/policy/android12-5.10/target-identity.json",
-      "bytes": 2679,
-      "sha256": "ba4458e47726d6b95c2c3315f49faba9f1561bd285738a267b7d73860334374c"
+      "bytes": 2802,
+      "sha256": "7923036d6d61037d0b60931df5e54a31b2f388741a87b98130e83fe0c2f3f388"
     },
     {
       "path": "native-inputs/policy/android12-5.10/target.config",
@@ -9575,18 +9575,18 @@
     },
     {
       "path": "native-inputs/policy/android13-5.15/kernel-compatibility.json",
-      "bytes": 37575,
-      "sha256": "28399dbd8f499707a7b8f5146ee7c51b47234f739881ffae48859945344bd694"
+      "bytes": 37731,
+      "sha256": "bc5f8bda8b31ff1f48df6c06ba22911a960b5f241efeb59381634d75dc3b6812"
     },
     {
       "path": "native-inputs/policy/android13-5.15/policy-view.so",
-      "bytes": 40664,
-      "sha256": "30b252cef50915c87cebe6ca1235781fb307083d5fc319888eae8addc26f0c1a"
+      "bytes": 42304,
+      "sha256": "e78e55395a2ffba591df3a887f15c60dbeaa9eaf91b34649d665159bcc0c75d4"
     },
     {
       "path": "native-inputs/policy/android13-5.15/target-identity.json",
-      "bytes": 2708,
-      "sha256": "243d248c38f8afea04d47fd6b383e307cfc05219c71fcd17ad80a43fd5864bd7"
+      "bytes": 2831,
+      "sha256": "70528d776dba53754d951505868ae1b7cdfc36a3b0c2ea22e979d917bd950798"
     },
     {
       "path": "native-inputs/policy/android13-5.15/target.config",
@@ -9670,18 +9670,18 @@
     },
     {
       "path": "native-inputs/policy/android14-6.1/kernel-compatibility.json",
-      "bytes": 38348,
-      "sha256": "20808283cee18aa1abdbf7dd10d26361b0ac3e406c41f89db3e9efbe1b2aacc4"
+      "bytes": 42556,
+      "sha256": "b0586d817d3addfc2948d97fe6f6bf58bcacb1bcff867f58a633855b10eb4c01"
     },
     {
       "path": "native-inputs/policy/android14-6.1/policy-view.so",
-      "bytes": 41448,
-      "sha256": "8477676b4cd0d257addb24be8df9f7e1a25185488bd8c8154b6085b1caead670"
+      "bytes": 43096,
+      "sha256": "5345f27889af6f5835494b8527013842792beac49ac4d6d0849dc6823ea148c7"
     },
     {
       "path": "native-inputs/policy/android14-6.1/target-identity.json",
-      "bytes": 3782,
-      "sha256": "0175808db28ec5c025823fc52e5ec3ffcd1f42b90270cfe23eed22d7460f9d38"
+      "bytes": 3905,
+      "sha256": "372427312c9c45484a8bb2237c805d5f784666959b4041490585b9233aa9b917"
     },
     {
       "path": "native-inputs/policy/android14-6.1/target.config",
@@ -9766,7 +9766,7 @@
     {
       "path": "native-inputs/policy/android15-6.6/config-equivalence.json",
       "bytes": 2377,
-      "sha256": "f82a003fa24a8274b15937ac1894d3b05757699e7a5c85a1009710931b282841"
+      "sha256": "c76da71f334d2b2e144e8580bc7a9dec42efd0adc68082c4c66a03e9a429a15f"
     },
     {
       "path": "native-inputs/policy/android15-6.6/config-equivalent-be5c1aa3dedb.h",
@@ -9780,23 +9780,23 @@
     },
     {
       "path": "native-inputs/policy/android15-6.6/equivalent-policy-view-be5c1aa3dedb.so",
-      "bytes": 42560,
-      "sha256": "c4bc0e6ab08367fd3b2f9a81c520a6b8219124c7d360c4b0ecdd30a618a348e3"
+      "bytes": 44224,
+      "sha256": "8684f3f98a4855431af51f711938bf8bb18b3357a4f95e563eec7dd39a80e018"
     },
     {
       "path": "native-inputs/policy/android15-6.6/kernel-compatibility.json",
-      "bytes": 39450,
-      "sha256": "ab0cfe0f46ad1611c061bb7501e0763d782e2e3771af4dd1556ee6608ce5c538"
+      "bytes": 39606,
+      "sha256": "076406bf0df7a3934d28e6c7a87a667239d425d71786803d4638a2a9a8449e01"
     },
     {
       "path": "native-inputs/policy/android15-6.6/policy-view.so",
-      "bytes": 42560,
-      "sha256": "c4bc0e6ab08367fd3b2f9a81c520a6b8219124c7d360c4b0ecdd30a618a348e3"
+      "bytes": 44224,
+      "sha256": "8684f3f98a4855431af51f711938bf8bb18b3357a4f95e563eec7dd39a80e018"
     },
     {
       "path": "native-inputs/policy/android15-6.6/target-identity.json",
-      "bytes": 3799,
-      "sha256": "1b780db83b61b2a4b1eb08c819448ef9e307184dd146895ab729a72722b34be4"
+      "bytes": 3922,
+      "sha256": "2e5a15f937852da49c4ac9408f582cf0d6836238f80aea164265c784b200dd37"
     },
     {
       "path": "native-inputs/policy/android15-6.6/target.config",
@@ -9881,12 +9881,12 @@
     {
       "path": "native-inputs/policy/android16-6.12/config-declarations.json",
       "bytes": 118950,
-      "sha256": "2f7e17b1b4e1c77879a5f00f399979d23a20c436461d9f79c91fd91f3e0f07e5"
+      "sha256": "0326079095f8918199a2e41b2f6b53addf1e5e8c1a96254a3dd2e809929d623a"
     },
     {
       "path": "native-inputs/policy/android16-6.12/config-equivalence.json",
       "bytes": 7836,
-      "sha256": "ee689f515a32eb0595aa581055492446a7cbfe9eeacc2b6b9b603f01cca2c20f"
+      "sha256": "f2735b41914d92950c8519f891b74063ecc41eeebe31df17cb27988bef84b2fa"
     },
     {
       "path": "native-inputs/policy/android16-6.12/config-equivalent-081e76d8fe53.h",
@@ -9920,33 +9920,33 @@
     },
     {
       "path": "native-inputs/policy/android16-6.12/equivalent-policy-view-081e76d8fe53.so",
-      "bytes": 90224,
-      "sha256": "83fdc95a4af864f1610abf20c6d2a486a8b05e68442486ebc7e07117971c0d23"
+      "bytes": 91856,
+      "sha256": "8cb9b6fe7c8836061fb9987097affc9f997679262b48d8a50f7fb4d7f4affebf"
     },
     {
       "path": "native-inputs/policy/android16-6.12/equivalent-policy-view-6c93e767aec8.so",
-      "bytes": 90224,
-      "sha256": "83fdc95a4af864f1610abf20c6d2a486a8b05e68442486ebc7e07117971c0d23"
+      "bytes": 91856,
+      "sha256": "8cb9b6fe7c8836061fb9987097affc9f997679262b48d8a50f7fb4d7f4affebf"
     },
     {
       "path": "native-inputs/policy/android16-6.12/equivalent-policy-view-bc1417b0185d.so",
-      "bytes": 90224,
-      "sha256": "83fdc95a4af864f1610abf20c6d2a486a8b05e68442486ebc7e07117971c0d23"
+      "bytes": 91856,
+      "sha256": "8cb9b6fe7c8836061fb9987097affc9f997679262b48d8a50f7fb4d7f4affebf"
     },
     {
       "path": "native-inputs/policy/android16-6.12/kernel-compatibility.json",
-      "bytes": 43051,
-      "sha256": "1dfacadff973413db399c4f0bb210ad83019289d35e37917afc6cb4958f0a1ae"
+      "bytes": 43309,
+      "sha256": "1f6486e6296f03b5eaedc742307b39f32665ae29f93e3335a9812f25530037e0"
     },
     {
       "path": "native-inputs/policy/android16-6.12/policy-view.so",
-      "bytes": 90224,
-      "sha256": "83fdc95a4af864f1610abf20c6d2a486a8b05e68442486ebc7e07117971c0d23"
+      "bytes": 91856,
+      "sha256": "8cb9b6fe7c8836061fb9987097affc9f997679262b48d8a50f7fb4d7f4affebf"
     },
     {
       "path": "native-inputs/policy/android16-6.12/target-identity.json",
-      "bytes": 3418,
-      "sha256": "47a0616b42efe7b41bbd9680680734e45857058e2d9408af8227f1771e86105c"
+      "bytes": 3541,
+      "sha256": "83f2a08fee4914c1c0d8b293a95db854bc31de73fbc3ac3cd516c8954e049356"
     },
     {
       "path": "native-inputs/policy/android16-6.12/target.config",
@@ -9960,63 +9960,63 @@
     },
     {
       "path": "native-inputs/policy/android17-6.18/.ksu_av.o.cmd",
-      "bytes": 83817,
-      "sha256": "d300690401b55b2c18885ecaad935801f697c7aa50cbf9b6789e6346d7747803"
+      "bytes": 83905,
+      "sha256": "9219abe352c150639ccad84b03b62ecc8a7e07e647b56a119e97aa38e441c2a4"
     },
     {
       "path": "native-inputs/policy/android17-6.18/.ksu_context.o.cmd",
-      "bytes": 83872,
-      "sha256": "c043bb2feb7f5629e142161d1e4512905fa9e67ebd7d621982130fc51229e58a"
+      "bytes": 83960,
+      "sha256": "0ba2184ee23ce6ccbacf55ab1c185be84e09fb1f40be980ece8aa0d3043c6911"
     },
     {
       "path": "native-inputs/policy/android17-6.18/.ksu_queries.o.cmd",
-      "bytes": 83872,
-      "sha256": "7f9238fe3c4d62cc1b93074e07c3c3b87f1d46344a704fdbc0c6d960c7e51460"
+      "bytes": 83960,
+      "sha256": "1f8b0f3314c8648c673844888ef3aa5b068f9fd926cfe47544b6d982e0fba587"
     },
     {
       "path": "native-inputs/policy/android17-6.18/.ksu_setprocattr.o.cmd",
-      "bytes": 83916,
-      "sha256": "033a853b88dc6236e0feee5aab94984cffc1d0d01f4601fc844fe93ea51bf83d"
+      "bytes": 84004,
+      "sha256": "09dc9bed02f9d3c04bfd0bcdbe355c239f380c571a91ba817e1162cc0442fc63"
     },
     {
       "path": "native-inputs/policy/android17-6.18/.ksu_sid.o.cmd",
-      "bytes": 83828,
-      "sha256": "5bdbb4d04341d351de5e06fb1f270e7ed4b717a9e4ecda3d59e385790e93442a"
+      "bytes": 83916,
+      "sha256": "3dd545c8289a015352434c72bfb841a5887c3b4bc4dc0482d4185224b16b1e40"
     },
     {
       "path": "native-inputs/policy/android17-6.18/.policy_cred_status.o.cmd",
-      "bytes": 83987,
-      "sha256": "6320c8bac937999f2b51b59490ed0c84d13bd2df618309daacae8028fde6c358"
+      "bytes": 84075,
+      "sha256": "928bcd24fd1dd2818a19e94fc46695c505563761bae06a2c5855c56bd1907674"
     },
     {
       "path": "native-inputs/policy/android17-6.18/.policy_dynamic_layout.o.cmd",
-      "bytes": 83982,
-      "sha256": "dab4b6acb7f81cfc56fee4a7a4fbe884b308e69eda40cfb6a55d0d55db9f8c86"
+      "bytes": 84070,
+      "sha256": "e1058ba1ea9dcf8af4ac0c09ee378866836c05451dbecda9f0713d83e863ff14"
     },
     {
       "path": "native-inputs/policy/android17-6.18/.policy_entry.o.cmd",
-      "bytes": 1353,
-      "sha256": "241eb257d723a62fa6036096e5293f932db832cbed4b7f24b4fef588c3c227de"
+      "bytes": 1370,
+      "sha256": "50bbd8f3d144b9d507d019b4cf319d7264156ccad66ccc1c6593ebc68bfdb7c9"
     },
     {
       "path": "native-inputs/policy/android17-6.18/.policy_notifications.o.cmd",
-      "bytes": 84020,
-      "sha256": "01cfdcf514e6cbcb4af886a4ec8e3778d0c998f4a615eaaf5a1417f49c89bc0a"
+      "bytes": 84108,
+      "sha256": "e8e6dfdbd92f11c191098361458b9c1d1649527637682c06ae487043ad2e651b"
     },
     {
       "path": "native-inputs/policy/android17-6.18/.policy_reload.o.cmd",
-      "bytes": 83894,
-      "sha256": "17d4e018d98c8131e65efd334a1c8e6d24f195d3fab489ad220a463db5e375b7"
+      "bytes": 83982,
+      "sha256": "2785cffec9c02589e47300ff0a6d77cfe204248669524481e800ce8682fa6a3e"
     },
     {
       "path": "native-inputs/policy/android17-6.18/.policy_status.o.cmd",
-      "bytes": 83894,
-      "sha256": "a84d2f026521cacf56d26480a2a03fa368e4720a8eac6da6cab5e73da1299161"
+      "bytes": 83982,
+      "sha256": "533ba2e4ace1fea44b1ff74d69d81331356d5cc61886eb737fcac6c56321bb0f"
     },
     {
       "path": "native-inputs/policy/android17-6.18/.policy_view.o.cmd",
-      "bytes": 83872,
-      "sha256": "77d578d9c3ac6b15e3892caac29ccb66ac0e863d9747d727523a25a7747fdc81"
+      "bytes": 83960,
+      "sha256": "7d96de90abd04bd452eff2597d96c9462c18f1d5734932ce8c7cd0aa1a1f61d0"
     },
     {
       "path": "native-inputs/policy/android17-6.18/System.map",
@@ -10030,23 +10030,23 @@
     },
     {
       "path": "native-inputs/policy/android17-6.18/kernel-compatibility.json",
-      "bytes": 47816,
-      "sha256": "bf07fa590303c5e2c6a73e89e0806ad20afdead736197bda262ce730618ea1ca"
+      "bytes": 47871,
+      "sha256": "35993cb73546a4b8ce9c85ab06dae39edc9216ab9b52a22a648d7ba48929579f"
     },
     {
       "path": "native-inputs/policy/android17-6.18/policy-view.so",
-      "bytes": 46952,
-      "sha256": "bfbe02fbcf1151b0cc4a453756c1eff764c91bf7669cc4e54970ab4f5fa2fc3f"
+      "bytes": 47600,
+      "sha256": "fb027fc61ea6f470fa7dddbab0d7bbc539512642538596d7fb682037751c6258"
     },
     {
       "path": "native-inputs/policy/android17-6.18/target-identity.json",
-      "bytes": 4407,
-      "sha256": "fb74ecf7666f8720df4dce34373767e9022dea6299482baf4dcc0f12332240a9"
+      "bytes": 4556,
+      "sha256": "92eb2838a3847789d20d663c03daa7ffa975be525c9d9c286227afbf19b3dcbd"
     },
     {
       "path": "native-inputs/policy/android17-6.18/target.config",
-      "bytes": 64601,
-      "sha256": "ab3963438929b31f86c5a621d3cc2a00adc28fd8c2954c896033cea668db40ed"
+      "bytes": 230363,
+      "sha256": "bd0488610530ac721df8cd6efa4d9199bb1ddcc7f3eb6df59005f01db1d561ce"
     },
     {
       "path": "native-inputs/policy/android17-6.18/vmlinux.btf",
@@ -10055,13 +10055,13 @@
     },
     {
       "path": "native-inputs/policy/policy-bundles.cpp",
-      "bytes": 1072133,
-      "sha256": "ff917dfd589c66c307b0e86b7c56f0991f5ab5c8fd48d5cba4d8e0e0e2668bad"
+      "bytes": 1352738,
+      "sha256": "77cc045dd1b992c6b5a1bd39e6af90fb0cf2343300b7da776d97bca08f86a128"
     },
     {
       "path": "native-inputs/policy/policy-bundles.json",
-      "bytes": 43061,
-      "sha256": "59ea47c3cfce47ebb93d6f25f75029d2f0bf54de5312b031e210c315174a4026"
+      "bytes": 45023,
+      "sha256": "096b9a474354acb63cf9ad1742e4fcf9d1ec3d9fa2f771d6f78c8119b7df0ede"
     },
     {
       "path": "patch-engine/upstream/3rdparty/aarch64_asm_canary_bypass_guard.h",
@@ -19252,8 +19252,8 @@
     },
     {
       "path": "runtime/ultra/policy/kernel_compatibility_profiles.json",
-      "bytes": 1145,
-      "sha256": "31b439609813c17c4902c4c722c5e2c54d00fc4bd29eee4d85c093ea92e7a9e5"
+      "bytes": 1875,
+      "sha256": "c32587061eb48e9c20ccb5969b64e5aa0d2e3ebcc2907d9bee73766a05504eb7"
     },
     {
       "path": "runtime/ultra/policy/kernel_layout.cpp",
@@ -19427,13 +19427,13 @@
     },
     {
       "path": "scripts/build-ultra-policy-bundles.py",
-      "bytes": 9317,
-      "sha256": "0c2a250300364d044466a05af24cc923f0dbf25d8324cd7bd0def76ef4d26702"
+      "bytes": 9728,
+      "sha256": "014bab68d0b26a17b7150d0fb997342d969091b9abf853cf6724077ac14a4a4d"
     },
     {
       "path": "scripts/build-ultra-policy-compatibility.py",
-      "bytes": 11628,
-      "sha256": "4565bf5425c889cd5e1efb6757e99fafad94d1f78f71f5e0a7e1f681db85bc39"
+      "bytes": 12429,
+      "sha256": "b7090dbed82ba10ea2233f379edf71155b623ecd0fd1d58d9df4afc82ba86793"
     },
     {
       "path": "scripts/build-ultra-policy-config-declarations.py",
@@ -19472,8 +19472,8 @@
     },
     {
       "path": "scripts/policy_config_profiles.py",
-      "bytes": 1614,
-      "sha256": "e52389a3b6641e5d474db4d786c3332bc028d314092d5a576b2b130ea1b8f60c"
+      "bytes": 3848,
+      "sha256": "ef6d01f9c17e836e308860b76d3e715c27cae23d87bf79dadaae4b84e495dc18"
     },
     {
       "path": "scripts/private_dac_delivery.py",
@@ -20084,6 +20084,506 @@
       "path": "manager/src/main/assets/ultra-manager-claim/permissions.bin",
       "bytes": 884,
       "sha256": "d7be7669f6f0c3dbc871ba086486ab63ffd42346ad3d751b8ea53eed11a865c4"
+    },
+    {
+      "path": "native-inputs/policy/android13-5.15/config-declarations.json",
+      "bytes": 112116,
+      "sha256": "24b8601588ac0ce32ba7057964fbd4516c967e2ced275f9b29552d7c05c69e69"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/Makefile",
+      "bytes": 1609,
+      "sha256": "e369c524c9d56e87ba76f2e023ba31d512b2ac0d8e893ff712d7453c112de2b2"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/abi_anchors.c",
+      "bytes": 1316,
+      "sha256": "a1aecd767c169f6441a5f23347bfa5aa8aee8349fe881464fdf03802a35b4180"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/compiled-layout.h",
+      "bytes": 4349,
+      "sha256": "1f4c5ae0a5b1e14308e0d87f2d73823e674545f1b0b9058614aa8c48287033f5"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/config-declarations.json",
+      "bytes": 110770,
+      "sha256": "a5e48ead60caa0df87827516cf3fc0f57abcb484148c5233c30d175b870b6363"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/config-equivalence.json",
+      "bytes": 7798,
+      "sha256": "cc214627e4d21aae9a68a5a76e677e06f7afbfd80d131515b6f52049c1959a1f"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/config-equivalent-2e8fc2bbdc0d.h",
+      "bytes": 98,
+      "sha256": "9947b4cffd0defcaf76ac977ff6509eb67d41eb668da1581422578284968c3a3"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/config-equivalent-af5284bfabd2.h",
+      "bytes": 67,
+      "sha256": "670bb81ea0785599533292ed324a212c1894ca1ad6ff2ff45c410de64547e131"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/config-equivalent-be5c1aa3dedb.h",
+      "bytes": 31,
+      "sha256": "ad4547fbe82546236ea9ad17c8f28357ac36da183e5f4611f6304874491e4db4"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/config-variant-4c1386466135.h",
+      "bytes": 157,
+      "sha256": "d5735f6175f564e21c7d81512a9f37093f7a56896bd90b5551475eb6c8d69e33"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/config-variant-5415af89f52b.h",
+      "bytes": 160,
+      "sha256": "6f839bdc5897ee199c55137c4c42ae3b551693af553bec43a1b9aada35b3df07"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/config-variant-6d08e05346f6.h",
+      "bytes": 188,
+      "sha256": "872236bc37d2d7f99cde129bb065deeccabef4d031ba574bae8da1ca612ea5e2"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/config-variant-eec85daeb630.h",
+      "bytes": 90,
+      "sha256": "ea53e2461a40b0010527a621918feaef65dbfc8b93eb81c0e8939d556ecbcdff"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/config-variant-ff5adb50218f.h",
+      "bytes": 121,
+      "sha256": "e5140e363a67668b4509aa3a17a4f007aafebb377d92475cd619fa3d1d07e24d"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/config-variants.json",
+      "bytes": 18058,
+      "sha256": "562b815dab2ddcf147ff18757f8efb9312ef4649ce5d9af386eecd315547d2ef"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/equivalent-layout-2e8fc2bbdc0d.h",
+      "bytes": 4349,
+      "sha256": "1f4c5ae0a5b1e14308e0d87f2d73823e674545f1b0b9058614aa8c48287033f5"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/equivalent-layout-2e8fc2bbdc0d.json",
+      "bytes": 19887,
+      "sha256": "65d34aa9a54329bc348661dcb3d8a91aad2fd1ff37f55d400bdc9a739370264c"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/equivalent-layout-af5284bfabd2.h",
+      "bytes": 4349,
+      "sha256": "1f4c5ae0a5b1e14308e0d87f2d73823e674545f1b0b9058614aa8c48287033f5"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/equivalent-layout-af5284bfabd2.json",
+      "bytes": 19887,
+      "sha256": "65d34aa9a54329bc348661dcb3d8a91aad2fd1ff37f55d400bdc9a739370264c"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/equivalent-layout-be5c1aa3dedb.h",
+      "bytes": 4349,
+      "sha256": "1f4c5ae0a5b1e14308e0d87f2d73823e674545f1b0b9058614aa8c48287033f5"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/equivalent-layout-be5c1aa3dedb.json",
+      "bytes": 19887,
+      "sha256": "65d34aa9a54329bc348661dcb3d8a91aad2fd1ff37f55d400bdc9a739370264c"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/equivalent-policy-view-2e8fc2bbdc0d.so",
+      "bytes": 43096,
+      "sha256": "5345f27889af6f5835494b8527013842792beac49ac4d6d0849dc6823ea148c7"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/equivalent-policy-view-af5284bfabd2.so",
+      "bytes": 43096,
+      "sha256": "5345f27889af6f5835494b8527013842792beac49ac4d6d0849dc6823ea148c7"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/equivalent-policy-view-be5c1aa3dedb.so",
+      "bytes": 43096,
+      "sha256": "5345f27889af6f5835494b8527013842792beac49ac4d6d0849dc6823ea148c7"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/ksu_av.c",
+      "bytes": 12079,
+      "sha256": "23a6025a79c83db7acd6003d0435edebcae5f9f4bff981d9f75015dc5e6e89cf"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/ksu_context.c",
+      "bytes": 5542,
+      "sha256": "43e6c977ac565f73755388abc5faf5ca5d6f0ce89b33b59c7518663e06a1f682"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/ksu_queries.c",
+      "bytes": 6965,
+      "sha256": "7448df8f5948dfea22bf3dbe0d95c00748d7aaac2a323623e72b5a16c6bab81c"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/ksu_setprocattr.c",
+      "bytes": 3428,
+      "sha256": "048ecc0ffc0cc5ace4160b82d9d6c2830c7329a9514b25c940a5fe3dae0ec441"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/ksu_sid.c",
+      "bytes": 4486,
+      "sha256": "386a72249354f3b5fbe541671a6c2e0f884d4ec73ca33e449ad8165ec24e8ee0"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/policy_cred_status.c",
+      "bytes": 9490,
+      "sha256": "1276eaf932d830e6e31bdce00f8cf4e1ffc7b8972da5256c112e0823daba14ec"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/policy_dynamic_layout.c",
+      "bytes": 1647,
+      "sha256": "37cc2945c40ee9ec3b01a7c12fa2729ff3b48fe926e65309a111c2f36bda6118"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/policy_dynamic_layout.h",
+      "bytes": 3476,
+      "sha256": "aed4ba16bdce008926365d2b30eff5bc251feddc321f46c3ffff8adcf27d4e4d"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/policy_entry.S",
+      "bytes": 1178,
+      "sha256": "56008a08847f2eaf1122f119d2c3821154b0b62617a9947008bf5fa2babbd8f2"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/policy_layout_slots.h",
+      "bytes": 3655,
+      "sha256": "3897bf816066543f497ae0154ceb1e188c8dee3e2eed536781763e3389e8e0a8"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/policy_notifications.c",
+      "bytes": 2224,
+      "sha256": "e02a356da9f064d21ca8b7c32b64d5e626958f70fc67c2d2ddd9f519f4512765"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/policy_reload.c",
+      "bytes": 2728,
+      "sha256": "7f299b76d418db437a3f8b521d1d097ce21dec9c074f7894d9bd0762ca5f6269"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/policy_status.c",
+      "bytes": 1432,
+      "sha256": "8cc3f85d9ecfe868f70cf43c30f70bd325b2199207deb6ed81997fec42dddfd7"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/policy_view.c",
+      "bytes": 10546,
+      "sha256": "35f43219f015d5ab7ef5612c31c4b154c4fdd7ac8b1d8070476659c6e36b6513"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/policy_view.h",
+      "bytes": 3499,
+      "sha256": "de23d2bbaaf08eaa706cf0c4bfccf1335283bff1f9545bc263c700737194e539"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/policy_view_internal.h",
+      "bytes": 3901,
+      "sha256": "c92d8993b7e00465f4dcc809ab7cc27c5ea025fa4b85d8e146d13299b7b1cb5b"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-layout-4c1386466135.h",
+      "bytes": 4349,
+      "sha256": "1f4c5ae0a5b1e14308e0d87f2d73823e674545f1b0b9058614aa8c48287033f5"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-layout-4c1386466135.json",
+      "bytes": 19887,
+      "sha256": "65d34aa9a54329bc348661dcb3d8a91aad2fd1ff37f55d400bdc9a739370264c"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-layout-5415af89f52b.h",
+      "bytes": 4349,
+      "sha256": "1f4c5ae0a5b1e14308e0d87f2d73823e674545f1b0b9058614aa8c48287033f5"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-layout-5415af89f52b.json",
+      "bytes": 19887,
+      "sha256": "65d34aa9a54329bc348661dcb3d8a91aad2fd1ff37f55d400bdc9a739370264c"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-layout-6d08e05346f6.h",
+      "bytes": 4349,
+      "sha256": "1f4c5ae0a5b1e14308e0d87f2d73823e674545f1b0b9058614aa8c48287033f5"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-layout-6d08e05346f6.json",
+      "bytes": 19887,
+      "sha256": "65d34aa9a54329bc348661dcb3d8a91aad2fd1ff37f55d400bdc9a739370264c"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-layout-eec85daeb630.h",
+      "bytes": 4349,
+      "sha256": "1f4c5ae0a5b1e14308e0d87f2d73823e674545f1b0b9058614aa8c48287033f5"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-layout-eec85daeb630.json",
+      "bytes": 19887,
+      "sha256": "65d34aa9a54329bc348661dcb3d8a91aad2fd1ff37f55d400bdc9a739370264c"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-layout-ff5adb50218f.h",
+      "bytes": 4349,
+      "sha256": "1f4c5ae0a5b1e14308e0d87f2d73823e674545f1b0b9058614aa8c48287033f5"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-layout-ff5adb50218f.json",
+      "bytes": 19887,
+      "sha256": "65d34aa9a54329bc348661dcb3d8a91aad2fd1ff37f55d400bdc9a739370264c"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-policy-view-4c1386466135.so",
+      "bytes": 45032,
+      "sha256": "70b500fea6d52415ca96da8ad3032ee943465c35431a8863b8d1d7aabdbc0c3f"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-policy-view-5415af89f52b.so",
+      "bytes": 43096,
+      "sha256": "5345f27889af6f5835494b8527013842792beac49ac4d6d0849dc6823ea148c7"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-policy-view-6d08e05346f6.so",
+      "bytes": 45032,
+      "sha256": "70b500fea6d52415ca96da8ad3032ee943465c35431a8863b8d1d7aabdbc0c3f"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-policy-view-eec85daeb630.so",
+      "bytes": 45032,
+      "sha256": "70b500fea6d52415ca96da8ad3032ee943465c35431a8863b8d1d7aabdbc0c3f"
+    },
+    {
+      "path": "native-inputs/policy/android14-6.1/variant-policy-view-ff5adb50218f.so",
+      "bytes": 45032,
+      "sha256": "70b500fea6d52415ca96da8ad3032ee943465c35431a8863b8d1d7aabdbc0c3f"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/Makefile",
+      "bytes": 1609,
+      "sha256": "e369c524c9d56e87ba76f2e023ba31d512b2ac0d8e893ff712d7453c112de2b2"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/abi_anchors.c",
+      "bytes": 1316,
+      "sha256": "a1aecd767c169f6441a5f23347bfa5aa8aee8349fe881464fdf03802a35b4180"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/compiled-layout.h",
+      "bytes": 4351,
+      "sha256": "68411460c224ec136dd5bfb2f5ad5724479f99eaa4cc6fa74b21c528a43d6aa0"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/config-declarations.json",
+      "bytes": 111301,
+      "sha256": "91a21eb4eab30d43bf481821c17c66ede7221965f0f1a97a85524589f4474dc3"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/equivalent-layout-be5c1aa3dedb.h",
+      "bytes": 4351,
+      "sha256": "68411460c224ec136dd5bfb2f5ad5724479f99eaa4cc6fa74b21c528a43d6aa0"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/ksu_av.c",
+      "bytes": 12079,
+      "sha256": "23a6025a79c83db7acd6003d0435edebcae5f9f4bff981d9f75015dc5e6e89cf"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/ksu_context.c",
+      "bytes": 5542,
+      "sha256": "43e6c977ac565f73755388abc5faf5ca5d6f0ce89b33b59c7518663e06a1f682"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/ksu_queries.c",
+      "bytes": 6965,
+      "sha256": "7448df8f5948dfea22bf3dbe0d95c00748d7aaac2a323623e72b5a16c6bab81c"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/ksu_setprocattr.c",
+      "bytes": 3428,
+      "sha256": "048ecc0ffc0cc5ace4160b82d9d6c2830c7329a9514b25c940a5fe3dae0ec441"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/ksu_sid.c",
+      "bytes": 4486,
+      "sha256": "386a72249354f3b5fbe541671a6c2e0f884d4ec73ca33e449ad8165ec24e8ee0"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/policy_cred_status.c",
+      "bytes": 9490,
+      "sha256": "1276eaf932d830e6e31bdce00f8cf4e1ffc7b8972da5256c112e0823daba14ec"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/policy_dynamic_layout.c",
+      "bytes": 1647,
+      "sha256": "37cc2945c40ee9ec3b01a7c12fa2729ff3b48fe926e65309a111c2f36bda6118"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/policy_dynamic_layout.h",
+      "bytes": 3476,
+      "sha256": "aed4ba16bdce008926365d2b30eff5bc251feddc321f46c3ffff8adcf27d4e4d"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/policy_entry.S",
+      "bytes": 1178,
+      "sha256": "56008a08847f2eaf1122f119d2c3821154b0b62617a9947008bf5fa2babbd8f2"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/policy_layout_slots.h",
+      "bytes": 3655,
+      "sha256": "3897bf816066543f497ae0154ceb1e188c8dee3e2eed536781763e3389e8e0a8"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/policy_notifications.c",
+      "bytes": 2224,
+      "sha256": "e02a356da9f064d21ca8b7c32b64d5e626958f70fc67c2d2ddd9f519f4512765"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/policy_reload.c",
+      "bytes": 2728,
+      "sha256": "7f299b76d418db437a3f8b521d1d097ce21dec9c074f7894d9bd0762ca5f6269"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/policy_status.c",
+      "bytes": 1432,
+      "sha256": "8cc3f85d9ecfe868f70cf43c30f70bd325b2199207deb6ed81997fec42dddfd7"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/policy_view.c",
+      "bytes": 10546,
+      "sha256": "35f43219f015d5ab7ef5612c31c4b154c4fdd7ac8b1d8070476659c6e36b6513"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/policy_view.h",
+      "bytes": 3499,
+      "sha256": "de23d2bbaaf08eaa706cf0c4bfccf1335283bff1f9545bc263c700737194e539"
+    },
+    {
+      "path": "native-inputs/policy/android15-6.6/policy_view_internal.h",
+      "bytes": 3901,
+      "sha256": "c92d8993b7e00465f4dcc809ab7cc27c5ea025fa4b85d8e146d13299b7b1cb5b"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/Makefile",
+      "bytes": 1609,
+      "sha256": "e369c524c9d56e87ba76f2e023ba31d512b2ac0d8e893ff712d7453c112de2b2"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/abi_anchors.c",
+      "bytes": 1316,
+      "sha256": "a1aecd767c169f6441a5f23347bfa5aa8aee8349fe881464fdf03802a35b4180"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/compiled-layout.h",
+      "bytes": 4349,
+      "sha256": "c699940ccca9aa33fe3c0082afb51ecccc2a73e3a9faa48d9de4bc10fb8aabf6"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/equivalent-layout-081e76d8fe53.h",
+      "bytes": 4349,
+      "sha256": "c699940ccca9aa33fe3c0082afb51ecccc2a73e3a9faa48d9de4bc10fb8aabf6"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/equivalent-layout-6c93e767aec8.h",
+      "bytes": 4349,
+      "sha256": "c699940ccca9aa33fe3c0082afb51ecccc2a73e3a9faa48d9de4bc10fb8aabf6"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/equivalent-layout-bc1417b0185d.h",
+      "bytes": 4349,
+      "sha256": "c699940ccca9aa33fe3c0082afb51ecccc2a73e3a9faa48d9de4bc10fb8aabf6"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/ksu_av.c",
+      "bytes": 12079,
+      "sha256": "23a6025a79c83db7acd6003d0435edebcae5f9f4bff981d9f75015dc5e6e89cf"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/ksu_context.c",
+      "bytes": 5542,
+      "sha256": "43e6c977ac565f73755388abc5faf5ca5d6f0ce89b33b59c7518663e06a1f682"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/ksu_queries.c",
+      "bytes": 6965,
+      "sha256": "7448df8f5948dfea22bf3dbe0d95c00748d7aaac2a323623e72b5a16c6bab81c"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/ksu_setprocattr.c",
+      "bytes": 3428,
+      "sha256": "048ecc0ffc0cc5ace4160b82d9d6c2830c7329a9514b25c940a5fe3dae0ec441"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/ksu_sid.c",
+      "bytes": 4486,
+      "sha256": "386a72249354f3b5fbe541671a6c2e0f884d4ec73ca33e449ad8165ec24e8ee0"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/policy_cred_status.c",
+      "bytes": 9490,
+      "sha256": "1276eaf932d830e6e31bdce00f8cf4e1ffc7b8972da5256c112e0823daba14ec"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/policy_dynamic_layout.c",
+      "bytes": 1647,
+      "sha256": "37cc2945c40ee9ec3b01a7c12fa2729ff3b48fe926e65309a111c2f36bda6118"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/policy_dynamic_layout.h",
+      "bytes": 3476,
+      "sha256": "aed4ba16bdce008926365d2b30eff5bc251feddc321f46c3ffff8adcf27d4e4d"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/policy_entry.S",
+      "bytes": 1178,
+      "sha256": "56008a08847f2eaf1122f119d2c3821154b0b62617a9947008bf5fa2babbd8f2"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/policy_layout_slots.h",
+      "bytes": 3655,
+      "sha256": "3897bf816066543f497ae0154ceb1e188c8dee3e2eed536781763e3389e8e0a8"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/policy_notifications.c",
+      "bytes": 2224,
+      "sha256": "e02a356da9f064d21ca8b7c32b64d5e626958f70fc67c2d2ddd9f519f4512765"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/policy_reload.c",
+      "bytes": 2728,
+      "sha256": "7f299b76d418db437a3f8b521d1d097ce21dec9c074f7894d9bd0762ca5f6269"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/policy_status.c",
+      "bytes": 1432,
+      "sha256": "8cc3f85d9ecfe868f70cf43c30f70bd325b2199207deb6ed81997fec42dddfd7"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/policy_view.c",
+      "bytes": 10546,
+      "sha256": "35f43219f015d5ab7ef5612c31c4b154c4fdd7ac8b1d8070476659c6e36b6513"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/policy_view.h",
+      "bytes": 3499,
+      "sha256": "de23d2bbaaf08eaa706cf0c4bfccf1335283bff1f9545bc263c700737194e539"
+    },
+    {
+      "path": "native-inputs/policy/android16-6.12/policy_view_internal.h",
+      "bytes": 3901,
+      "sha256": "c92d8993b7e00465f4dcc809ab7cc27c5ea025fa4b85d8e146d13299b7b1cb5b"
+    },
+    {
+      "path": "runtime/ultra/policy/hook-bundles/policy-bundles.cpp",
+      "bytes": 1352738,
+      "sha256": "77cc045dd1b992c6b5a1bd39e6af90fb0cf2343300b7da776d97bca08f86a128"
+    },
+    {
+      "path": "runtime/ultra/policy/hook-bundles/policy-bundles.json",
+      "bytes": 45023,
+      "sha256": "096b9a474354acb63cf9ad1742e4fcf9d1ec3d9fa2f771d6f78c8119b7df0ede"
     }
   ]
 }

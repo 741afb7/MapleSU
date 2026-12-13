@@ -859,6 +859,7 @@
       "CONFIG_HAVE_FUNCTION_GRAPH_FREGS": "n"
     }
   ],
+  "payloadVariants": [],
   "functions": [
     {
       "name": "___ratelimit",
@@ -1220,12 +1221,22 @@
   "declarationConfigs": [
     "CONFIG_GKI_TASK_STRUCT_VENDOR_SIZE_MAX"
   ],
-  "dataImports": [],
+  "dataImports": [
+    "dynamic_scs_enabled",
+    "init_task",
+    "kasan_flag_enabled",
+    "kmalloc_caches",
+    "mem_alloc_profiling_key",
+    "memstart_addr",
+    "sel_handle_status_ops",
+    "selinux_blob_sizes",
+    "selinux_state"
+  ],
   "inputSha256": {
-    "policy-view.so": "83fdc95a4af864f1610abf20c6d2a486a8b05e68442486ebc7e07117971c0d23",
+    "policy-view.so": "8cb9b6fe7c8836061fb9987097affc9f997679262b48d8a50f7fb4d7f4affebf",
     "vmlinux.btf": "d067e66514dbf112808a58ce827665405b2f1e2d6f4f180ddc2e2e75fcdb6ea1",
     "target.config": "1fad580a5ac5d115fa2a7aeb6731f0d3324d32929a5f8b976eea91a5d207bae3",
-    "target-identity.json": "47a0616b42efe7b41bbd9680680734e45857058e2d9408af8227f1771e86105c",
+    "target-identity.json": "83f2a08fee4914c1c0d8b293a95db854bc31de73fbc3ac3cd516c8954e049356",
     "compiled-layout.json": "732b5fa5b3869585d0e031bff55c479f66e6aa633cf8f861bf642d1b9542f697",
     ".policy_view.o.cmd": "a25267760f2a073b3e59a20ad7a8386f4266358b48bbc81a9e3fbc8f585aa61b",
     ".ksu_context.o.cmd": "cc399c107cca065d1fec8636658303826d1574d81974befde3533e635f264262",
@@ -1239,16 +1250,16 @@
     ".policy_cred_status.o.cmd": "73c6126a8e486c384ce94d5b3e8ec96a5a216572bf781199ce6c4227f0ad50e7",
     ".policy_dynamic_layout.o.cmd": "7ce3a05dda66296ff51d2f4ed2d2b1f7827cf0deb2d33a037469d00f25a99173",
     ".policy_entry.o.cmd": "cbed6f5d771ea11c57a9f744a10fd4e4a6ed4127c3a915da3d9253923a516807",
-    "config-equivalence.json": "ee689f515a32eb0595aa581055492446a7cbfe9eeacc2b6b9b603f01cca2c20f",
-    "equivalent-policy-view-bc1417b0185d.so": "83fdc95a4af864f1610abf20c6d2a486a8b05e68442486ebc7e07117971c0d23",
+    "config-equivalence.json": "f2735b41914d92950c8519f891b74063ecc41eeebe31df17cb27988bef84b2fa",
+    "equivalent-policy-view-bc1417b0185d.so": "8cb9b6fe7c8836061fb9987097affc9f997679262b48d8a50f7fb4d7f4affebf",
     "config-equivalent-bc1417b0185d.h": "4e037c80f1f14bc967afed67b12b56f73179be13582a0c08b1db677bdbab8fbb",
     "equivalent-layout-bc1417b0185d.json": "732b5fa5b3869585d0e031bff55c479f66e6aa633cf8f861bf642d1b9542f697",
-    "equivalent-policy-view-6c93e767aec8.so": "83fdc95a4af864f1610abf20c6d2a486a8b05e68442486ebc7e07117971c0d23",
+    "equivalent-policy-view-6c93e767aec8.so": "8cb9b6fe7c8836061fb9987097affc9f997679262b48d8a50f7fb4d7f4affebf",
     "config-equivalent-6c93e767aec8.h": "10692bc29166a3abf6279cc9c3fcc3924eec6cac455c8ecef82964b4e412f48e",
     "equivalent-layout-6c93e767aec8.json": "732b5fa5b3869585d0e031bff55c479f66e6aa633cf8f861bf642d1b9542f697",
-    "equivalent-policy-view-081e76d8fe53.so": "83fdc95a4af864f1610abf20c6d2a486a8b05e68442486ebc7e07117971c0d23",
+    "equivalent-policy-view-081e76d8fe53.so": "8cb9b6fe7c8836061fb9987097affc9f997679262b48d8a50f7fb4d7f4affebf",
     "config-equivalent-081e76d8fe53.h": "dab9e057df1479ad48a4b9174e5f9681cab0336bd89a425e5b4af0be4eaca189",
     "equivalent-layout-081e76d8fe53.json": "732b5fa5b3869585d0e031bff55c479f66e6aa633cf8f861bf642d1b9542f697",
-    "config-declarations.json": "2f7e17b1b4e1c77879a5f00f399979d23a20c436461d9f79c91fd91f3e0f07e5"
+    "config-declarations.json": "0326079095f8918199a2e41b2f6b53addf1e5e8c1a96254a3dd2e809929d623a"
   }
 }

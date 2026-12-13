@@ -100,6 +100,8 @@
   "release": "6.12.76-4k",
   "configSha256": "1fad580a5ac5d115fa2a7aeb6731f0d3324d32929a5f8b976eea91a5d207bae3",
   "scope": "Exact image identity and hook bytes, not OEM image family or runtime capability acceptance",
+  "targetConfigSha256": "7c0e7bd603fb7ea646c5c48c0db5baba2834c2321151662386f8ed6f557bf930",
+  "targetConfigBytes": 223145,
   "nativeScsReplay": {
     "base": 18446743800979378176,
     "entry": 18446743800979381904,

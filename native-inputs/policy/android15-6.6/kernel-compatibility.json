@@ -786,6 +786,7 @@
       "CONFIG_PAGE_BLOCK_ORDER": "n"
     }
   ],
+  "payloadVariants": [],
   "functions": [
     {
       "name": "___ratelimit",
@@ -1142,6 +1143,7 @@
       ]
     }
   ],
+  "declarationConfigs": [],
   "dataImports": [
     "dynamic_scs_enabled",
     "init_task",
@@ -1153,10 +1155,10 @@
     "selinux_state"
   ],
   "inputSha256": {
-    "policy-view.so": "c4bc0e6ab08367fd3b2f9a81c520a6b8219124c7d360c4b0ecdd30a618a348e3",
+    "policy-view.so": "8684f3f98a4855431af51f711938bf8bb18b3357a4f95e563eec7dd39a80e018",
     "vmlinux.btf": "f90f2cbbe45d2739364427ea23a34a10f015950bf8d20fa9aa70703875ed0555",
     "target.config": "58549c0e27821f20f74ac02b24d2011cfa80dc741745773c18c3aaf00381d64b",
-    "target-identity.json": "1b780db83b61b2a4b1eb08c819448ef9e307184dd146895ab729a72722b34be4",
+    "target-identity.json": "2e5a15f937852da49c4ac9408f582cf0d6836238f80aea164265c784b200dd37",
     "compiled-layout.json": "765515c9157184dd0642b0b3cdd72c92b8eaa842b0770f804f5f25369a597c94",
     ".policy_view.o.cmd": "a75ccb4a9136ff94a2c2867ad73316a287e4d2fb56b249d76043d8a0583e4f67",
     ".ksu_context.o.cmd": "7bd1e251d54de544a8e0dc41b6df2ab52346ebc6778c78e6c8b2c4df8d7d888b",
@@ -1170,9 +1172,10 @@
     ".policy_cred_status.o.cmd": "8242eda68006a5abfb989d177623b9f63774b753013038ff05680ddbfc872c79",
     ".policy_dynamic_layout.o.cmd": "5173db0f952a342659582554c509b761f3038b6a2a1d71c3709d1ec861ec892b",
     ".policy_entry.o.cmd": "e9c2ec42cfac0e6772d6358af95028495f1029967b7f682cb3a5e2c88058705e",
-    "config-equivalence.json": "f82a003fa24a8274b15937ac1894d3b05757699e7a5c85a1009710931b282841",
-    "equivalent-policy-view-be5c1aa3dedb.so": "c4bc0e6ab08367fd3b2f9a81c520a6b8219124c7d360c4b0ecdd30a618a348e3",
+    "config-equivalence.json": "c76da71f334d2b2e144e8580bc7a9dec42efd0adc68082c4c66a03e9a429a15f",
+    "equivalent-policy-view-be5c1aa3dedb.so": "8684f3f98a4855431af51f711938bf8bb18b3357a4f95e563eec7dd39a80e018",
     "config-equivalent-be5c1aa3dedb.h": "ad4547fbe82546236ea9ad17c8f28357ac36da183e5f4611f6304874491e4db4",
-    "equivalent-layout-be5c1aa3dedb.json": "765515c9157184dd0642b0b3cdd72c92b8eaa842b0770f804f5f25369a597c94"
+    "equivalent-layout-be5c1aa3dedb.json": "765515c9157184dd0642b0b3cdd72c92b8eaa842b0770f804f5f25369a597c94",
+    "config-declarations.json": "91a21eb4eab30d43bf481821c17c66ede7221965f0f1a97a85524589f4474dc3"
   }
 }

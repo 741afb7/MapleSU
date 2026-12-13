@@ -11,7 +11,7 @@ import tempfile
 
 from policy_btf_abi import Btf
 from policy_payload_inspect import inspect_payload
-from policy_config_profiles import required_profiles
+from policy_config_profiles import declared_profiles, required_profiles
 
 # These data objects are consumed through the compiled layout/config contract.
 # Functions without BTF are accepted only for the fixed ARM64 cache/string
@@ -30,33 +30,52 @@ def complete_profiles(directory, record):
                             else record['equivalentConfigs'])
         if variant in existing_configs:
             continue
-        # A declared variant is a requirement to compile and compare, never an
-        # instruction to bypass the runtime config/layout/ABI checks.
-        with tempfile.TemporaryDirectory(prefix="policy-config-proof-", dir=directory.parent) as temporary:
-            work = Path(temporary)
-            target_config = work / "target.config"
-            target_config.write_text("\n".join(k + "=" + json.dumps(v) if v not in ("y", "m", "n") and
-                not re.fullmatch(r"\d+|0x[0-9a-fA-F]+", v) else k + "=" + v
-                for k, v in (record["config"] | variant).items()) + "\n")
-            subprocess.run([sys.executable, ROOT / "scripts/build-ultra-policy-config-equivalence.py",
-                "--reference", directory, "--target-config", target_config, "--output", work / "proof",
-                *(['--payload-variant'] if payload_variant else [])], check=True)
-            proved = work / "proof" / directory.name
-            proof_name = 'config-variants.json' if payload_variant else 'config-equivalence.json'
-            proof = json.loads((proved / proof_name).read_text())
-            new = next(p for p in proof["profiles"] if p["config"] == variant)
-            for name in {new["payload"], new["header"], new["layout"], *new["sourceSha256"]}:
-                source, dest = proved / name, directory / name
-                if dest.exists() and dest.read_bytes() != source.read_bytes():
-                    raise ValueError("Config proof would replace existing input: " + name)
-                if not dest.exists():
-                    shutil.copyfile(source, dest)
-            proof_path = directory / proof_name
-            existing = json.loads(proof_path.read_text()) if proof_path.exists() else dict(profiles=[])
-            existing["profiles"].append(new)
-            proof_path.write_text(json.dumps(existing, indent=2) + "\n")
-        generate(directory)
+        _complete(directory, record, variant, payload_variant)
         return True
+
+    # A declaration whose fields already match the target config projects to an
+    # empty difference and never appears above. Judge those against the folded
+    # proof instead, so a satisfied declaration is not recompiled forever.
+    for declaration, payload_variant in declared_profiles(policy, record):
+        proof_name = 'config-variants.json' if payload_variant else 'config-equivalence.json'
+        proof_path = directory / proof_name
+        proved = ([p['config'] for p in json.loads(proof_path.read_text())['profiles']]
+                  if proof_path.exists() else [])
+        if declaration in proved:
+            continue
+        _complete(directory, record, declaration, payload_variant)
+        return True
+    return False
+
+
+def _complete(directory, record, variant, payload_variant):
+    # A declared variant is a requirement to compile and compare, never an
+    # instruction to bypass the runtime config/layout/ABI checks.
+    with tempfile.TemporaryDirectory(prefix="policy-config-proof-", dir=directory.parent) as temporary:
+        work = Path(temporary)
+        target_config = work / "target.config"
+        target_config.write_text("\n".join(k + "=" + json.dumps(v) if v not in ("y", "m", "n") and
+            not re.fullmatch(r"\d+|0x[0-9a-fA-F]+", v) else k + "=" + v
+            for k, v in (record["config"] | variant).items()) + "\n")
+        subprocess.run([sys.executable, ROOT / "scripts/build-ultra-policy-config-equivalence.py",
+            "--reference", directory, "--target-config", target_config, "--output", work / "proof",
+            *(['--payload-variant'] if payload_variant else [])], check=True)
+        proved = work / "proof" / directory.name
+        proof_name = 'config-variants.json' if payload_variant else 'config-equivalence.json'
+        proof = json.loads((proved / proof_name).read_text())
+        new = next(p for p in proof["profiles"] if p["config"] == variant)
+        for name in {new["payload"], new["header"], new["layout"], *new["sourceSha256"]}:
+            source, dest = proved / name, directory / name
+            if dest.exists() and dest.read_bytes() != source.read_bytes():
+                raise ValueError("Config proof would replace existing input: " + name)
+            if not dest.exists():
+                shutil.copyfile(source, dest)
+        proof_path = directory / proof_name
+        existing = json.loads(proof_path.read_text()) if proof_path.exists() else dict(profiles=[])
+        existing["profiles"].append(new)
+        proof_path.write_text(json.dumps(existing, indent=2) + "\n")
+    generate(directory)
+    return True
 
 
 def config(path):

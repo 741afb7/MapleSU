@@ -38,22 +38,28 @@ def rejects(name, action, message):
 policy = json.loads((ROOT / 'runtime/ultra/policy/kernel_compatibility_profiles.json').read_text())
 consumed = {'CONFIG_LTO': 'n', 'CONFIG_LTO_CLANG': 'n',
             'CONFIG_PAGE_BLOCK_ORDER': '11', 'CONFIG_TRIM_UNUSED_KSYMS': 'n'}
-requirements = required_profiles(policy, dict(config=consumed))
+requirements = required_profiles(policy, dict(config=consumed, kernelSeries='5.15'))
 assert len(requirements) == 7 and sum(is_payload for _, is_payload in requirements) == 4
 for identity in ('unlisted-family', 'another-family', ''):
-    assert required_profiles(policy, dict(config=consumed, kernelSeries=identity,
+    assert required_profiles(policy, dict(config=consumed, kernelSeries='5.15',
         device=identity, release=identity, buildId=identity)) == requirements
-passed('consumed configuration selects the same proofs without kernel or device identity')
+passed('explicit series and consumed configuration select proofs independently of device identity')
+for series in ('6.1', 'unlisted-family', ''):
+    assert not required_profiles(policy, dict(config=consumed, kernelSeries=series))
+assert required_profiles(policy, dict(kernelSeries='6.1', config={
+    'CONFIG_ARCH_WANTS_DYNAMIC_TASK_STRUCT': 'n', 'CONFIG_TRIM_UNUSED_KSYMS': 'n'})) == [({
+    'CONFIG_ARCH_WANTS_DYNAMIC_TASK_STRUCT': 'y', 'CONFIG_TRIM_UNUSED_KSYMS': 'y'}, True)]
+passed('6.1 selects its dynamic task struct payload without inheriting the LTO matrix')
 for missing in consumed:
     partial = {key: value for key, value in consumed.items() if key != missing}
-    assert not required_profiles(policy, dict(config=partial))
+    assert not required_profiles(policy, dict(config=partial, kernelSeries='5.15'))
 passed('incomplete consumed configuration does not inherit an unrelated proof matrix')
-assert not required_profiles(policy, dict(config=dict(consumed, CONFIG_LTO='y', CONFIG_LTO_CLANG='y',
+assert not required_profiles(policy, dict(kernelSeries='5.15', config=dict(consumed, CONFIG_LTO='y', CONFIG_LTO_CLANG='y',
     CONFIG_PAGE_BLOCK_ORDER='n', CONFIG_TRIM_UNUSED_KSYMS='y')))
 passed('a matching reference needs no redundant config proof')
 invalid_policy = copy.deepcopy(policy)
 invalid_policy['configProfiles'][0]['payloadVariants'].append({'CONFIG_UNDECLARED': 'y'})
-rejects('undeclared configuration override', lambda: required_profiles(invalid_policy, dict(config=consumed)),
+rejects('undeclared configuration override', lambda: required_profiles(invalid_policy, dict(config=consumed, kernelSeries='5.15')),
         'undeclared fields')
 
 
@@ -95,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='run-', dir=work) as raw:
         commands.append(argv)
         script = Path(argv[1]).name
         if script == 'test-ultra-policy-kernel.py':
-            assert not set(families).intersection(argv), 'production must use maintained default targets'
+            assert argv[2:2 + len(families)] == families, 'production must use all six maintained targets'
             output = Path(argv[argv.index('--output') + 1])
             results = []
             for family in families:

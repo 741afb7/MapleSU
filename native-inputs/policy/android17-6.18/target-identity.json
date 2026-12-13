@@ -102,6 +102,8 @@
   "release": "6.18.21-android17-5-gf957accaf563-ab15926176-4k",
   "configSha256": "ab3963438929b31f86c5a621d3cc2a00adc28fd8c2954c896033cea668db40ed",
   "scope": "Exact image identity and hook bytes, not OEM image family or runtime capability acceptance",
+  "targetConfigSha256": "bd0488610530ac721df8cd6efa4d9199bb1ddcc7f3eb6df59005f01db1d561ce",
+  "targetConfigBytes": 230363,
   "nativeScsReplay": {
     "base": 18446743800983613440,
     "entry": 18446743800983616112,
@@ -132,10 +134,10 @@
   "scsFunction": "__pi_scs_patch",
   "scsArguments": 3,
   "rawImageReference": {
-    "path": "D:\\Maple_Workflow\\MapleSU\\.analysis\\ultra-boot-analysis2-2026-10-30\\out\\OnePlus16_6.18\\kernel.bin",
+    "path": "C:\\Users\\Maple\\.codex\\worktrees\\safemode-initboot-20261211\\MapleSU\\native-inputs\\kernels\\android17-6.18-4f47635b\\Image",
     "sha256": "4f47635b6d2a3d8fbaa3d4ff363798f01baec57d75a322d4db0f8d648020d591",
     "bytes": 43072000,
-    "contractSha256": "8365d529e025cdc0c5f6414e84553a6b7bee7bbcd024012ad62f96b2348c5556",
+    "contractSha256": "02f19e33b567c0b59255796c076e970ae80fc8223badd359882cd38ab218df48",
     "symbolCount": 143444,
     "symbolsOutsideImage": 6077,
     "source": "Actual Image notes, embedded config, kallsyms and instruction bytes; synthetic ELF mapping for read-only capture only"

@@ -20,11 +20,11 @@
     "runtime/ultra/policy/kernel/policy_view.h": "de23d2bbaaf08eaa706cf0c4bfccf1335283bff1f9545bc263c700737194e539",
     "runtime/ultra/policy/kernel/policy_view_internal.h": "c92d8993b7e00465f4dcc809ab7cc27c5ea025fa4b85d8e146d13299b7b1cb5b"
   },
-  "generatedAt": "2026-11-20T00:41:01.009382+00:00",
+  "generatedAt": "2026-12-13T13:19:30.608885+00:00",
   "scope": "Embed verified PIC candidates and their compiler-derived layouts for SDK testing.\n\nInput directories are generated build artifacts, not an allowlist of supported\ndevice models. Cross-image candidates additionally carry a compiler-derived\nconfig contract, BTF function ABIs and native cache entry bytes.\n",
   "bundles": [
     {
-      "directory": "D:\\Maple_Workflow\\MapleSU\\.tmp\\p5-closure-20261120\\sdk-build-current\\kernel\\android12-5.10",
+      "directory": "C:\\Users\\Maple\\.codex\\worktrees\\issue50-policy-actions-20261213\\MapleSU\\native-inputs\\policy\\android12-5.10",
       "identity": "cacb80a04f0868249580229a64636aa3c3e75630",
       "payload": {
         "passed": true,
@@ -327,13 +327,13 @@
       "sourceSha256": {
         "policy-view.so": "22242b414bddbacc27d8a51a4988ae347eed80830c663ed22cb6911fb2a3bef0",
         "compiled-layout.json": "bb22fb8b87ab06017e28d53d34534a19048729b756f80dd901ec32e6bf5f16cb",
-        "target-identity.json": "ba4458e47726d6b95c2c3315f49faba9f1561bd285738a267b7d73860334374c",
+        "target-identity.json": "7923036d6d61037d0b60931df5e54a31b2f388741a87b98130e83fe0c2f3f388",
         "System.map": "fbf3b889272a04232f9c0591b7b57e87b7be8c5547c317a3ba475f68ddf7b347",
         "target.config": "0eafd90ae5602d150e5248b7ca4f941becd4a66737896eeadf68d4d7b9c66e12"
       }
     },
     {
-      "directory": "D:\\Maple_Workflow\\MapleSU\\.tmp\\p5-closure-20261120\\sdk-build-current\\kernel\\android13-5.15",
+      "directory": "C:\\Users\\Maple\\.codex\\worktrees\\issue50-policy-actions-20261213\\MapleSU\\native-inputs\\policy\\android13-5.15",
       "identity": "2e7820bef1e83d455a5cc8bb9d41d5dbfe5b538e",
       "payload": {
         "passed": true,
@@ -664,13 +664,13 @@
       "sourceSha256": {
         "policy-view.so": "e78e55395a2ffba591df3a887f15c60dbeaa9eaf91b34649d665159bcc0c75d4",
         "compiled-layout.json": "52179434413df62366e6a06d0fefba386000eb6b196a6f3cbd98572f0419c0fc",
-        "target-identity.json": "243d248c38f8afea04d47fd6b383e307cfc05219c71fcd17ad80a43fd5864bd7",
+        "target-identity.json": "70528d776dba53754d951505868ae1b7cdfc36a3b0c2ea22e979d917bd950798",
         "System.map": "8e6fb408dcbf6050c718fbf957650edd01d5dbcebe9551894d21cc8b9564a894",
         "target.config": "8f3becf5d860fa01d1fa2248ed3a2a7c9952eeb6267bb3aa97fd6b8811af0516"
       }
     },
     {
-      "directory": "D:\\Maple_Workflow\\MapleSU\\.tmp\\p5-closure-20261120\\sdk-build-current\\kernel\\android14-6.1",
+      "directory": "C:\\Users\\Maple\\.codex\\worktrees\\issue50-policy-actions-20261213\\MapleSU\\native-inputs\\policy\\android14-6.1",
       "identity": "3b7b3d3feb7960925780064141f53d599a51f4ec",
       "payload": {
         "passed": true,
@@ -833,13 +833,13 @@
       "sourceSha256": {
         "policy-view.so": "5345f27889af6f5835494b8527013842792beac49ac4d6d0849dc6823ea148c7",
         "compiled-layout.json": "65d34aa9a54329bc348661dcb3d8a91aad2fd1ff37f55d400bdc9a739370264c",
-        "target-identity.json": "0175808db28ec5c025823fc52e5ec3ffcd1f42b90270cfe23eed22d7460f9d38",
+        "target-identity.json": "372427312c9c45484a8bb2237c805d5f784666959b4041490585b9233aa9b917",
         "System.map": "6ac6a6fd7e3ea3cb5867385c11429e467bdc2c782f3e77978b5d2f2e78dea5d6",
         "target.config": "d6b02e172bb9a672c6b7fb80a698e016ebbe51a2f3900253bd0ef16e78570316"
       }
     },
     {
-      "directory": "D:\\Maple_Workflow\\MapleSU\\.tmp\\p5-closure-20261120\\sdk-build-current\\kernel\\android15-6.6",
+      "directory": "C:\\Users\\Maple\\.codex\\worktrees\\issue50-policy-actions-20261213\\MapleSU\\native-inputs\\policy\\android15-6.6",
       "identity": "68902e1192de0d51aadde71eb3a3c8389748d113",
       "payload": {
         "passed": true,
@@ -962,13 +962,13 @@
       "sourceSha256": {
         "policy-view.so": "8684f3f98a4855431af51f711938bf8bb18b3357a4f95e563eec7dd39a80e018",
         "compiled-layout.json": "765515c9157184dd0642b0b3cdd72c92b8eaa842b0770f804f5f25369a597c94",
-        "target-identity.json": "1b780db83b61b2a4b1eb08c819448ef9e307184dd146895ab729a72722b34be4",
+        "target-identity.json": "2e5a15f937852da49c4ac9408f582cf0d6836238f80aea164265c784b200dd37",
         "System.map": "b5f1da7bb6260cceaffd8bf3df9067fccfac25b784055c926c205abea660f14e",
         "target.config": "58549c0e27821f20f74ac02b24d2011cfa80dc741745773c18c3aaf00381d64b"
       }
     },
     {
-      "directory": "D:\\Maple_Workflow\\MapleSU\\.tmp\\p5-closure-20261120\\sdk-build-current\\kernel\\android16-6.12",
+      "directory": "C:\\Users\\Maple\\.codex\\worktrees\\issue50-policy-actions-20261213\\MapleSU\\native-inputs\\policy\\android16-6.12",
       "identity": "2b70dd0ba73ce34f58ccc7bac3f6a6443fb08c01",
       "payload": {
         "passed": true,
@@ -1127,13 +1127,13 @@
       "sourceSha256": {
         "policy-view.so": "8cb9b6fe7c8836061fb9987097affc9f997679262b48d8a50f7fb4d7f4affebf",
         "compiled-layout.json": "732b5fa5b3869585d0e031bff55c479f66e6aa633cf8f861bf642d1b9542f697",
-        "target-identity.json": "47a0616b42efe7b41bbd9680680734e45857058e2d9408af8227f1771e86105c",
+        "target-identity.json": "83f2a08fee4914c1c0d8b293a95db854bc31de73fbc3ac3cd516c8954e049356",
         "System.map": "149761495df6b7279ea1187f0f3750ca518157f1cfe1ca389feee8003544f4ac",
         "target.config": "1fad580a5ac5d115fa2a7aeb6731f0d3324d32929a5f8b976eea91a5d207bae3"
       }
     },
     {
-      "directory": "D:\\Maple_Workflow\\MapleSU\\.tmp\\p5-closure-20261120\\sdk-build-current\\kernel\\android17-6.18",
+      "directory": "C:\\Users\\Maple\\.codex\\worktrees\\issue50-policy-actions-20261213\\MapleSU\\native-inputs\\policy\\android17-6.18",
       "identity": "b9dbf6abd06cd8832bc48a4ce5ac7a5caab58356",
       "payload": {
         "passed": true,
@@ -1292,25 +1292,26 @@
       "sourceSha256": {
         "policy-view.so": "fb027fc61ea6f470fa7dddbab0d7bbc539512642538596d7fb682037751c6258",
         "compiled-layout.json": "04ebfbad5033260404f4ae74b5baca85312d5bf39f7c511d2bdf2d134c9f510d",
-        "target-identity.json": "caafbeb57722ad6145a340807fc50af2db40d148b545a2f9a3799d9d018c90db",
+        "target-identity.json": "92eb2838a3847789d20d663c03daa7ffa975be525c9d9c286227afbf19b3dcbd",
         "System.map": "ebeacbc3738accf2ca794f48ac3f82f75f787cb7f9561c521a51761d983a3698",
-        "target.config": "ab3963438929b31f86c5a621d3cc2a00adc28fd8c2954c896033cea668db40ed"
+        "target.config": "bd0488610530ac721df8cd6efa4d9199bb1ddcc7f3eb6df59005f01db1d561ce"
       }
     }
   ],
-  "profilePolicySha256": "38406fba0a5f6fb8e2d150e3e0d17f819bb195ac8d1ff513e8bd2f39e7c928f4",
-  "generatedSourceSha256": "6e36c28fd4705e9ee9719b26c28b52c78e2fdd8f63c5c8a4bc4560a725f5ebf1",
-  "generatorSha256": "45af988bdc28d8e9970d71b56d9adc81a77c248d88e233ab251fa9156bcc15df",
+  "profilePolicySha256": "c32587061eb48e9c20ccb5969b64e5aa0d2e3ebcc2907d9bee73766a05504eb7",
+  "profileSelectorSha256": "ef6d01f9c17e836e308860b76d3e715c27cae23d87bf79dadaae4b84e495dc18",
+  "generatedSourceSha256": "77cc045dd1b992c6b5a1bd39e6af90fb0cf2343300b7da776d97bca08f86a128",
+  "generatorSha256": "014bab68d0b26a17b7150d0fb997342d969091b9abf853cf6724077ac14a4a4d",
   "productionSdkChanged": false,
   "deviceAccess": false,
   "kernelBuildReceipt": {
-    "path": ".tmp/p5-closure-20261120/sdk-build-current/kernel/kernel-build.json",
-    "size": 133881,
-    "sha256": "4d7494831d3563ce357a8e804c58174b1f8e5cfe4512953c64349da93afd6a00"
+    "path": "D:/Maple_Workflow/MapleSU/.debug/safemode-initboot-20261211-r3/build/sdk-r3/kernel/kernel-build.json",
+    "size": 135876,
+    "sha256": "1a169b4038ba050b01672ed3755f15ee828ad4e59da27b4188122b880ef7528d"
   },
   "kernelContractReceipt": {
-    "path": ".tmp/p5-closure-20261120/sdk-build-current/kernel/kernel-contracts.json",
-    "size": 343000,
-    "sha256": "80399283541d7db900818d2ff2b820dc34aa239be8a9790f56e28eafdd792c52"
+    "path": "D:/Maple_Workflow/MapleSU/.debug/issue50-policy-actions-20261213-r1/default-generated/kernel-contracts.json",
+    "size": 539524,
+    "sha256": "94f555ed15bf9fcd3614c6e56cf934198b18c1217684fd6e5ccafb872bc7e1a0"
   }
 }
