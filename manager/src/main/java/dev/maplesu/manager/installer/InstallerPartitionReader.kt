@@ -43,7 +43,8 @@ internal object InstallerPartitionReader {
     }
 
     /** Last-resort source only. The active slot and its PRE remain the write/rollback target. */
-    internal fun captureAlternate(snapshot: InstallerSnapshot, directory: File): AlternateSlotImages? {
+    internal fun captureAlternate(snapshot: InstallerSnapshot, directory: File,
+                                  sourcePartitions: Set<String>? = null): AlternateSlotImages? {
         check(Process.myUid() == 0) { "INSTALLER_ROOT_REQUIRED" }
         val slot = when (snapshot.slotSuffix) { "_a" -> "_b"; "_b" -> "_a"; else -> return null }
         verifyRuntime(snapshot, requireKernel = true)
@@ -51,7 +52,9 @@ internal object InstallerPartitionReader {
         Os.chmod(directory.path, 0x1c0)
         val handles = linkedMapOf<String, PartitionHandle>()
         try {
-            for (name in listOf("boot", "init_boot", "vbmeta").filter { it in snapshot.partitions }) {
+            for (name in listOf("boot", "init_boot", "vbmeta").filter {
+                it in snapshot.partitions && (sourcePartitions == null || it in sourcePartitions)
+            }) {
                 try { Os.lstat(InstallerSnapshotParser.partitionPath(name, slot)) }
                 catch (error: ErrnoException) { if (error.errno == OsConstants.ENOENT) return null else throw error }
                 val handle = PartitionHandle(name, slot)

@@ -201,7 +201,8 @@ class UltraStatelessEnvironmentRecoveryTest {
             val startup = Startup()
             repeat(3) {
                 val result = UltraEnvironmentAutoSetup.resumedInstallResult(resumed, false) ?: startup.setup()
-                assertEquals("SDK_UPGRADE_PENDING", result.reason)
+                assertEquals(if (resumed == UltraEnvironmentUpgrade.Result.FAILED)
+                    "SDK_UPGRADE_FAILED" else "SDK_UPGRADE_PENDING", result.reason)
                 assertFalse(result.attempted)
                 assertFalse(result.installed)
             }

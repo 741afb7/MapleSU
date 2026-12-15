@@ -32,6 +32,7 @@ internal object StockInstallFlow {
     ): Bundle {
         InstallerServiceClient.beginInstallation(context, taskId, target)
         val restoreManager = if (restoreOriginal) selectedManager.orEmpty() else ""
+        val prepareOriginal = restoreOriginal || selectedImage == null
         val source = File(context.cacheDir, "native-source-$taskId.img")
         var prepareAttempted = false
         var recoveredDeployment: dev.maplesu.manager.ultrakernel.UltraKernelDeploymentNamespace? = null
@@ -42,8 +43,8 @@ internal object StockInstallFlow {
                 prepareAttempted = true
                 onPrepareSubmitted()
                 if (signingOptions.enabled) it.prepareNativeSignedInstall(taskId, target.workMode.name, partition,
-                    restoreOriginal, restoreManager, conflictAccepted, signingOptions.mode(partition).name)
-                else it.prepareNativeInstall(taskId, target.workMode.name, partition, restoreOriginal,
+                    prepareOriginal, restoreManager, conflictAccepted, signingOptions.mode(partition).name)
+                else it.prepareNativeInstall(taskId, target.workMode.name, partition, prepareOriginal,
                     restoreManager, conflictAccepted)
             }
             check(prepared.getString("taskId") == taskId && prepared.getString("kind") == "NATIVE" &&
@@ -134,7 +135,11 @@ internal object StockInstallFlow {
                 VivoCompatibility.prepare(context, target.workMode, candidate, mapOf(partition to input),
                     log, operationId = taskId)
             }
-            signing?.finish(compatible, input) ?: compatible
+            (signing?.finish(compatible, input) ?: compatible).also { final ->
+                if (target == InstallTargetMode.ULTRA)
+                    dev.maplesu.manager.runtime.ultra.UltraInstallTransactions.retainCandidate(
+                        context, final.image, final.sha256, taskId)
+            }
         }, beforeCommit = onWriting, commit = { candidate ->
             InstallerServiceClient.withService(context, persistent = true, rootTarget = target) { service ->
                 if (signing != null) signing.commit(service, candidate)

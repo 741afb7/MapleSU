@@ -1,6 +1,6 @@
 # Architecture
 
-MapleSU is an Android root manager with two work modes. **Normal** builds on KernelSU and its module ecosystem. **Ultra** prepares a kernel patch for the device's own kernel and grants SU through a dedicated runtime. The Manager separates UI, mode detection and routing, image preparation, installation transactions, root sessions and mode backends. Material and Miuix share one orchestration layer, and backend probes and operation results decide which capabilities are available.
+MapleSU is an Android root manager with two work modes. **Normal** builds on KernelSU and its module ecosystem. **Ultra** prepares a kernel patch for the device's own kernel and grants SU through a dedicated runtime. The Manager separates UI, mode detection and routing, image preparation, installation transactions, root sessions and mode backends. Material and Miuix share one orchestration layer; mode routing selects the backend, and SDK operations use their actual receipts rather than cached health as admission criteria.
 
 This page is the map. The guides in the [documentation index](README.md) go deeper. `python tools/check_architecture.py` checks the rules stated here, so the map and the code cannot drift apart unnoticed.
 
@@ -11,7 +11,7 @@ flowchart TD
     UI["Manager · Material / Miuix"] --> Modes["Mode detection and routing"]
     Modes --> Normal["Normal · KernelSU / ksud"]
     Modes --> Ultra["Ultra · runtime adapters"]
-    Ultra --> Native["Lite / Pro native inputs"]
+    Ultra --> Native["Paired Ultra SDK inputs"]
     Ultra --> Lease["Provider-backed temporary root"]
     UI --> Images["image-core · image preparation"]
     Images --> Install["installer-core · write and recovery transactions"]
@@ -32,7 +32,7 @@ flowchart TD
 | `consumer/` | Example app that runs in its own UID | MapleSU |
 | `image-core/` | Boot and vendor_boot inspection, compression, rebuilding and AVB handling; plain Java | MapleSU; format references are recorded in `third_party/DEPENDENCIES.md` |
 | `installer-core/` | File and block-device writes, multi-partition plans, journals and recovery; plain Java | MapleSU |
-| `runtime/` | Native SU execution, supervised sessions, JNI and the Ultra SDK adapters | MapleSU adapters in `runtime/src` and `runtime/ultra`, over pinned inputs in `runtime/upstream` and `runtime/upstream-pro` |
+| `runtime/` | Native SU execution, supervised sessions, JNI and the Ultra SDK adapters | MapleSU adapters in `runtime/src` and `runtime/ultra`, over pinned inputs in `runtime/upstream` and `runtime/maplesu-sdk` |
 | `patch-engine/` | Native kernel analysis and the Lite patch-plan path, with per-kernel release assets | MapleSU, over a pinned patch core in `patch-engine/upstream` |
 | `native-inputs/` | Retained kernel Images, symbols, policy payloads, BTF, configurations and compatibility contracts | Fixed inputs indexed in `release/native-inputs.json` |
 | `jailbreak-providers/` | Temporary-root providers, authenticated leases and kernel adaptation contracts | Per provider; each records its own source and artifacts |
@@ -68,7 +68,7 @@ flowchart TD
 | `pure-java-modules` | `image-core` and `installer-core` import only the JDK and their own packages, so `python tools/check_host.py` tests them with a bare JDK |
 | `app-facing-modules` | `client` and `consumer` stay out of Manager internals; the three Binder interfaces in `dev.maplesu.manager.runtime` are the only shared types |
 | `aidl-parity` | The Binder AIDL in `client/src/main/aidl` and `manager/src/main/aidl` stays byte-identical, because the Manager does not depend on `client` |
-| `native-boundary` | Only a short list of files loads a native library or declares JNI methods; Ultra reaches its SDK only through `runtime/ultra/bridge/NativeBridge.java` |
+| `native-boundary` | Only a short list of files loads a native library or declares JNI methods; Ultra reaches its SDK only through `manager/src/main/java/dev/maplesu/manager/runtime/ultra/bridge/NativeBridge.java` |
 | `third-party-records` | Every directory under `third_party/` has a source, license or manifest record, and every link in `third_party/DEPENDENCIES.md` resolves; directories without a license text are listed as notes |
 | `docs-paths`, `docs-index` | Paths named on this page exist, every top-level directory is described here, and every guide in `docs/` is reachable from the index |
 | `directory-readmes` | Every top-level directory, except build plumbing and the retained inputs, has a README that says what lives there and how to build and test it, and its local links resolve |
@@ -107,7 +107,7 @@ Imports run in both directions today, so treat the split as origin, not as layer
 | Package | Responsibility | Start reading at |
 | --- | --- | --- |
 | `workmode/` | Mode model, detection, routing and switching; per-mode settings storage; snapshots; work-mode screens | `workmode/detect/DetectionRules.kt`, `workmode/switch/ModeSwitchPreflight.kt`, `workmode/storage/ModePaths.kt` |
-| `runtime/` | Native SU execution, supervised sessions and app authorization; `runtime/ultra/` is the Ultra Pro adapter | `runtime/NativeSu.kt`, `runtime/ultra/UltraRuntimeClient.kt` |
+| `runtime/` | Native SU execution, supervised sessions and app authorization; `runtime/ultra/` is the Ultra SDK adapter | `manager/src/main/java/dev/maplesu/manager/runtime/NativeSu.kt`, `manager/src/main/java/dev/maplesu/manager/runtime/NativeSuControl.kt`, `manager/src/main/java/dev/maplesu/manager/runtime/ultra/UltraRuntimeClient.kt` |
 | `installer/` | Root-side installer service, block-device access, baseline provisioning, stock backup resolution | `installer/BlockPartitionAccess.kt` |
 | `modules/` | Module routing, archive inspection and compatibility records | `modules/ModuleModeRouter.kt`, `modules/compat/UltraModuleCompatibilityRegistry.kt` |
 | `ultrakernel/` | Ultra kernel preparation | `ultrakernel/UltraKernelFlow.kt`, `ultrakernel/KernelSeries.kt` |
@@ -118,12 +118,12 @@ Imports run in both directions today, so treat the split as origin, not as layer
 | `market/` | Signed-catalog client for the module market | `market/MapleMarketRepository.kt` |
 | `ksu/` | Glue between the app and the Normal backend in `manager/src/ksu/java` | `ksu/KsuRootChannel.kt` |
 
-The smaller packages (`soter/`, `litehidden/`, `parasite/`, `pro/`) are described by their own sources.
+The smaller packages (`soter/`, `litehidden/`, `parasite/`, `manager/src/main/java/dev/maplesu/manager/runtime/ultra/`) are described by their own sources.
 
 ### Where new code goes
 
 - **Domain logic and orchestration** goes in `dev.maplesu.manager`. If it needs no Android API and no Manager state, put it in `image-core` or `installer-core`, where `python tools/check_host.py` can test it on a bare JDK.
-- **Native calls** extend an existing site: `manager/src/ksu/java` for Normal, `runtime/ultra/bridge/NativeBridge.java` for the Ultra SDK, and the runtime JNI for SU execution. Do not add a library loader elsewhere; `native-boundary` fails if you do.
+- **Native calls** extend an existing site: `manager/src/ksu/java` for Normal, `manager/src/main/java/dev/maplesu/manager/runtime/ultra/bridge/NativeBridge.java` for the Ultra SDK, and the runtime JNI for SU execution. Do not add a library loader elsewhere; `native-boundary` fails if you do.
 - **App-facing API** goes in `client/`. Mirror any AIDL change in `manager/src/main/aidl`; `aidl-parity` fails otherwise.
 - **Screens** follow the screen they extend in `com.maplesu.core.ui`, or the work-mode screens in `workmode/`. Add Material and Miuix variants together, with English default strings and Simplified Chinese strings.
 - **Third-party code** never gets copied into first-party packages. Add a pinned input with a record under `third_party/` and reach it through an existing adapter.
@@ -167,7 +167,7 @@ MapleSU maintains the authorization transactions and SDK adaptations around thos
 - Application grants and revocations are written through the selected backend. The Pro adapter reads back the authorization list before updating its displayed state.
 - Pro authorization-table updates are serialized, written and read back before publishing a live pointer. Failed persistence restores the previous live pointer.
 - Boot restoration refreshes the UID mapping of existing grants within the current boot and credential scope.
-- `runtime/ultra/UltraRuntimeClient.kt` and `runtime/ultra/bridge/NativeBridge.java` centralize SDK calls, request context, concurrency control and structured results.
+- `manager/src/main/java/dev/maplesu/manager/runtime/ultra/UltraRuntimeClient.kt` and `manager/src/main/java/dev/maplesu/manager/runtime/ultra/bridge/NativeBridge.java` centralize SDK calls, request context, concurrency control and structured results.
 
 The public application SDK is a separate Binder interface. Its clients receive session handles and streams; the native backend credentials stay with the Manager and runtime.
 
@@ -209,7 +209,7 @@ WebUI routing follows the module path: KSU asset webroots, the Ultra script prox
 
 An integrating app uses `CooperativeSuClient` from `client/` to verify the installed Manager's signing certificate and explicitly bind its discovery service. The broker returns an already published root executor. An external bind does not start elevation.
 
-The root-side `runtime/NativeSuBinder.kt` reads `Binder.getCallingUid()` and resolves the caller's app identity. It checks authorization, prepares the child process and rechecks authorization before committing execution. The session owner is checked again on every later control call.
+The root-side `manager/src/main/java/dev/maplesu/manager/runtime/NativeSuBinder.kt` reads `Binder.getCallingUid()` and resolves the caller's app identity. It checks authorization, prepares the child process and rechecks authorization before committing execution. The session owner is checked again on every later control call.
 
 Standard input, output and error use file descriptors. Binder carries lifecycle control, exit status, signals, terminal resize and cancellation. Sessions supervise their processes and release resources on closure or owner death. See the [SDK guide](SDK.md) and the separate-UID [example app](../consumer/).
 
@@ -249,7 +249,7 @@ The last row means MapleSU added the file to the manager. It does not assert tha
 
 ## Third-party boundary
 
-Everything under `third_party/`, the pinned input directories (`patch-engine/upstream/`, `runtime/upstream/`, `runtime/upstream-pro/`, `module-policy/upstream/`) and `.deps/` is pinned input. Do not edit it by hand. Update it through the procedure in [Native dependencies](NATIVE_DEPENDENCIES.md), refresh its manifest and keep its notices. MapleSU code adapts these inputs through the adapters described above and never copies them into first-party packages.
+Everything under `third_party/`, the pinned input directories (`patch-engine/upstream/`, `runtime/upstream/`, `runtime/maplesu-sdk/`, `module-policy/upstream/`) and `.deps/` is pinned input. Do not edit it by hand. Update it through the procedure in [Native dependencies](NATIVE_DEPENDENCIES.md), refresh its manifest and keep its notices. MapleSU code adapts these inputs through the adapters described above and never copies them into first-party packages.
 
 The [dependency inventory](../third_party/DEPENDENCIES.md) is the single list of components, pinned versions and licenses. [Credits](../CREDITS.md) and [NOTICE](../NOTICE) carry the acknowledgements and notices. The complete source export retains the native inputs indexed in `release/native-inputs.json`; its archive check verifies their hashes.
 
@@ -263,7 +263,7 @@ The client AAR, the host libraries and the consumer example build separately. A 
 
 ### Replacing a backend input
 
-The SDK is reached only through `runtime/ultra/UltraRuntimeClient.kt`, `runtime/ultra/bridge/NativeBridge.java` and the runtime JNI, and `native-boundary` keeps it that way. A replacement therefore has a bounded contract: the JNI surface of `NativeBridge.java` and the module ABI in the [Ultra native module guide](ULTRA_MODULES.md). Build the replacement against that contract, record its provenance in its own directory or under `third_party/`, and do not copy code from inputs whose terms are not recorded.
+The SDK is reached only through `manager/src/main/java/dev/maplesu/manager/runtime/ultra/UltraRuntimeClient.kt`, `manager/src/main/java/dev/maplesu/manager/runtime/ultra/bridge/NativeBridge.java` and the runtime JNI, and `native-boundary` keeps it that way. A replacement therefore has a bounded contract: the JNI surface of `NativeBridge.java` and the module ABI in the [Ultra native module guide](ULTRA_MODULES.md). Build the replacement against that contract, record its provenance in its own directory or under `third_party/`, and do not copy code from inputs whose terms are not recorded.
 
 ## Changing things safely
 

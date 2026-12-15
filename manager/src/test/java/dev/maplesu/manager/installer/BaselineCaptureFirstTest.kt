@@ -837,7 +837,7 @@ class BaselineCaptureFirstTest {
         assertTrue(ddScript.contains("2>/dev/null"))
         assertTrue("落盘后必须 chown 回 App uid", ddScript.contains("chown 10000:10000"))
 
-        val cleanOutput = "INSTALLED:0\nTAKEOVER:0\nWORK:0\nMODULE:1\nINSTALLER:0\nPRO:0\nMARKERS\n"
+        val cleanOutput = "INSTALLED:0\nTAKEOVER:0\nWORK:0\nMODULE:1\nINSTALLER:0\nULTRA:0\nMARKERS\n"
         val clean = capture.parseMarkers(cleanOutput)
         assertNotNull(clean)
         val cleanMarkers = clean!!

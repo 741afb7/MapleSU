@@ -49,6 +49,8 @@ object UltraEnvironmentUpgrade {
     private const val KEY_FULL_INSTALL_BOOT = "fullInstallCarrierBoot"
     private const val KEY_FULL_INSTALL_ENV_BOOT = "fullInstallEnvironmentBoot"
     private const val KEY_FULL_INSTALL_STAGE = "fullInstallStage"
+    private const val KEY_FULL_INSTALL_TASK = "fullInstallCarrierTask"
+    private const val KEY_CARRIER_PREVIOUS_SUBMISSION = "carrierPreviousSubmission"
 
     enum class Result { SUBMITTED, FAILED, REFUSED }
 
@@ -222,32 +224,85 @@ object UltraEnvironmentUpgrade {
     /** Explicit full installation is independent of the update card and historical metadata. */
     fun installBundled(context: Context): Result = submit(context, repairFault = false, fullInstall = true)
 
-    /** Resume only the user's selected operation; a lost reply never replays a submitted install. */
-    internal fun resumeFullInstall(context: Context): Result? {
+    /** A confirmed carrier write continues through the existing SDK Boot protocol after reboot. */
+    internal fun recordVerifiedCarrier(context: Context, taskId: String, sourceBoot: String) {
         val prefs = context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
-        val boot = UltraEnvironmentAutoSetup.currentBootId() ?: return null
-        val saved = prefs.all
-        if (failedPreparationThisBoot(saved, boot) != null) return null
-        val carrierBoot = saved[KEY_FULL_INSTALL_BOOT]
-        val environmentBoot = saved[KEY_FULL_INSTALL_ENV_BOOT]
-        var continuation = fullInstallContinuation(carrierBoot, environmentBoot, boot, saved[KEY_FULL_INSTALL_STAGE])
-        val recoveredCarrierBoot = saved["lastBoot"] as? String
-        if (continuation == "VERIFY" &&
-            saved["lastPhase"] in setOf("kernel_verified", "kernel_awaiting_reboot") &&
-            !recoveredCarrierBoot.isNullOrBlank() && recoveredCarrierBoot != boot &&
-            recoveredCarrierBoot != environmentBoot) {
-            // Earlier repairs verified a new carrier without superseding the old environment stage.
-            check(prefs.edit().putString(KEY_FULL_INSTALL_BOOT, recoveredCarrierBoot)
-                .putString(KEY_FULL_INSTALL_STAGE, "INSTALL").commit()) {
+        if (prefs.getString(KEY_FULL_INSTALL_TASK, null) == taskId) return
+        check(prefs.edit().putString(KEY_FULL_INSTALL_TASK, taskId)
+            .putString(KEY_CARRIER_PREVIOUS_SUBMISSION, prefs.all[KEY_SUBMITTED_BOOT] as? String)
+            .putString(KEY_FULL_INSTALL_BOOT, sourceBoot)
+            .putString(KEY_FULL_INSTALL_STAGE, "INSTALL").commit()) {
+            "SDK_UPGRADE_CONTINUATION_STORE_FAILED"
+        }
+    }
+
+    /** Rollback closes only this unsubmitted continuation, never an existing SDK submission. */
+    internal fun cancelVerifiedCarrier(context: Context, taskId: String) {
+        val prefs = context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getString(KEY_FULL_INSTALL_TASK, null) != taskId ||
+            prefs.getString(KEY_FULL_INSTALL_STAGE, null) != "INSTALL") return
+        claimedCarrierSubmission(prefs.all)?.let { submitted ->
+            // A reservation that outlived its stage write still owns a possible SDK
+            // operation. Coordinate it by VERIFY; cancellation never permits replay.
+            check(prefs.edit().putString(KEY_FULL_INSTALL_ENV_BOOT, submitted)
+                .putString(KEY_FULL_INSTALL_STAGE, "VERIFY").commit()) {
                 "SDK_UPGRADE_CONTINUATION_STORE_FAILED"
             }
-            continuation = "INSTALL"
+            return
         }
-        return when (continuation) {
-            "NONE", "WAIT" -> null
-            "FAILED" -> Result.FAILED
-            "INSTALL" -> installBundled(context)
-            else -> reconcileCompletedFullInstall(context)
+        // Keep the task receipt to isolate late readbacks after rollback or completion.
+        check(prefs.edit().remove(KEY_FULL_INSTALL_BOOT).remove(KEY_FULL_INSTALL_STAGE).commit()) {
+            "SDK_UPGRADE_CONTINUATION_STORE_FAILED"
+        }
+    }
+
+    private fun claimedCarrierSubmission(saved: Map<String, *>): String? =
+        (saved[KEY_SUBMITTED_BOOT] as? String)?.takeIf {
+            it.isNotBlank() && (saved[KEY_FULL_INSTALL_TASK] as? String)?.isNotBlank() == true &&
+                it != saved[KEY_CARRIER_PREVIOUS_SUBMISSION]
+        }
+
+    /** Resume only the user's selected operation; a lost reply never replays a submitted install. */
+    internal fun resumeFullInstall(context: Context): Result? {
+        return environmentUpgradeTransactionLock.withPageDeadline(onUnavailable = { code ->
+            if (Thread.currentThread().isInterrupted) throw CancellationException(code)
+            Result.REFUSED
+        }) {
+            val prefs = context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
+            val boot = UltraEnvironmentAutoSetup.currentBootId() ?: return@withPageDeadline null
+            var saved = prefs.all
+            if (failedPreparationThisBoot(saved, boot) != null) return@withPageDeadline null
+            val submittedCarrier = claimedCarrierSubmission(saved)
+            if (saved[KEY_FULL_INSTALL_STAGE] == "INSTALL") submittedCarrier?.let { submitted ->
+                // Process death between the reservation and stage writes is read-only
+                // reconciliation, even when the original SDK completion is unknown.
+                check(prefs.edit().putString(KEY_FULL_INSTALL_ENV_BOOT, submitted)
+                    .putString(KEY_FULL_INSTALL_STAGE, "VERIFY").commit()) {
+                    "SDK_UPGRADE_CONTINUATION_STORE_FAILED"
+                }
+                saved = prefs.all
+            }
+            val carrierBoot = saved[KEY_FULL_INSTALL_BOOT]
+            val environmentBoot = saved[KEY_FULL_INSTALL_ENV_BOOT]
+            var continuation = fullInstallContinuation(carrierBoot, environmentBoot, boot, saved[KEY_FULL_INSTALL_STAGE])
+            val recoveredCarrierBoot = saved["lastBoot"] as? String
+            if (continuation == "VERIFY" && submittedCarrier == null &&
+                saved["lastPhase"] in setOf("kernel_verified", "kernel_awaiting_reboot") &&
+                !recoveredCarrierBoot.isNullOrBlank() && recoveredCarrierBoot != boot &&
+                recoveredCarrierBoot != environmentBoot) {
+                // Earlier repairs verified a new carrier without superseding the old environment stage.
+                check(prefs.edit().putString(KEY_FULL_INSTALL_BOOT, recoveredCarrierBoot)
+                    .putString(KEY_FULL_INSTALL_STAGE, "INSTALL").commit()) {
+                    "SDK_UPGRADE_CONTINUATION_STORE_FAILED"
+                }
+                continuation = "INSTALL"
+            }
+            return@withPageDeadline when (continuation) {
+                "NONE", "WAIT" -> null
+                "FAILED" -> Result.FAILED
+                "INSTALL" -> installBundled(context)
+                else -> reconcileCompletedFullInstall(context)
+            }
         }
     }
 
@@ -284,7 +339,8 @@ object UltraEnvironmentUpgrade {
                 val current = prefs.all
                 val observedBoot = UltraEnvironmentAutoSetup.currentBootId()
                 ModeRuntime.activation === activation && (observedBoot == null || observedBoot == boot) &&
-                    listOf(KEY_FULL_INSTALL_BOOT, KEY_FULL_INSTALL_ENV_BOOT, KEY_FULL_INSTALL_STAGE)
+                    listOf(KEY_FULL_INSTALL_BOOT, KEY_FULL_INSTALL_ENV_BOOT, KEY_FULL_INSTALL_STAGE,
+                        KEY_FULL_INSTALL_TASK, KEY_CARRIER_PREVIOUS_SUBMISSION, KEY_SUBMITTED_BOOT)
                         .all { current[it] == saved[it] }
             }
         }
@@ -900,8 +956,8 @@ object UltraEnvironmentUpgrade {
         val marker = prefs.all[KEY_SUBMITTED_BOOT] as? String ?: return false
         val bootId = UltraEnvironmentAutoSetup.currentBootId() ?: return false
         if (marker == bootId) return true
-        // 已经重启过：标记作废，回到按版本判断。
-        prefs.edit().remove(KEY_SUBMITTED_BOOT).apply()
+        // A different boot permits a new explicit action; observation must retain
+        // the original marker for read-only continuation of an unknown submission.
         return false
     }
 

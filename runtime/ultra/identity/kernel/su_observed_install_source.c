@@ -378,12 +378,12 @@ int msu_su_observed_match_saved_member(const struct msu_su_verified_install *ins
     if (!member) return -ENOENT;
     if (member->identity_error) return -EOPNOTSUPP;
     if (first_install_ms != member->identity.first_install_ms ||
-        signer_count != member->identity.signer_count) return -ESTALE;
+        signer_count != member->identity.signer_count) return -ENOENT;
     for (i = 0; i < signer_count; ++i) {
         for (j = 0; j < i; ++j) if (!memcmp(signers[i],signers[j],32)) return -EINVAL;
         for (j = 0; j < member->identity.signer_count; ++j)
             if (!memcmp(signers[i],member->identity.signers[j],32)) break;
-        if (j == member->identity.signer_count) return -ESTALE;
+        if (j == member->identity.signer_count) return -ENOENT;
     }
     return 0;
 }

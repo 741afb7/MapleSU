@@ -105,12 +105,16 @@ object OperationErrorText {
     private val sdkNames = sdkErrors.toMap() +
         ("ERR_MAPLESU_ENV_UNPREPARED" to "SDK 工作环境尚未准备完成")
     private val exact = mapOf(
+        "SDK_UPGRADE_FAILED" to "SDK 工作环境准备失败",
+        "ULTRA_INSTALL_BOOT_ID_UNAVAILABLE" to "读取本次启动标识失败",
+        "SDK_UPGRADE_CONTINUATION_STORE_FAILED" to "保存 SDK 升级续接记录失败，请查询原任务状态",
         "ULTRA_KERNEL_GENERATE_STRUCT_OFFSET" to "目标内核结构布局解析或匹配失败",
         "BTF_ABI_VARIABLE_OBJECT_AMBIGUOUS" to "目标内核变量布局与配套声明不匹配",
         "INSTALLER_STOCK_SLOT_MISMATCH" to "备用槽原图与当前安装不匹配（槽位、分区尺寸、内核版本或镜像布局不同）",
         "INSTALLER_STOCK_SLOT_UNVERIFIED" to "备用槽镜像尚未通过原图验证",
         "INSTALLER_STOCK_BACKUP_UNAVAILABLE" to "未找到可用于本次恢复的原始镜像备份",
         "INSTALLER_STOCK_BACKUP_MISMATCH" to "原始镜像备份的内容、尺寸或摘要不匹配",
+        "INSTALLER_UNPATCHED_SOURCE_UNAVAILABLE" to "当前槽和备用槽均未找到可用的未修补镜像，请选择原始 boot 或 init_boot 进行修补",
         "INSTALLER_STOCK_TARGETS_INVALID" to "原图恢复的目标分区无效",
         "INSTALLER_ROOT_REQUIRED" to "本次分区操作未取得 Root 授权",
         "INSTALLER_DEVICE_CHANGED" to "安装期间设备槽位、系统版本或内核发生变化",

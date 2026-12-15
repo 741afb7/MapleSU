@@ -12,7 +12,7 @@ import sun.misc.Unsafe
 class AutoBootReplayRegressionTest {
     private class AutoPort : UltraAutoSetupAttempt.Port {
         var state = UltraEnvironmentProbe.State.Unknown
-        var afterState: (() -> Unit)? = null
+        var afterReconcileRead: (() -> Unit)? = null
         var blocked: String? = null
         var boot = "boot-1"
         var pending: String? = null
@@ -20,11 +20,12 @@ class AutoBootReplayRegressionTest {
         var installs = 0
         var completions = 0
         var reconciliations = 0
+        var reconciliationReads = 0
         var observedCompletion = false
         var completionOk = true
         var outcome = UltraEnvironmentInstaller.Outcome(true, "OK", verified = false)
         override fun blockedReason(): String? = blocked
-        override fun state() = state.also { afterState?.invoke() }
+        override fun state() = state
         override fun recordAttempt() {}
         override fun alreadySubmitted() = pending != null || completed == boot
         override fun markSubmitted(): Boolean { pending=boot; return true }
@@ -37,8 +38,17 @@ class AutoBootReplayRegressionTest {
             pending=null; completed=boot; return true
         }
         override fun reconcileSubmitted(): Boolean {
+            val originalPending=pending; val originalBoot=boot
+            if (originalPending==null || originalPending==originalBoot) return false
+            fun current() = blockedReason()==null && pending==originalPending && boot==originalBoot
+            if (!current()) return false
+            val verifiedReadback=observedCompletion
+            reconciliationReads++
+            afterReconcileRead?.invoke()
+            if (!current()) return false
+            // Like the production adapter, accept readback only in its original scope.
             reconciliations++
-            return observedCompletion && completeSubmitted()
+            return verifiedReadback && completeSubmitted()
         }
         fun run(recover: () -> UltraEnvironmentAutoSetup.Result? = { null }) = UltraAutoSetupAttempt.run(this,recover)
     }
@@ -115,13 +125,14 @@ class AutoBootReplayRegressionTest {
         assertEquals("boot-1",port.pending); assertEquals(0,port.completions)
     }
 
-    @Test fun runningReconciliationRechecksARealModeSwitchAfterStateRead() {
+    @Test fun runningReconciliationRechecksARealModeSwitchDuringReadback() {
         val port=AutoPort().apply {
             state=UltraEnvironmentProbe.State.Running; pending="boot-old"; observedCompletion=true
-            afterState={ blocked="SWITCH_PENDING" }
+            afterReconcileRead={ blocked="SWITCH_PENDING" }
         }
         val result=port.run()
         assertEquals("SWITCH_PENDING",result.reason)
+        assertEquals(1,port.reconciliationReads)
         assertEquals(0,port.reconciliations); assertEquals(0,port.completions)
         assertEquals("boot-old",port.pending); assertEquals(0,port.installs)
     }
@@ -187,15 +198,20 @@ class AutoBootReplayRegressionTest {
         val source=System.getProperty("maplesu.autoSetupSource")?.let(::File)
             ?: listOf(File(relative),File("manager/$relative")).first{it.isFile}
         val text=source.readText().replace("\r\n","\n")
-        val body=text.substringAfter("override fun reconcileSubmitted(): Boolean {")
-            .substringBefore("override fun markSubmitted()")
-        assertTrue(body.contains("fun reconciliationCurrent() = blockedReason() == null"))
-        assertTrue(body.contains("if (!reconciliationCurrent()) return false"))
-        assertTrue(body.contains("val state = client.environmentState()\n                if (!reconciliationCurrent()"))
-        assertTrue(body.contains("val observation = UltraInstalledIdentityProbe.readAndVerify(appContext, client)\n                if (!reconciliationCurrent()"))
-        assertTrue(body.contains("if (!reconciliationCurrent() ||\n                    !UltraInstalledIdentityProbe.persist(appContext, observation.identity) || !reconciliationCurrent()) return false"))
-        assertTrue(body.contains("reconciliationCurrent() && completeSubmitted(appContext, pending!!, bootId)"))
-        assertTrue(body.contains("reconciliationCurrent() && UltraIdleEnvironmentRecovery.completeSubmitted(appContext, idle!!, bootId)"))
+        val port=text.substringAfter("val port = object : UltraAutoSetupAttempt.Port {")
+            .substringBefore("val result = try")
+        assertTrue(port.contains("UltraEnvironmentAutoSetup.reconcileSubmitted(appContext, bootId, client) { blockedReason() == null }"))
+        val body=text.substringAfter("private fun reconcileSubmitted(")
+            .substringBefore("private fun completeSubmitted(").replace(Regex("\\s+"), " ")
+        assertTrue(body.contains("environmentUpgradeTransactionLock.withPageDeadline"))
+        assertTrue(body.contains("fun originalCurrent() = current() && currentBootId() == bootId &&"))
+        assertTrue(body.contains("prefs.all[KEY_SUBMITTED_BOOT] == pending && UltraIdleEnvironmentRecovery.submittedBoot(context) == idle"))
+        assertTrue(body.contains("if (!originalCurrent()) return@withPageDeadline false"))
+        assertTrue(body.contains("val observation = UltraInstalledIdentityProbe.readAndVerify(context, client) if (!originalCurrent()"))
+        assertTrue(body.contains("val state = client.environmentState() if (!originalCurrent()"))
+        assertTrue(body.contains("if (!originalCurrent() || !UltraInstalledIdentityProbe.persist(context, observation.identity) || !originalCurrent()) return@withPageDeadline false"))
+        assertTrue(body.contains("originalCurrent() && completeSubmitted(context, pending!!, bootId)"))
+        assertTrue(body.contains("current() && UltraIdleEnvironmentRecovery.completeSubmitted(context, idle!!, bootId)"))
         val adapter=text.substringAfter("val port = object : UltraAutoSetupAttempt.Port {")
             .substringBefore("override fun state()")
         assertTrue(adapter.contains("!scopeCurrent() -> \"SDK_IDENTITY_SCOPE_CHANGED\""))

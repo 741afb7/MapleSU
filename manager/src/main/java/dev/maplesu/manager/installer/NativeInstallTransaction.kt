@@ -156,7 +156,7 @@ internal object NativeInstallTransaction {
             val pre = captured.filterKeys { it in names }
             // Resolve a carrier change once, from the immutable PRE of this installation.
             // Unknown or modified recovery bytes retain their original failure semantics.
-            if (operation == "INSTALL" && !restoreOriginal) {
+            if (operation == "INSTALL") {
                 val other = if (partition == "boot") "init_boot" else "boot"
                 val image = pre[other]
                 val ownsOther = image != null && (dev.maplesu.image.UltraInitBootProducer.recognizes(image) ||
@@ -179,13 +179,16 @@ internal object NativeInstallTransaction {
                 record.put("requireSignedOwnedRestore", requireSignedOwnedRestore)
                 val restoreTargets = carrierRestore?.let(::setOf)
                     ?: stockSelection?.takeIf { it.sourceProofs.isNotEmpty() }?.targets
+                val installSourceOnly = operation == "INSTALL" && carrierRestore == null
                 val sources = pre + captured.filterKeys { it == "vbmeta" }
                 val resolution = resolveOriginals(observed, sources, destination, selectedManager, userId,
                     assets, receipts, retainedOriginals, restoreTargets,
                     forRemoval = operation == "RESTORE_STOCK" || carrierRestore != null,
-                    requireSignedOwnedRestore = requireSignedOwnedRestore)
+                    requireSignedOwnedRestore = requireSignedOwnedRestore,
+                    installPartition = partition.takeIf { installSourceOnly })
                 val originals = resolution.originals
                 record.put("originalSource", resolution.family).put("sourceSlot", resolution.sourceSlot)
+                record.put("installSourceOnly", installSourceOnly)
                 record.put("restorationKind", resolution.kind.name)
                 if (resolution.kind == ImageRestorationKind.OWNED_WRITES_REMOVED) {
                     val owned = originals.keys.singleOrNull()
@@ -195,7 +198,9 @@ internal object NativeInstallTransaction {
                         .put("stockRestoreSources", JSONObject()).put("stockRestoreCoverage", "IMAGE_OWNED_RECORD")
                     record.put("ownedRemovalSource", resolution.ownershipSource)
                         .put("ownedRemovalProof", JSONObject().put(owned, observed.partitions.getValue(requireNotNull(owned)).sha256))
-                } else check(originals.keys == (restoreTargets ?: pre.keys)) { "INSTALLER_STOCK_BACKUP_UNAVAILABLE" }
+                } else check(originals.keys == (if (installSourceOnly) setOf(partition) else restoreTargets ?: pre.keys)) {
+                    "INSTALLER_STOCK_BACKUP_UNAVAILABLE"
+                }
                 record.put("originals", JSONObject().apply {
                     originals.forEach { (name, image) ->
                         check(image.canonicalFile == File(destination, "$name.img").canonicalFile &&
@@ -204,7 +209,7 @@ internal object NativeInstallTransaction {
                         put(name, digest(image))
                     }
                 })
-                if (restoreTargets == null && resolution.kind == ImageRestorationKind.EXACT_STOCK)
+                if (!installSourceOnly && restoreTargets == null && resolution.kind == ImageRestorationKind.EXACT_STOCK)
                     record.put("baselineDirectory", NativeStockBaseline.publish(observed, originals)
                     ?: error("INSTALLER_STOCK_BACKUP_UNAVAILABLE"))
             }
@@ -382,7 +387,7 @@ internal object NativeInstallTransaction {
                 val companion = File(directory, "compatibility-$name.img")
                 InstallerImageInput.copy(descriptor, companion, snapshot.partitions.getValue(name).size)
                 val expected = requireNotNull(companionImages.getString("$name.sha256"))
-                val source = if (name == "vendor_boot" || !record.getBoolean("restoreOriginal"))
+                val source = if (name == "vendor_boot" || record.optJSONObject("originals")?.has(name) != true)
                     snapshot.partitions.getValue(name).sha256 else record.getJSONObject("originals").getString(name)
                 check(companionImages.getString("$name.sourceSha256") == source &&
                     expected.matches(Regex("[0-9a-f]{64}")) && digest(companion) == expected) { "INSTALLER_IMAGE_CHANGED" }
@@ -695,15 +700,18 @@ internal object NativeInstallTransaction {
     private fun resolveOriginals(snapshot: InstallerSnapshot, live: Map<String, File>, output: File,
         selectedManager: String, userId: Int, assets: dev.maplesu.manager.ultrakernel.UltraKernelAssetSource?,
         receipts: File?, retainedOriginals: List<File>, restoreTargets: Set<String>? = null,
-        forRemoval: Boolean = false, requireSignedOwnedRestore: Boolean = true): StockOriginalResolver.Resolution {
+        forRemoval: Boolean = false, requireSignedOwnedRestore: Boolean = true,
+        installPartition: String? = null): StockOriginalResolver.Resolution {
+        val resolver = StockOriginalResolver(assets, receipts, retainedOriginals,
+            alternate = { InstallerPartitionReader.captureAlternate(snapshot, it, installPartition?.let(::setOf)) })
+        if (installPartition != null) return resolver.resolveForInstall(snapshot, live, output,
+            installPartition, selectedManager, userId)
         val baseline = if (restoreTargets == null) NativeStockBaseline.originals(snapshot, output, assets, receipts, retainedOriginals)
             else NativeStockBaseline.originalsForRestore(snapshot, output, restoreTargets,
                 assets = assets, receipts = receipts, retainedOriginals = retainedOriginals)
         baseline?.let {
             return StockOriginalResolver.Resolution(it, "maplesu", snapshot.slotSuffix)
         }
-        val resolver = StockOriginalResolver(assets, receipts, retainedOriginals,
-            alternate = { InstallerPartitionReader.captureAlternate(snapshot, it) })
         return if (forRemoval) resolver.resolveForRestore(snapshot, live, output, restoreTargets, selectedManager, userId,
                 requireSignedOwnedRestore = requireSignedOwnedRestore)
             else if (restoreTargets == null) resolver.resolve(snapshot, live, output, selectedManager, userId)

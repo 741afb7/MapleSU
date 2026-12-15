@@ -142,6 +142,20 @@ class CheckArchitectureTest(unittest.TestCase):
 
     # -- docs-paths / docs-index --------------------------------------------------------------------
 
+    def test_rooted_runtime_reference_is_not_resolved_as_a_manager_relative_path(self):
+        self.write("runtime/src/su_main.cpp", "")
+        self.write("manager/src/main/java/dev/maplesu/manager/runtime/ultra/bridge/NativeBridge.java", "")
+        self.write("docs/ARCHITECTURE.md", "`runtime/` `manager/` `docs/`\n`runtime/ultra/bridge/NativeBridge.java`\n")
+        problems = ca.rule_docs_paths(self.repo()).problems
+        self.assertTrue(any("`runtime/ultra/bridge/NativeBridge.java` does not exist" in p for p in problems))
+
+    def test_runtime_readme_checks_module_relative_directories(self):
+        self.write("runtime/src/su_main.cpp", "")
+        self.write("runtime/README.md", "`src/` `pro/bridge/`\n")
+        self.write("docs/ARCHITECTURE.md", "`runtime/` `docs/`\n")
+        problems = ca.rule_docs_paths(self.repo()).problems
+        self.assertEqual(["runtime/README.md: `pro/bridge/` does not exist"], problems)
+
     def test_architecture_doc_paths_and_top_level_directories(self):
         self.write("manager/src/main/java/dev/maplesu/manager/workmode/detect/DetectionRules.kt", "")
         self.write("tools/check_architecture.py", "")
@@ -472,6 +486,120 @@ class CheckArchitectureTest(unittest.TestCase):
             problems = ca.rule_portable_paths(self.repo()).problems
             self.assertEqual(1, len(problems))
             self.assertTrue(problems[0].startswith("fixtures/run.py:"))
+
+    def native_provenance(self, name=None):
+        import hashlib
+        name = name or "manager/src/main/assets/ultra-init-bridge/components/" + "a" * 64 + "/BUNDLE-SOURCES.json"
+        data = b'{"producer": "D:/Maple_Workflow/source"}\n'
+        entry = {"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        self.write(name, data)
+        self.write("release/native-inputs.json", json.dumps({"files": [entry]}))
+        return name, data, entry
+
+    def test_registered_native_json_provenance_keeps_original_producer_paths(self):
+        for name in (None, "manager/src/main/assets/ultra-manager-claim/manifest.json"):
+            with self.subTest(name=name):
+                name, data, entry = self.native_provenance(name)
+                result = ca.rule_portable_paths(self.repo())
+                self.assertTrue(result.passed, result.problems)
+                self.assertEqual(data, (self.root / name).read_bytes())
+                (self.root / name).unlink()
+
+    def test_native_provenance_requires_one_registered_record(self):
+        name, data, entry = self.native_provenance()
+        for entries in ([], [entry, entry], [entry, dict(entry, sha256="0" * 64)]):
+            with self.subTest(entries=entries):
+                self.write("release/native-inputs.json", json.dumps({"files": entries}))
+                problems = ca.rule_portable_paths(self.repo()).problems
+                self.assertTrue(any("native provenance registration invalid" in p for p in problems), problems)
+
+    def test_native_provenance_requires_exact_size_and_digest(self):
+        name, data, entry = self.native_provenance()
+        for changed in (dict(entry, bytes=len(data) + 1), dict(entry, sha256="0" * 64)):
+            with self.subTest(entry=changed):
+                self.write("release/native-inputs.json", json.dumps({"files": [changed]}))
+                problems = ca.rule_portable_paths(self.repo()).problems
+                self.assertTrue(any("retained provenance bytes changed" in p for p in problems), problems)
+
+    def test_native_provenance_rejects_malformed_manifest_and_record(self):
+        name, data, entry = self.native_provenance()
+        manifests = ["{", "[]", "{}", '{"files": {}}', '{"files": [null]}']
+        manifests += [json.dumps({"files": [dict(entry, **change)]}) for change in (
+            {"bytes": str(len(data))}, {"bytes": True}, {"bytes": -1}, {"sha256": "X" * 64}, {"sha256": None})]
+        for manifest in manifests:
+            with self.subTest(manifest=manifest):
+                self.write("release/native-inputs.json", manifest)
+                problems = ca.rule_portable_paths(self.repo()).problems
+                self.assertTrue(any("native provenance registration invalid" in p for p in problems), problems)
+
+    def test_native_provenance_rejects_symbolic_link_files_and_parents(self):
+        from unittest import mock
+        name, data, entry = self.native_provenance()
+        asset = self.root / name
+        repo = self.repo()
+        for symlink in (asset, asset.parent, self.root / "release/native-inputs.json", self.root / "release"):
+            with self.subTest(symlink=symlink), mock.patch.object(
+                    Path, "is_symlink", new=lambda path: path == symlink):
+                problems = ca.rule_portable_paths(repo).problems
+                self.assertTrue(any("native provenance registration invalid" in p for p in problems), problems)
+
+    def test_native_provenance_read_errors_are_rejections(self):
+        from unittest import mock
+        name, data, entry = self.native_provenance()
+        original = Path.open
+        for blocked in (self.root / name, self.root / "release/native-inputs.json"):
+            with self.subTest(blocked=blocked):
+                repo = self.repo()
+                def denied(path, *args, **kwargs):
+                    if path == blocked:
+                        raise PermissionError("read denied")
+                    return original(path, *args, **kwargs)
+                with mock.patch.object(Path, "open", new=denied):
+                    problems = ca.rule_portable_paths(repo).problems
+                self.assertTrue(any("provenance" in p and ("read failed" in p or "registration invalid" in p)
+                                    for p in problems), problems)
+
+    def test_native_provenance_does_not_exempt_neighbors_or_registered_source(self):
+        import hashlib
+        name, data, entry = self.native_provenance()
+        neighbors = [name.replace("BUNDLE-SOURCES.json", "neighbor.json"),
+                     "manager/src/main/assets/ultra-manager-claim/neighbor.json",
+                     "manager/src/main/java/example/Source.kt"]
+        entries = [entry]
+        for neighbor in neighbors:
+            self.write(neighbor, data)
+            entries.append({"path": neighbor, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+        self.write("release/native-inputs.json", json.dumps({"files": entries}))
+        problems = ca.rule_portable_paths(self.repo()).problems
+        self.assertEqual(len(neighbors), len(problems), problems)
+        for neighbor in neighbors:
+            self.assertTrue(any(p.startswith(neighbor + ":") for p in problems), problems)
+
+    def test_native_provenance_rejects_a_missing_registered_asset(self):
+        name, data, entry = self.native_provenance()
+        repo = self.repo()
+        (self.root / name).unlink()
+        problems = ca.rule_portable_paths(repo).problems
+        self.assertTrue(any("retained provenance read failed" in p for p in problems), problems)
+
+    def test_native_provenance_registration_is_checked_without_host_paths(self):
+        import hashlib
+        name, data, entry = self.native_provenance()
+        data = b'{"producer": "relative/source"}\n'
+        self.write(name, data)
+        self.write("release/native-inputs.json", json.dumps({"files": [dict(
+            entry, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())]}))
+        self.assertTrue(ca.rule_portable_paths(self.repo()).passed)
+        self.write("release/native-inputs.json", '{"files": []}')
+        self.assertFalse(ca.rule_portable_paths(self.repo()).passed)
+
+    def test_native_provenance_does_not_skip_binary_or_large_tampered_bytes(self):
+        name, data, entry = self.native_provenance()
+        for changed in (b"\0" + data, data + b" " * 2_000_001):
+            with self.subTest(bytes=len(changed)):
+                self.write(name, changed)
+                problems = ca.rule_portable_paths(self.repo()).problems
+                self.assertTrue(any("retained provenance bytes changed" in p for p in problems), problems)
 
     # -- origin report ---------------------------------------------------------------------------
 

@@ -366,7 +366,8 @@ object UltraEnvironmentAutoSetup {
         pendingThisBoot -> Result(false, false, "SDK_UPGRADE_PENDING")
         resumed == UltraEnvironmentUpgrade.Result.SUBMITTED -> Result(true, true, "SDK_UPGRADE_SUBMITTED")
         preparationFailure != null -> Result(resumed != null, false, preparationFailure)
-        // A failed prior-boot continuation still owns the original submission.
+        // Preserve the original submission; a completed failed read is not an in-flight operation.
+        resumed == UltraEnvironmentUpgrade.Result.FAILED -> Result(false, false, "SDK_UPGRADE_FAILED")
         resumed != null -> Result(false, false, "SDK_UPGRADE_PENDING")
         else -> null
     }

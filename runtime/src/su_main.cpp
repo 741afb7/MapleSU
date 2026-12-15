@@ -1,4 +1,5 @@
 #include "su_protocol.h"
+#include "relay_buffer.h"
 #include "l3_su_abi.h"
 #include <algorithm>
 #include <climits>
@@ -211,7 +212,7 @@ int relay(int socket, int master, const maplesu::SuRequest& request) {
         sigemptyset(&action.sa_mask);
         if (sigaction(signal, &action, nullptr) != 0) return fail("signal setup failed", 71);
     }
-    std::string input, output_buffer;
+    maplesu::RelayBuffer input, output_buffer;
     bool input_open = request.terminals & 1;
     bool master_open = master >= 0;
     int result = 69;
@@ -236,8 +237,8 @@ int relay(int socket, int master, const maplesu::SuRequest& request) {
         }
         pollfd events[] = {
             {socket, static_cast<short>(exited ? 0 : POLLIN), 0},
-            {master_open ? master : -1, static_cast<short>((output_buffer.size() < 65536 ? POLLIN : 0) | (!input.empty() ? POLLOUT : 0)), 0},
-            {input_open && input.size() < 65536 ? STDIN_FILENO : -1, POLLIN, 0},
+            {master_open ? master : -1, static_cast<short>((!output_buffer.full() ? POLLIN : 0) | (!input.empty() ? POLLOUT : 0)), 0},
+            {input_open && !input.full() ? STDIN_FILENO : -1, POLLIN, 0},
             {!output_buffer.empty() ? output : -1, POLLOUT, 0},
         };
         const int polled = poll(events, std::size(events), 100);
@@ -249,26 +250,28 @@ int relay(int socket, int master, const maplesu::SuRequest& request) {
             if (message != 'E' || !maplesu::read_u32(socket, code) || code > 255) break;
             result = static_cast<int>(code); exited = true; input_open = false;
         }
-        if (master_open && (events[1].revents & (POLLIN | POLLHUP | POLLERR))) {
-            char bytes[4096]; const ssize_t count = read(master, bytes, sizeof(bytes));
+        if (master_open && !output_buffer.full() && (events[1].revents & (POLLIN | POLLHUP | POLLERR))) {
+            char bytes[4096]; const ssize_t count = read(master, bytes,
+                std::min(sizeof(bytes), maplesu::RelayBuffer::limit - output_buffer.size()));
             if (count > 0) output_buffer.append(bytes, count);
             else if (count == 0 || (count < 0 && errno == EIO)) master_open = false;
             else if (errno != EAGAIN && errno != EINTR) break;
         }
         if (events[2].revents & (POLLIN | POLLHUP)) {
-            char bytes[4096]; const ssize_t count = read(STDIN_FILENO, bytes, sizeof(bytes));
+            char bytes[4096]; const ssize_t count = read(STDIN_FILENO, bytes,
+                std::min(sizeof(bytes), maplesu::RelayBuffer::limit - input.size()));
             if (count > 0) input.append(bytes, count);
             else if (count == 0) { input_open = false; input.push_back(4); }
             else if (errno != EINTR && errno != EAGAIN) break;
         }
         if (master_open && !input.empty() && (events[1].revents & POLLOUT)) {
             const ssize_t count = write(master, input.data(), std::min<size_t>(input.size(), 4096));
-            if (count > 0) input.erase(0, count);
+            if (count > 0) input.consume(count);
             else if (count < 0 && errno != EAGAIN && errno != EINTR) break;
         }
         if (!output_buffer.empty() && (events[3].revents & POLLOUT)) {
             const ssize_t count = write(output, output_buffer.data(), std::min<size_t>(output_buffer.size(), 4096));
-            if (count > 0) output_buffer.erase(0, count);
+            if (count > 0) output_buffer.consume(count);
             else if (count < 0 && errno != EAGAIN && errno != EINTR) break;
         }
         if (exited && (!master_open || master < 0) && output_buffer.empty()) break;

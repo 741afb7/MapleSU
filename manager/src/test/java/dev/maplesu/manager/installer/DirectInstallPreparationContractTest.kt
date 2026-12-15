@@ -8,6 +8,24 @@ import java.io.File
 class DirectInstallPreparationContractTest {
     private fun source(path: String) = File("src/main/java/$path").readText()
 
+    @Test fun directInstallSelectsOnlyTheRequestedInputWithoutRequiringABaselinePublication() {
+        val native = source("dev/maplesu/manager/installer/NativeInstallTransaction.kt")
+        val preparation = native.substringAfter("val carrierRestore =").substringBefore("rebind(record, requirePre = true)")
+        assertTrue(preparation.contains("val installSourceOnly = operation == \"INSTALL\" && carrierRestore == null"))
+        assertTrue(preparation.contains("installPartition = partition.takeIf { installSourceOnly }"))
+        assertTrue(preparation.contains("if (!installSourceOnly && restoreTargets == null"))
+        val resolver = native.substringAfter("private fun resolveOriginals(").substringBefore("private fun stockRestoreTargets")
+        assertTrue(resolver.indexOf("resolver.resolveForInstall") < resolver.indexOf("NativeStockBaseline.originals"))
+        assertTrue(resolver.contains("installPartition?.let(::setOf)"))
+    }
+
+    @Test fun directPartitionInputSelectionDoesNotApplyToAnExplicitSelectedImage() {
+        val flow = source("dev/maplesu/manager/installer/StockInstallFlow.kt")
+        assertTrue(flow.contains("val prepareOriginal = restoreOriginal || selectedImage == null"))
+        assertTrue(flow.contains("partition, prepareOriginal,"))
+        assertTrue(flow.contains("restoreOriginal") && flow.contains("selectedImage"))
+    }
+
     @Test fun selectingDirectInstallDoesNotStartAnotherPartitionOrRecoverySession() {
         val screen = source("com/maplesu/core/ui/screen/install/InstallScreen.kt")
         val page = screen.substringBefore("private fun probeInstallBoot(")
@@ -17,18 +35,17 @@ class DirectInstallPreparationContractTest {
         assertFalse(page.contains("UltraKernelFlow.initBootArtifact"))
         assertFalse(page.contains("installerTarget != null"))
         assertTrue(page.contains("else InstallPartition.ALLOWED"))
-        assertTrue(page.contains("directAccessReady = hasRoot && pageResumed && existingRootConflictAccepted"))
+        assertTrue(page.contains("directAccessReady = !directInstallSuppressed && pageResumed && existingRootConflictAccepted"))
     }
 
     @Test fun explicitTargetDoesNotRunTopologyDiscoveryOrDecodeRecoveryBeforePre() {
         val cli = source("com/maplesu/core/ui/util/KsuCli.kt")
-        val planning = cli.substringAfter("val discoveredTarget =").substringBefore("var directRequest =")
+        val planning = cli.substringAfter("val discoveredTarget =").substringBefore("val availablePartitions")
         assertTrue(planning.contains("partition.isNullOrBlank()"))
         assertTrue(planning.contains("requestedTarget == InstallTargetMode.NORMAL"))
-        assertTrue(planning.contains("service.getBootInstall(\"\")"))
-        assertTrue(planning.indexOf("service.getBootInstall") < planning.indexOf("service.observeBootChain"))
-        assertTrue(planning.contains("rethrowInstallerCancellation(error)"))
-        assertTrue(planning.contains("Optional environment carrier verification failed; preparing installation"))
+        assertTrue(planning.contains("StockInstallPreflight.discoverTarget(ksuApp, requestedTarget)"))
+        assertFalse(planning.contains("service.getBootInstall"))
+        assertFalse(planning.contains("service.observeBootChain"))
         assertFalse(planning.contains("installedCarrierPartition("))
         assertFalse(planning.contains("capturePairedBoot"))
         assertFalse(planning.contains("initBootArtifact("))

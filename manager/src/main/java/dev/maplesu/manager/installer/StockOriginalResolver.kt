@@ -25,6 +25,77 @@ internal class StockOriginalResolver(
                           val kind: ImageRestorationKind = ImageRestorationKind.EXACT_STOCK,
                           val ownershipSource: String = "")
 
+    /** A reinstall needs an unpatched input, not a proof that it is the factory image. */
+    fun resolveForInstall(snapshot: InstallerSnapshot, live: Map<String, File>, output: File,
+                          partition: String, selectedManager: String = "", userId: Int = 0): Resolution {
+        check(partition in setOf("boot", "init_boot") && partition in snapshot.partitions) {
+            "INSTALLER_PARTITION_INVALID"
+        }
+        val sizes = mapOf(partition to snapshot.partitions.getValue(partition).size)
+        val sourceAssets = assets ?: dev.maplesu.manager.ultrakernel.UltraKernelMemoryAssets(emptyMap())
+        val recovery = UltraKernelOriginalRecovery(sourceAssets)
+        val lineage = receipts ?: File(output, "no-receipts")
+        fun candidate(images: Map<String, File>, slot: String): Resolution? {
+            val image = images[partition] ?: return null
+            if (!image.isFile || Files.isSymbolicLink(image.toPath()) || image.length() != sizes[partition]) return null
+            val header = try { BootImageInspector.inspect(image) } catch (error: java.io.IOException) {
+                if (error is java.io.InterruptedIOException || Thread.currentThread().isInterrupted) throw error
+                return null
+            }
+            if ((partition == "boot") != (header.kernelSize > 0)) return null
+            // Selecting an input needs only our marker, not a valid inverse of an
+            // already patched image. A damaged owned record still excludes this slot.
+            if (hasSdkRecoveryMarker(image, header)) return null
+            val ramdisk = dev.maplesu.image.RamdiskInspector.inspect(image)
+            if (ramdisk.malformed && ramdisk.errorCode != "EMPTY_RAMDISK" ||
+                dev.maplesu.image.UltraInitBootProducer.recognizes(image)) return null
+            if (partition == "boot") {
+                if (recovery.generatedKernelWithDeployment(image, lineage) != null ||
+                    recovery.installedSpec(image, lineage) != null) return null
+                val release = UltraKernelSpec.releaseOf(UltraKernelPlan.readKernel(image))
+                val flow = UltraKernelFlow(File(output, "input-markers"), sourceAssets)
+                if (flow.selectForRelease(release)?.usable?.any {
+                        flow.inspect(image, it).alreadyPatched
+                    } == true) return null
+            }
+            if (slot == snapshot.slotSuffix) check(UltraKernelSpec.sha256(image) ==
+                snapshot.partitions.getValue(partition).sha256) { "INSTALLER_IMAGE_CHANGED" }
+            return publish(mapOf(partition to image), sizes, output, "slot-input", slot)
+        }
+        candidate(live, snapshot.slotSuffix)?.let { return it }
+        if (snapshot.slotSuffix in setOf("_a", "_b")) {
+            alternate(File(output, "alternate"))?.let { other ->
+                check(other.slot == if (snapshot.slotSuffix == "_a") "_b" else "_a") {
+                    "INSTALLER_STOCK_SLOT_MISMATCH"
+                }
+                candidate(other.images, other.slot)?.let { return it }
+            }
+        }
+        // Existing exact recovery remains useful when both slots carry a patch.
+        return try {
+            resolve(snapshot, live, output, selectedManager, userId, restoreTargets = setOf(partition))
+        } catch (error: Exception) {
+            rethrowInstallerCancellation(error)
+            throw IllegalStateException("INSTALLER_UNPATCHED_SOURCE_UNAVAILABLE", error)
+        }
+    }
+
+    /** The opaque image-owned region is distinct from a KSU ramdisk marker. */
+    private fun hasSdkRecoveryMarker(image: File, header: BootImageInspector.Report): Boolean {
+        val components = listOf(header.kernelOffset to header.kernelSize, header.ramdiskOffset to header.ramdiskSize,
+            header.secondOffset to header.secondSize, header.recoveryDtboOffset to header.recoveryDtboSize,
+            header.dtbOffset to header.dtbSize, header.signatureOffset to header.signatureSize)
+        val end = components.filter { it.second > 0 }.fold(header.pageSize) { end, (offset, bytes) ->
+            maxOf(end, ((offset + bytes + header.pageSize - 1) / header.pageSize) * header.pageSize)
+        }
+        if (image.length() - end < 8) return false
+        return RandomAccessFile(image, "r").use { input ->
+            input.seek(end)
+            val marker = ByteArray(8).also(input::readFully)
+            marker.contentEquals(byteArrayOf(77, 83, 85, 82, 82, 69, 71, 0)) // MSURREG\0
+        }
+    }
+
     fun resolveForRestore(snapshot: InstallerSnapshot, live: Map<String, File>, output: File,
                           targets: Set<String>?, selectedManager: String = "", userId: Int = 0,
                           requireSignedOwnedRestore: Boolean = true): Resolution {

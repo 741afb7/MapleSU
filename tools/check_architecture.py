@@ -77,6 +77,7 @@ MANAGER_SOURCE_ROOTS = (
 NATIVE_SITES: dict[str, str] = {
     "manager/src/ksu/java/dev/maplesu/manager/ksu/KsuNatives.kt": "Normal: KernelSU supercall JNI",
     "manager/src/main/java/dev/maplesu/manager/runtime/NativeSu.kt": "native SU client",
+    "manager/src/main/java/dev/maplesu/manager/runtime/NativeSuControl.kt": "resident SU control through the same SU JNI shim",
     "manager/src/main/java/dev/maplesu/manager/runtime/NativeSessionProcess.kt": "supervised native sessions",
     "manager/src/main/java/dev/maplesu/manager/runtime/NativeSuBootstrap.java": "root-side bootstrap entry",
     "manager/src/main/java/dev/maplesu/manager/runtime/ultra/bridge/NativeBridge.java":
@@ -124,6 +125,11 @@ LOCAL_PATH_EXEMPT_DIRECTORIES = ("upstream", "maplesu-sdk")
 #: Files that name these strings in order to refuse them.
 LOCAL_PATH_DETECTORS = ("tools/check_architecture.py", "tools/tests/test_check_architecture.py",
                         "zygisk/package.py", "zygisk/tests/host_checks.py")
+
+#: Packaged producer receipts are data only when their native-input record matches exactly.
+LOCAL_PATH_NATIVE_PROVENANCE = re.compile(
+    r"(?:manager/src/main/assets/ultra-init-bridge/components/[0-9a-f]{64}/BUNDLE-SOURCES\.json"
+    r"|manager/src/main/assets/ultra-manager-claim/manifest\.json)")
 
 #: These exact retained receipts and IR headers describe their original producer.
 #: JSON is provenance data; IR is still scanned after removing only its source metadata.
@@ -425,27 +431,33 @@ def rule_third_party_records(repo: Repo) -> Result:
 
 
 CODE_SPAN = re.compile(r"`([^`\n]+)`")
-PATH_TOKEN = re.compile(r"^\.?/?[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+/?$")
+PATH_TOKEN = re.compile(r"^\.?/?[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*/?$")
 
 
 def rule_docs_paths(repo: Repo) -> Result:
-    result = Result("docs-paths", "Paths named in docs/ARCHITECTURE.md exist")
+    result = Result("docs-paths", "Paths named in the architecture and runtime guides exist")
     if not repo.has(ARCHITECTURE_DOC):
         result.problems.append(f"{ARCHITECTURE_DOC}: missing")
         return result
     text = repo.text(ARCHITECTURE_DOC)
-    checked = set()
-    for token in CODE_SPAN.findall(text):
-        if token in checked or not PATH_TOKEN.match(token):
+    for document in (ARCHITECTURE_DOC, "runtime/README.md"):
+        if not repo.has(document):
             continue
-        checked.add(token)
-        relative = token[2:] if token.startswith("./") else token.lstrip("/")
-        candidates = [root + relative for root in DOC_PATH_ROOTS]
-        if any(repo.has(c) for c in candidates):
-            continue
-        if any(repo.is_excluded(c) for c in candidates):
-            continue
-        result.problems.append(f"{ARCHITECTURE_DOC}: `{token}` does not exist")
+        checked = set()
+        for token in CODE_SPAN.findall(repo.text(document)):
+            if token in checked or "/" not in token or not PATH_TOKEN.match(token):
+                continue
+            checked.add(token)
+            relative = token[2:] if token.startswith("./") else token.lstrip("/")
+            # A repository-rooted path must not accidentally resolve inside Manager.
+            if repo.has(relative.split("/")[0] + "/"):
+                candidates = [relative]
+            else:
+                candidates = [posixpath.join(posixpath.dirname(document), relative)] + [
+                    root + relative for root in DOC_PATH_ROOTS]
+            if any(repo.has(c) or repo.is_excluded(c) for c in candidates):
+                continue
+            result.problems.append(f"{document}: `{token}` does not exist")
     top_level = sorted({PurePosixPath(n).parts[0] for n in repo.files if len(PurePosixPath(n).parts) > 1})
     for directory in top_level:
         if not repo.is_excluded(directory) and f"`{directory}/`" not in text:
@@ -572,6 +584,7 @@ def rule_pinned_scripts(repo: Repo) -> Result:
 
 def rule_portable_paths(repo: Repo) -> Result:
     result = Result("portable-paths", "No file hard-codes a maintainer's machine")
+    native_inputs = None
     for name in repo.files:
         parts = PurePosixPath(name).parts
         if (name.startswith(LOCAL_PATH_EXEMPT_PREFIXES) or name in LOCAL_PATH_DETECTORS
@@ -579,6 +592,30 @@ def rule_portable_paths(repo: Repo) -> Result:
             continue
         path = repo.root / name
         retained = LOCAL_PATH_RETAINED_PROVENANCE.get(name)
+        expected_size = None
+        if LOCAL_PATH_NATIVE_PROVENANCE.fullmatch(name):
+            try:
+                if native_inputs is None:
+                    manifest = PurePosixPath("release/native-inputs.json")
+                    if any((repo.root / part).is_symlink() for part in (manifest, *manifest.parents)):
+                        raise ValueError("native-input manifest is a symbolic link")
+                    native_inputs = json.loads(repo.data(manifest.as_posix()))["files"]
+                if not isinstance(native_inputs, list) or any(not isinstance(item, dict) for item in native_inputs):
+                    raise ValueError("native inputs must be a list of records")
+                matching = [item for item in native_inputs if item.get("path") == name]
+                if len(matching) != 1:
+                    raise ValueError("needs exactly one native-input record")
+                item = matching[0]
+                if (type(item["bytes"]) is not int or item["bytes"] < 0 or not isinstance(item["sha256"], str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"])):
+                    raise ValueError("invalid native-input size or SHA-256")
+                relative = PurePosixPath(name)
+                if any((repo.root / part).is_symlink() for part in (relative, *relative.parents)):
+                    raise ValueError("native provenance path is a symbolic link")
+                retained, expected_size = item["sha256"], item["bytes"]
+            except (KeyError, OSError, TypeError, ValueError) as error:
+                result.problems.append(f"{name}: native provenance registration invalid: {error}")
+                continue
         try:
             with path.open("rb") as stream:
                 head = stream.read(4096)
@@ -590,7 +627,8 @@ def rule_portable_paths(repo: Repo) -> Result:
                 result.problems.append(f"{name}: retained provenance read failed: {error}")
             continue
         if retained is not None:
-            if path.is_symlink() or hashlib.sha256(data).hexdigest() != retained:
+            if (path.is_symlink() or hashlib.sha256(data).hexdigest() != retained
+                    or expected_size is not None and len(data) != expected_size):
                 result.problems.append(f"{name}: retained provenance bytes changed")
             elif name.endswith(".json"):
                 continue

@@ -30,7 +30,7 @@ struct msu_auth_binary {
 };
 struct msu_auth_journal { u64 revision, grant_revision, tomb_revision, profile_revision, max_profile_revision; bool switch_pending, decision_present, profile_present; };
 struct msu_auth_marker { u32 uid; u64 revision; bool found; };
-struct msu_auth_identity { u32 uid, member_count; struct msu_auth_span bytes; };
+struct msu_auth_identity { u32 uid, member_count; struct msu_auth_span bytes; bool matches; };
 struct msu_auth_json { const u8 *data; size_t size, at; };
 struct msu_auth_store_intent {
     u64 revision;
@@ -731,11 +731,12 @@ static int msu_auth_identity_read(struct msu_auth_binary *binary,struct msu_auth
     struct msu_auth_identity *identity)
 {
     u64 uid,count = 1; u32 j,k; size_t start = binary->position;
+    bool matches = true;
     if (msu_auth_number(binary,4,&uid) || !msu_auth_target_uid(uid) ||
         (binary->version >= 2 && msu_auth_number(binary,4,&count)) || !count || count > 1024)
         return -EBADMSG;
     if (installation && installation->full_uid == uid && count != installation->member_count)
-        return -ESTALE;
+        matches = false;
     for (j = 0; j < count; ++j) {
         int error = msu_auth_member_read(binary,member);
         if (error) return error;
@@ -753,13 +754,14 @@ static int msu_auth_identity_read(struct msu_auth_binary *binary,struct msu_auth
             memcpy(package,member->package.data,member->package.size); package[member->package.size] = 0;
             for (k = 0; k < installation->member_count; ++k)
                 if (!strcmp(package,installation->members[k].package)) break;
-            if (k == installation->member_count) return -ESTALE;
+            if (k == installation->member_count) matches = false;
             error = msu_su_observed_match_saved_member(installation,package,
                 member->installed,member->signers,member->signer_count);
-            if (error) return error;
+            if (error == -ENOENT) matches = false;
+            else if (error) return error;
         }
     }
-    identity->uid = uid; identity->member_count = count;
+    identity->uid = uid; identity->member_count = count; identity->matches = matches;
     identity->bytes.data = binary->data + start; identity->bytes.size = binary->position - start;
     return 0;
 }
@@ -780,7 +782,7 @@ static int msu_auth_binary_scan(struct msu_auth_document *document,
     struct msu_auth_span *names; struct msu_auth_identity *grants;
     struct msu_auth_marker *markers; struct msu_su_profile *profile;
     u32 *profile_uids = NULL; u32 i,j,used = 0,marker_count = 0,marker_capacity; u64 profile_count = 0;
-    struct msu_su_saved_grant *selected; bool found = false;
+    struct msu_su_saved_grant *selected; bool found = false,selected_matches = true;
     int error = msu_auth_binary_open(document,&binary);
     if (error) return error;
     grants = kvmalloc_array(binary.count ? binary.count : 1,sizeof(*grants),GFP_KERNEL);
@@ -809,7 +811,8 @@ static int msu_auth_binary_scan(struct msu_auth_document *document,
         for (j = 0; j < i; ++j) if (grants[j].uid == uid) { error = -EBADMSG; goto out; }
         if (allowed) { error = msu_auth_add_uid(uids,capacity,&used,uid); if (error) goto out; }
         if (wanted != ~0U && wanted == uid) {
-            found = true; selected->full_uid = uid; selected->decision = allowed;
+            found = true; selected_matches &= grants[i].matches;
+            selected->full_uid = uid; selected->decision = allowed;
             selected->profile.use_default = true;
             selected->profile.allow_su = true;
             if (installation) memcpy(selected->installation_id,installation->installation_id,sizeof(selected->installation_id));
@@ -843,7 +846,7 @@ static int msu_auth_binary_scan(struct msu_auth_document *document,
             error = msu_auth_add_uid(uids,capacity,&used,identity.uid);
             if (error) goto out;
             if (wanted == identity.uid) {
-                found = true; selected->full_uid = identity.uid;
+                found = true; selected_matches &= identity.matches; selected->full_uid = identity.uid;
                 selected->decision = profile->allow_su && binary.enabled && !journal.switch_pending &&
                     journal.tomb_revision <= journal.grant_revision;
                 selected->profile = *profile;
@@ -853,7 +856,14 @@ static int msu_auth_binary_scan(struct msu_auth_document *document,
     }
     for (i = 0; i < marker_count; ++i) if (!markers[i].found) { error = -EBADMSG; goto out; }
     if (binary.position != binary.size) { error = -EBADMSG; goto out; }
-    if (wanted != ~0U && !found) { error = -ENOENT; goto out; }
+    if (wanted != ~0U && (!found || !selected_matches)) {
+        /* A complete, well-formed saved identity for an older installation is
+         * not a grant for this held installation. Keep full source validation;
+         * the existing no-grant path publishes a default denial for this UID. */
+        if (found && !selected_matches)
+            pr_warn("MapleSU native UID stage=authority-identity-stale uid=%u error=%d decision=deny\n",wanted,-ESTALE);
+        error = -ENOENT; goto out;
+    }
     if (uids) { sort(uids,used,sizeof(*uids),msu_auth_u32_compare,NULL); *count = used; }
     if (grant) *grant = *selected;
     error = 0;

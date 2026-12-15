@@ -5,6 +5,71 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OperationErrorTextTest {
+    @Test fun sdkUpgradeFailureNamesPreparationAndNeverMeansPendingOrSuccess() {
+        val code = "SDK_UPGRADE_FAILED"
+        assertEquals("SDK 工作环境准备失败", OperationErrorText.description(code))
+        val shown = OperationErrorText.format(code)
+        assertTrue(shown.contains("原始码：$code"))
+        assertFalse(shown.contains("处理中"))
+        assertFalse(shown.contains("成功"))
+        assertFalse(shown.contains("未安装"))
+        assertTrue(OperationErrorText.description("SDK_UPGRADE_PENDING").contains("处理中"))
+    }
+
+    @Test fun sdkUpgradeContinuationFailureNamesPersistenceAndRetainsTheOriginalTask() {
+        val code = "SDK_UPGRADE_CONTINUATION_STORE_FAILED"
+        assertEquals("保存 SDK 升级续接记录失败，请查询原任务状态", OperationErrorText.description(code))
+        val shown = OperationErrorText.format(code)
+        assertTrue(shown.contains("原始码：$code"))
+        assertFalse(shown.contains("处理中"))
+        assertFalse(shown.contains("成功"))
+    }
+
+    @Test fun installBootIdentityFailureNamesTheReadInsteadOfAssumingMissingInstallation() {
+        val code = "ULTRA_INSTALL_BOOT_ID_UNAVAILABLE"
+        assertEquals("读取本次启动标识失败", OperationErrorText.description(code))
+        val shown = OperationErrorText.format(code)
+        assertTrue(shown.contains("原始码：$code"))
+        assertFalse(shown.contains("处理中"))
+        assertFalse(shown.contains("成功"))
+        assertFalse(shown.contains("未安装"))
+    }
+
+    @Test fun noUnpatchedSlotSourceExplainsTheActualInputFailureAndImageSelection() {
+        val code = "INSTALLER_UNPATCHED_SOURCE_UNAVAILABLE"
+        assertEquals("当前槽和备用槽均未找到可用的未修补镜像，请选择原始 boot 或 init_boot 进行修补",
+            OperationErrorText.description(code))
+        val shown = OperationErrorText.localize("phase=PREPARE code=$code")
+        assertTrue(shown.contains("phase=PREPARE"))
+        assertTrue(shown.contains("原始码：$code"))
+        assertFalse(shown.contains("备份"))
+        assertFalse(shown.contains("成功"))
+    }
+
+    @Test fun preparationFailurePresentationRetainsNestedErrorErrnoEffectsAndRawReceipt() {
+        val labels = mapOf(
+            "SDK_UPGRADE_FAILED" to "SDK 工作环境准备失败",
+            "SDK_UPGRADE_CONTINUATION_STORE_FAILED" to "保存 SDK 升级续接记录失败，请查询原任务状态",
+            "ULTRA_INSTALL_BOOT_ID_UNAVAILABLE" to "读取本次启动标识失败",
+            "INSTALLER_UNPATCHED_SOURCE_UNAVAILABLE" to "当前槽和备用槽均未找到可用的未修补镜像",
+        )
+        labels.forEach { (code, label) ->
+            val raw = "phase=PREPARE code=$code:ERR_READ_CHILD_ERRCODE:-19914 errno=116 effects=8201 completed=1"
+            val bytes = raw.toByteArray()
+            val shown = OperationErrorText.localize(raw)
+            assertTrue(shown, shown.contains(label))
+            assertTrue(shown.contains("原始码：$code"))
+            assertTrue(shown.contains("原始码：ERR_READ_CHILD_ERRCODE"))
+            assertTrue(shown.contains("原始码：-19914"))
+            assertTrue(shown.contains("errno=116（本次请求所绑定的身份或数据已过期）"))
+            assertTrue(shown.contains("effects=8201 completed=1"))
+            assertFalse(shown.contains("处理中"))
+            assertFalse(shown.contains("成功"))
+            assertEquals(shown, OperationErrorText.localize(shown))
+            assertArrayEquals(bytes, raw.toByteArray())
+        }
+    }
+
     @Test fun workLayoutCandidateFailuresKeepTheirChineseCauseAndOriginalCode() {
         listOf("SELECTOR", "CONSUMERS", "REFERENCE", "DATA").forEach { reason ->
             val code = "ULTRA_KERNEL_CLAIM_LAYOUT_VARIANT_$reason"

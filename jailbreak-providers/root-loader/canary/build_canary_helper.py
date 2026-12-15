@@ -2,7 +2,7 @@
 
 The helper is the only userspace program the canary module execs
 (`jailbreak-providers/root-loader/module/maplesu_root.c` ->
-`/data/user_de/0/dev.maplesu.manager/maplesu-bootstrap`). It is deliberately
+`/data/user/0/dev.maplesu.manager/bs`). It is deliberately
 tiny: raw syscalls, no libc, no crt, static non-PIE, so there is no dynamic
 linker, no ART and no bionic dependency in the kernel-domain handover path.
 
@@ -372,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
             "tools": {"clang": tool_version(tool(ndk, "clang")), "ndk": rel(ndk),
                       "python": platform.python_version(),
                       "platform": platform.platform()},
-            "devicePath": "/data/user_de/0/dev.maplesu.manager/maplesu-bootstrap",
+            "devicePath": "/data/user/0/dev.maplesu.manager/bs",
             "deviceMode": "0700",
             "facts": facts,
             "commands": [" ".join(command)] if command else [],

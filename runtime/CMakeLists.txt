@@ -17,6 +17,10 @@ target_compile_features(maplesu-su PRIVATE cxx_std_20)
 target_compile_options(maplesu-su PRIVATE -Wall -Wextra -Werror)
 target_link_options(maplesu-su PRIVATE -Wl,--gc-sections -Wl,-z,relro,-z,now)
 
+add_executable(maplesu-relay-buffer-test EXCLUDE_FROM_ALL tests/relay_buffer_test.cpp)
+target_compile_features(maplesu-relay-buffer-test PRIVATE cxx_std_20)
+target_compile_options(maplesu-relay-buffer-test PRIVATE -Wall -Wextra -Werror)
+
 add_library(maplesu_bootstrap SHARED src/su_bootstrap.cpp src/session_process.cpp src/block_partition_access.cpp)
 target_compile_features(maplesu_bootstrap PRIVATE cxx_std_20)
 target_compile_options(maplesu_bootstrap PRIVATE -Wall -Wextra -Werror)

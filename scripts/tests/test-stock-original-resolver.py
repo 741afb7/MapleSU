@@ -21,6 +21,7 @@ def main():
     parser.add_argument("--typecheck-service", action="store_true")
     parser.add_argument("--manager-classes", type=Path)
     parser.add_argument("--manager-java-classes", type=Path)
+    parser.add_argument("--libsu-service-classes", type=Path)
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -58,7 +59,7 @@ def main():
             with zipfile.ZipFile(aar) as archive:
                 destination.write_bytes(archive.read("classes.jar"))
             dependencies.append(destination)
-        dependencies += [ROOT / "third_party/libsu-service/build/intermediates/compile_library_classes_jar/debug/bundleLibCompileToJarDebug/classes.jar",
+        dependencies += [args.libsu_service_classes or ROOT / "third_party/libsu-service/build/intermediates/compile_library_classes_jar/debug/bundleLibCompileToJarDebug/classes.jar",
             ROOT / "installer-core/build/libs/installer-core.jar",
             java_classes]
     compiler = cached_jar("org.jetbrains.kotlin", "kotlin-compiler-embeddable", "2.4.20")
@@ -69,7 +70,7 @@ def main():
     bootstrap_type_inputs = []
     if args.typecheck_service:
         sources += [installer / (name + ".kt") for name in [
-            "InstallerPartitionReader", "NativeInstallTransaction", "InstallerPartitionService", "BaselineProvisioner", "NativeStockBaseline"]]
+            "InstallerPartitionReader", "NativeInstallTransaction", "InstallerPartitionService", "BaselineProvisioner", "NativeStockBaseline", "StockInstallFlow"]]
         # The native service retains the bootstrap's typed failure. Compile its
         # actual pure result/exception declarations without selecting root setup.
         bootstrap_source = ROOT / "manager/src/main/java/dev/maplesu/manager/ksu/KsuBootstrap.kt"
@@ -80,16 +81,18 @@ def main():
         sources.append(bootstrap_fixture)
         bootstrap_type_inputs.append(bootstrap_source)
     tests = ["StockOriginalResolverTest", "StockBackupResolverTest", "StockOriginalAvbTest",
-        "StockRestoreTargetsTest", "NativeInstallSequenceTest"]
+        "StockRestoreTargetsTest", "NativeInstallSequenceTest", "DirectInstallPreparationContractTest", "DirectInstallSourceWiringTest"]
     if args.typecheck_service:
         tests += ["BaselineCaptureFirstTest", "NativeStockBaselineTest", "NativeInstallSourceExportContractTest"]
     sources += [ROOT / "manager/src/test/java/dev/maplesu/manager/installer" / (name + ".kt") for name in tests]
     jar = out / "tests.jar"
     classpath = os.pathsep.join(map(str, dependencies))
+    checked_sources = sources + [java_source, transaction_source, *bootstrap_type_inputs]
+    before = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in checked_sources}
     build = subprocess.run([java, "-Xmx768m", "-cp", os.pathsep.join(map(str, [compiler] + dependencies)),
         "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-jvm-target", "21",
         "-Xfriend-paths=" + str(classes), "-classpath", classpath, "-d", str(jar), *map(str, sources)],
-        cwd=ROOT / "manager", capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        cwd=ROOT / "manager", capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=360)
     (out / "compile.log").write_text(build.stdout + build.stderr, encoding="utf-8")
     if build.returncode:
         print(build.stdout + build.stderr)
@@ -99,15 +102,16 @@ def main():
         cwd=ROOT / "manager", capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
     log = result.stdout + result.stderr
     (out / "regression.log").write_text(log, encoding="utf-8")
-    record = dict(recordedAt=datetime.now(timezone.utc).isoformat(), passed=result.returncode == 0,
+    stable = all(hashlib.sha256(p.read_bytes()).hexdigest() == before[str(p)] for p in checked_sources)
+    record = dict(recordedAt=datetime.now(timezone.utc).isoformat(), passed=result.returncode == 0 and stable,
         exitCode=result.returncode, scope="Real product container, receipt/spec recovery and stock-source selection on host JVM",
-        deviceAccess=False, partitionWrites=False,
+        deviceAccess=False, partitionWrites=False, sourceInputsStable=stable,
         dependencyClasses=[str(classes.resolve()), str(java_classes.resolve())],
         sourceSha256={(p.relative_to(ROOT).as_posix() if p.is_relative_to(ROOT) else str(p)):
             hashlib.sha256(p.read_bytes()).hexdigest() for p in sources + [java_source, transaction_source, *bootstrap_type_inputs]})
     (out / "verification.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(log)
-    raise SystemExit(result.returncode)
+    raise SystemExit(result.returncode if stable else 1)
 
 
 if __name__ == "__main__":

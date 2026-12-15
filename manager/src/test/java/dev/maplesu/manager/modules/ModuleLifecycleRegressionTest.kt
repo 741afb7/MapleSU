@@ -15,6 +15,25 @@ class ModuleLifecycleRegressionTest {
         assertFalse("Catalog I/O belongs on the worker", create.contains("LiteScriptModuleBackend(this)"))
     }
 
+    @Test fun everyAcceptedStartPromotesBeforeModeOrFinishingCanReturn() {
+        val service = source("dev/maplesu/manager/modules/LiteModuleBootService.kt")
+        val start = service.substringAfter("override fun onStartCommand(").substringBefore("private fun isLiteMode()")
+        val promote = start.indexOf("promoteToForeground()")
+        assertTrue(promote >= 0)
+        assertTrue(promote < start.indexOf("if (finishing.get())"))
+        assertTrue(promote < start.indexOf("if (!isLiteMode())"))
+    }
+
+    @Test fun dispatchOwnershipAndForegroundStatusLastUntilServiceDestruction() {
+        val service = source("dev/maplesu/manager/modules/LiteModuleBootService.kt")
+        val worker = service.substringAfter("private val deadline").substringBefore("override fun onDestroy()")
+        assertFalse("Ending a worker must not demote a reusable Service", worker.contains("stopForeground("))
+        assertFalse("Only destruction releases the Service dispatch owner", worker.contains("startup.complete("))
+        val destroy = service.substringAfter("override fun onDestroy()").substringBefore("companion object")
+        assertTrue(destroy.contains("startup.complete(dispatchToken, finishing.get() && retryPreparation"))
+        assertTrue(destroy.contains("stopForeground(STOP_FOREGROUND_REMOVE)"))
+    }
+
     @Test fun destroyingWorkerDoesNotWaitForModuleLockOnMainThread() {
         val service = source("dev/maplesu/manager/modules/LiteModuleBootService.kt")
         val destroy = service.substringAfter("override fun onDestroy()").substringBefore("companion object")

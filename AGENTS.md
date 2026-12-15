@@ -145,3 +145,22 @@
 
 - 恢复或启用原生能力时，同时核对最终 reference callback ABI、实际 callback origin 合集与 CFI callback/typeid 集合，而非只检查 nested metadataComplete、编译开关或 Payload 解析。内部 validator 别名沿用同一定义的真实对象、源码、命令、依赖、入口前缀与参数证明，禁用和旧来源保留原行为；缺定义、签名、前缀或来源仍返回真实失败。
 - 原生实编前先以完整 App Carrier/SpecGenerator/Flow 的红例锁定最终消费合同，并在明确派生诊断副本上跑完后续链路；仅测试单个 producer/collector 或 load(parse)会漏掉最终连接。诊断字段派生、真实源码修补、新代完整编译、正式归档修补和 QEMU/设备结果分别记录，诊断副本通过不替代正式产物回归。
+
+
+## 2026-12-15：重新安装选源、前台生命周期与过时授权
+
+- 直接重新安装的修补输入与精确恢复原图分别处理。历史备份缺失或失配不作为安装前置；优先读取当前槽，再读取相反 A/B 槽中未带 SDK 补丁的目标分区输入，不要求预置原图摘要、当前版本一致、其他分区字节一致或完整 vbmeta 原厂来源证明。保留镜像基本格式、SDK 补丁识别、明确目标槽与本次 PRE/输入传输/实际写入回执；只更换修补输入，不随之恢复无关分区，也不把该输入发布为已证明的原厂 baseline。取消、中断和未知提交保持原语义。
+- worker 完成与 Android Service 销毁是两条生命周期。每次 onStartCommand 都履行已接受的前台启动协议，前台状态及 dispatch 所有权保持至 onDestroy；完成/超时窗口中的重复启动只收尾，不重放任务。准备失败仅在真实销毁后的下一次前台恢复中重试，回归执行实际产品 Service 和工作线程。
+- 完整且稳定的保存授权身份与当前安装不匹配，表示当前安装没有该授权，沿既有默认拒绝路径处理；先完整解析 bin/journal/profile 后再作此判断。单个过时 UID 不升级为整个首启失败。持有 pin 生命周期失效、权限/I/O、畸形数据、动态源变化及未知提交仍保留真实错误，严禁整体吞掉 ESTALE 或清保护标记冒充首启成功。
+- relay 缓冲以读游标消费，达到阈值后再压缩；用实际中继的短写/背压、逐字输出和搬移字节计数回归，保持 64 KiB 背压与 EOF/信号/提交门。文档里的仓库根路径不借 Manager 相对路径碰巧解析通过；模块 README 的目录引用也纳入检查。
+
+
+## 2026-12-15：刷写续接、提交归属与已修补镜像识别
+
+- 普通与签名 Ultra 候选均在真实写入前保留；只有匹配 task/hash 的已知写入回执建立下一 boot 的 SDK Boot 续接。未知写入不推导成功，取消与回滚按真实提交归属收尾；清除保护由既有 SDK Boot 准备链完成，不手删标志伪造成功。
+- 新 carrier handoff 与旧 SDK resume/reconcile/finish 使用相同环境事务锁，并固定 Env→Tx 锁序；最后 current 检查到真实清理之间隔离新任务，保持同 worker 重入，不以另一把对象锁冒充事务互斥。
+- 保留旧 submitted marker 快照以区分历史记录与本次 SDK claim。marker 已落盘而 INSTALL 尚未更新时只协调原提交为 VERIFY；回滚、普通版本读取及旧 kernel phase 不删除或夺取该归属，不重提未知 SDK 安装。只读的 submittedThisBoot 只比较，不清历史记录。
+- 新增锁入口沿既有中断协议抛 CancellationException(code)并保留 interrupt flag；deadline 保留实际返回及原在途状态。以实际 resume、旧 finish、新 observer 的交叉和 marker/stage 中断窗口复现，不只测纯状态转换。真实 FAILED 与 PENDING 分开。
+- A/B 重新选源先按已有 SDK 正标记排除已修补输入，不把完整 inverse、CRC、namespace 或原图摘要验证成功作为读取干净另一槽的前置。损坏的 MSURREG 恢复内容仍是已 SDK 输入；Normal KSU ramdisk 标记不等于 SDK 标记。取消、中断和真实资产读取错误保留，显式原厂恢复合同另行处理。
+- 生成来源 JSON 与程序硬编码分开：仅精确已定义路径、唯一 native-input 登记、实际尺寸/SHA 及非链接路径通过时保留 producer 信息；未登记、篡改、重复冲突和相邻源码继续失败，不忽略整目录。
+- 新代冻结前按真实清单计算变更交集，选外测试以独立回归证明绑定，不凭文件名猜测入选。长等待或构建超时保留原退出、finally、日志及产物；同源续编或新尝试使用独立工具/回执，并重新执行完整交付校验，不将旧失败改成成功。

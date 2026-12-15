@@ -269,12 +269,11 @@ file-range filter (keep symbols whose address is past EOF) and point `--symbols`
    `+0x38` is `offset` (not `nokprobe_inline`). Harmless — the module zeroes the object
    and touches only `addr`/`symbol_name` — but the comments mislead the next reader
    (`kprobe.opcode` really lives at `+0x50`, `pre_handler` at `+0x40`).
-3. **`helperPathPolicy` is a MISMATCH** (D-5): the module hard-codes
-   `/data/user_de/0/dev.maplesu.manager/maplesu-bootstrap`
-   (`maplesu_root.c:51-52`) while the App stages the helper at
-   `/data/user_de/0/dev.maplesu.manager/bs`. As written, step 4 hands
-   `call_usermodehelper()` a path that does not exist and `init_module` returns `-ENOENT`
-   after restoring the enforcing byte. Step 2/3 fix; this contract does not touch the C.
+3. **`helperPathPolicy` matches the current module** (D-5, corrected by step-3 D3-3):
+   `MAPLESU_HELPER_PATH` is `/data/user/0/dev.maplesu.manager/bs`, matching
+   the App-staged `<CE-dataDir>/bs` and the contract's `policyPath`. The former
+   device-encrypted `maplesu-bootstrap` path is obsolete; the module and canary
+   build receipts use the CE path.
 4. **The four vendor handlers are not in this build** (`runtimeLookups`, `not-in-build`):
    no symbol row and no BTF `FUNC` for any of them, so step 3 is a no-op on this device
    and the `!= NULL` guard is doing the work. Matches decision D-3 in

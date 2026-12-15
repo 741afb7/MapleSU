@@ -2,6 +2,7 @@ package dev.maplesu.manager.runtime.ultra
 
 import android.content.Context
 import dev.maplesu.manager.compat.ultraPreferences
+import dev.maplesu.manager.runtime.withPageDeadline
 import dev.maplesu.manager.installer.InstallCandidateImage
 import dev.maplesu.manager.ultrakernel.UltraKernelContextAssets
 import dev.maplesu.manager.ultrakernel.UltraKernelOriginalRecovery
@@ -26,18 +27,33 @@ internal object UltraInstallTransactions {
         }
     }
 
-    @Synchronized
     fun observe(context: Context, taskId: String?, state: String?, imageSha256: String?, rebootSourceState: String? = null) {
+        // SDK completion owns this same lock. Always acquire it before the image
+        // transaction monitor: SDK carrier upgrades reenter observe on their worker.
+        environmentUpgradeTransactionLock.withPageDeadline(onUnavailable = { error(it) }) {
+            observeExclusive(context, taskId, state, imageSha256, rebootSourceState)
+        }
+    }
+
+    @Synchronized
+    private fun observeExclusive(context: Context, taskId: String?, state: String?, imageSha256: String?, rebootSourceState: String?) {
         val prefs = context.ultraPreferences(PREFS, Context.MODE_PRIVATE)
         if (taskId == null || prefs.getString("operationId", null) != taskId) return
         val effective = if (state == "REBOOT_REQUESTED" && rebootSourceState == "RESTORED") "RESTORED" else state
         when (effective) {
             "REBOOT_REQUIRED", "REBOOT_REQUESTED", "BOOT_IMAGE_VERIFIED" -> {
                 check(imageSha256 == prefs.getString("sha256", null)) { "ULTRA_KERNEL_CANDIDATE_CHANGED" }
+                // Publish the handoff first. A repeated read after process death is
+                // idempotent in the upgrade journal, even if this commit was interrupted.
+                if (!prefs.getBoolean("committed", false))
+                    UltraEnvironmentUpgrade.recordVerifiedCarrier(context, taskId,
+                        checkNotNull(prefs.getString("sourceBoot", null)) { "ULTRA_INSTALL_BOOT_ID_UNAVAILABLE" })
                 check(prefs.edit().putBoolean("committed", true).commit()) { "ULTRA_INSTALL_TRANSACTION_STORE_FAILED" }
             }
-            "RESTORED", "ROLLED_BACK", "FAILED_BEFORE_WRITE", "FAILED_PRE_WRITE" ->
+            "RESTORED", "ROLLED_BACK", "FAILED_BEFORE_WRITE", "FAILED_PRE_WRITE", "CANCELLED" -> {
+                UltraEnvironmentUpgrade.cancelVerifiedCarrier(context, taskId)
                 check(prefs.edit().clear().commit()) { "ULTRA_INSTALL_TRANSACTION_STORE_FAILED" }
+            }
         }
     }
 

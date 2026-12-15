@@ -113,10 +113,20 @@ class UltraEnvironmentUpgradePolicyTest {
         assertFalse("uninstall wipes modules and grants", source.contains("uninstallEnvironment"))
     }
 
-    @Test fun upgradeIsUltraOnlyRecheckedAndMarkedBeforeWriting() {
+    @Test fun upgradeCallsTheInstallerDirectlyAfterLifecycleAndDurableMarker() {
         val source = upgradeSource()
-        assertTrue(source.contains("ModeRuntime.active != WorkMode.LITE"))
-        assertTrue(source.contains("UltraEnvUpgradePolicy.decide(readObservation(app, {}, binding).first)"))
-        assertTrue(source.indexOf(".commit()") in 0 until source.indexOf("UltraEnvironmentInstaller.install("))
+        val body = source.substringAfter("private fun submitExclusive(").substringBefore("/** Diagnostics only:")
+        val beforeWrite = body.substringBefore("val bootId = installBoot")
+        assertTrue(beforeWrite.contains("ModeRuntime.activation !== installActivation"))
+        assertTrue(beforeWrite.contains("WorkModeSwitchSession.executing"))
+        assertTrue(beforeWrite.contains("UltraEnvironmentAutoSetup.currentBootId() != installBoot"))
+        assertTrue(beforeWrite.contains("!binding.current()"))
+        assertTrue(source.contains("!Thread.currentThread().isInterrupted"))
+        assertFalse(body.contains("UltraEnvUpgradePolicy.decide("))
+        val install = body.indexOf("UltraEnvironmentInstaller.install(")
+        val marker = body.indexOf("prefs.edit().putString(KEY_SUBMITTED_BOOT, bootId).commit()")
+        val verification = body.indexOf(".putString(KEY_FULL_INSTALL_STAGE, \"VERIFY\").commit()", marker)
+        assertTrue(marker >= 0 && marker < install)
+        assertTrue(verification > marker && verification < install)
     }
 }

@@ -2,7 +2,6 @@ package dev.maplesu.manager.liteweb.daemon
 
 import dev.maplesu.manager.litehidden.RecoveryIdentity
 import dev.maplesu.manager.liteweb.LiteWebUnhideCodes
-import dev.maplesu.manager.runtime.ultra.UltraRuntimeClient
 import java.io.File
 import java.nio.file.Files
 import java.util.zip.ZipEntry
@@ -10,59 +9,53 @@ import java.util.zip.ZipOutputStream
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Historical key-recovery regressions now exercise protected identity + current-task SDK access. */
+/** Historical key recovery uses protected identity; actual SDK receipts are tested separately. */
 class DaemonRecoveryKeyTest {
     private val pkg = "dev.maplesu.manager"
     private val appAndroidId = "0123456789abcdef"
     private val systemAndroidId = "fedcba9876543210"
     private fun identity(androidId: String = appAndroidId, packageName: String = pkg) =
         requireNotNull(RecoveryIdentity.of(androidId, packageName, 10_123))
-    private fun sdk() = DaemonUltraSdkResult.Ready(UltraRuntimeClient(), "current-task")
 
     @Test fun protectedAppIdentityDoesNotNeedTheSystemAndroidIdOrAStoredSecret() {
         var calls = 0
-        val readiness = DaemonManagerRecoveryReadiness({ identity().toJson() }, { calls++; true }, ::sdk)
+        val readiness = DaemonManagerRecoveryReadiness { calls++; identity().toJson() }
         assertTrue(readiness.ready())
         assertEquals(1, calls)
         assertNotEquals(appAndroidId, systemAndroidId)
     }
 
-    @Test fun currentTaskAccessDoesNotDependOnEitherAndroidIdAsADecryptionKey() {
+    @Test fun identityReadinessDoesNotDependOnEitherAndroidIdAsADecryptionKey() {
         for (androidId in listOf(appAndroidId, systemAndroidId)) {
-            assertTrue(DaemonManagerRecoveryReadiness({ identity(androidId).toJson() }, { true }, ::sdk).ready())
+            assertTrue(DaemonManagerRecoveryReadiness { identity(androidId).toJson() }.ready())
         }
     }
 
     @Test fun staleProtectedIdentityNeverFallsBackToAnotherPackage() {
-        var sdkCalls = 0
-        val readiness = DaemonManagerRecoveryReadiness(
-            { identity(packageName = "other.manager").toJson() }, { error("foreign identity") },
-            { sdkCalls++; sdk() })
+        var reads = 0
+        val readiness = DaemonManagerRecoveryReadiness { reads++; identity(packageName = "other.manager").toJson() }
         assertFalse(readiness.ready())
-        assertEquals(0, sdkCalls)
+        assertEquals(1, reads)
     }
 
     @Test fun renamedPackageDoesNotBorrowTheFixedManagersRecoveryAuthority() {
         val renamed = "dev.maplesu.manager.beta"
-        assertFalse(DaemonManagerRecoveryReadiness({ identity(packageName = renamed).toJson() },
-            { error("wrong manager") }, ::sdk).ready())
+        assertFalse(DaemonManagerRecoveryReadiness { identity(packageName = renamed).toJson() }.ready())
     }
 
-    @Test fun unavailableSdkCannotClaimRecoveryAndDoesNotPublishIdentityMaterial() {
+    @Test fun unavailableSdkDoesNotGateIdentityReadinessOrPublishIdentityMaterial() {
         val missing = DaemonUltraSdkResult.Unavailable("SU_AUTH_BACKEND_UNAVAILABLE", "sdk_channel")
-        assertFalse(DaemonManagerRecoveryReadiness({ identity().toJson() },
-            { error("no current-task channel") }, { missing }).ready())
+        assertTrue(DaemonManagerRecoveryReadiness { identity().toJson() }.ready())
         assertFalse(missing.toString().contains(appAndroidId))
         assertFalse(missing.toString().contains(systemAndroidId))
     }
 
-    @Test fun absentAndMalformedIdentityFailBeforeAnySdkAccess() {
+    @Test fun absentAndMalformedIdentityFailWithoutAnSdkReadinessProbe() {
         var calls = 0
         for (text in listOf(null, "   ", "bm90LW91cnM=", "{}")) {
-            assertFalse(DaemonManagerRecoveryReadiness({ text }, { error("identity not established") },
-                { calls++; sdk() }).ready())
+            assertFalse(DaemonManagerRecoveryReadiness { calls++; text }.ready())
         }
-        assertEquals(0, calls)
+        assertEquals(4, calls)
     }
 
     @Test fun missingBootObservationStillLoadsAndReturnsTheActualSdkReceipt() {
@@ -87,8 +80,7 @@ class DaemonRecoveryKeyTest {
 
     @Test fun corruptedIdentityIsRejectedInsteadOfUsingASystemValueFallback() {
         assertNull(RecoveryIdentity.parse("{\"v\":1,\"androidId\":\"$appAndroidId\"}"))
-        assertFalse(DaemonManagerRecoveryReadiness({ "garbage" },
-            { error("corrupted identity") }, ::sdk).ready())
+        assertFalse(DaemonManagerRecoveryReadiness { "garbage" }.ready())
     }
 
     // ── 回读判定（remove_su_auth 之后） ───────────────────────────────────

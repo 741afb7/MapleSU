@@ -62,6 +62,7 @@ struct dir_context { int unused; };
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define min(a,b) ((a) < (b) ? (a) : (b))
 #define container_of(ptr,type,member) ((type *)((char *)(ptr) - offsetof(type,member)))
+#define pr_warn(...) fprintf(stderr,__VA_ARGS__)
 #define MSU_AUTH_ACTOR_TYPE bool
 #define MSU_AUTH_CONTINUE true
 #define MSU_AUTH_STOP false
@@ -108,7 +109,7 @@ int main(int argc,char **argv) {
  struct msu_auth_document binary=read_document(argv[1]),journal=read_document(argv[2]);
  struct msu_su_saved_grant grant={0};struct msu_auth_journal state;
  struct msu_auth_marker markers[8];u32 used=0,uids[8]={0},count=0;
- int decoded=msu_auth_journal_decode(&journal,uid,&state,markers,8,&used);
+ int decoded=msu_auth_journal_decode(&journal,&binary,uid,&state,markers,8,&used);
  expect(valid ? decoded==0 : decoded==-EBADMSG,"journal-target-domain");
  if(valid && !decoded)expect(state.profile_present&&state.profile_revision==state.revision&&state.revision>0&&used==1&&markers[0].uid==uid,"journal-same-full-uid");
  int error=msu_auth_binary_scan(&binary,&journal,uid,NULL,uids,8,&count,&grant);

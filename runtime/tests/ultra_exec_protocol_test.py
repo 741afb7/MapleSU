@@ -14,6 +14,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--out', type=Path)
 parser.add_argument('--inside', type=Path)
 parser.add_argument('--su-inside', type=Path)
+parser.add_argument('--host', action='store_true', help='use the current Linux compiler and Python instead of Docker')
 args = parser.parse_args()
 
 if args.su_inside:
@@ -174,9 +175,10 @@ out = args.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
 inputs = [root / p for p in ('runtime/src/exec_main.cpp', 'runtime/src/su_session.cpp',
     'runtime/src/su_protocol.h', 'runtime/src/ultra_admission.h',
-    'runtime/src/path_injection.h', 'runtime/src/su_main.cpp',
+    'runtime/src/path_injection.h', 'runtime/src/su_main.cpp', 'runtime/src/relay_buffer.h',
     'runtime/maplesu-sdk/include/maplesu_parasite.h', 'runtime/tests/ultra_su_layout_probe.cpp',
-    'runtime/tests/ultra_exec_boundary.cpp', 'runtime/tests/ultra_exec_protocol_test.py')]
+    'runtime/tests/ultra_exec_boundary.cpp', 'runtime/tests/ultra_exec_protocol_test.py',
+    'runtime/tests/relay_buffer_test.cpp', 'runtime/tests/ultra_relay_probe.cpp', 'runtime/tests/su_relay_test.py')]
 hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
 docker = ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
     '--mount', f'type=bind,source={root},target=/repo,readonly',
@@ -193,7 +195,23 @@ commands = [
         '/repo/runtime/tests/ultra_su_layout_probe.cpp', '-o', '/work/su-layout-probe'],
     [*docker, '-c', 'exec "$@"', 'sh', 'python3', '/repo/runtime/tests/ultra_exec_protocol_test.py',
         '--su-inside', '/work/su-layout-probe'],
+    [*docker, '-c', 'exec "$@"', 'sh', 'g++', '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
+        '/repo/runtime/tests/relay_buffer_test.cpp', '-o', '/work/relay-buffer-test'],
+    [*docker, '-c', 'exec "$@"', 'sh', '/work/relay-buffer-test'],
+    [*docker, '-c', 'exec "$@"', 'sh', 'g++', '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
+        '-fno-builtin-memmove', '-static-libstdc++', '-static-libgcc', '/repo/runtime/tests/ultra_relay_probe.cpp',
+        '-Wl,--wrap=memmove,--wrap=write', '-o', '/work/relay-probe'],
+    [*docker, '-c', 'exec "$@"', 'sh', 'python3', '/repo/runtime/tests/su_relay_test.py', '--probe', '/work/relay-probe'],
 ]
+if args.host:
+    commands = [[value.replace('/repo/', root.as_posix() + '/').replace('/work/', out.as_posix() + '/')
+                 for value in command[len(docker) + 3:]] for command in commands]
+    for command in commands:
+        if command[0] == 'python3':
+            command[0] = sys.executable
+        elif command[0] == 'g++':
+            # The retained signal handler predates GCC's C++20 volatile warning.
+            command.insert(1, '-Wno-error=volatile')
 results = []
 for index, command in enumerate(commands):
     done = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=45)
@@ -206,5 +224,5 @@ stable = all(hashlib.sha256(p.read_bytes()).hexdigest() == hashes[str(p)] for p 
 passed = len(results) == len(commands) and all(not item['exitCode'] for item in results) and stable
 (out / 'RESULT.json').write_text(json.dumps({'passed': passed, 'sourceInputsStable': stable,
     'inputs': hashes, 'commands': results, 'deviceTested': False,
-    'scope': 'Production exec/su_session and SU forwarder/layout; SDK operations, PATH and setns effects replaced. No SDK link or device authority claim.'}, indent=2), encoding='utf-8')
+    'scope': 'Production exec/su_session, SU forwarder/layout and relay; real PTY/backpressure/short writes and byte-move budget. SDK operations, PATH and setns effects replaced. No SDK link or device authority claim.'}, indent=2), encoding='utf-8')
 sys.exit(0 if passed else 1)

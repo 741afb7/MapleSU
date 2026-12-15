@@ -90,17 +90,15 @@ class DaemonManagerUninstallTest {
         assertFalse(script.contains("TOKEN"))
     }
 
-    @Test fun freshRecoveryReadinessRequiresProtectedIdentityAndReadableSdk() {
+    @Test fun freshRecoveryReadinessRequiresOnlyTheProtectedIdentity() {
         val identity = requireNotNull(RecoveryIdentity.of("0123456789abcdef", "dev.maplesu.manager", 10489))
-        val sdk = DaemonUltraSdkResult.Ready(dev.maplesu.manager.runtime.ultra.UltraRuntimeClient(), "current-task")
-        var calls = 0
-        assertTrue(DaemonManagerRecoveryReadiness({ identity.toJson() }, { calls++; true }, { sdk }).ready())
-        assertEquals(1, calls)
-        assertFalse(DaemonManagerRecoveryReadiness({ null }, { calls++; true }, { sdk }).ready())
-        assertFalse(DaemonManagerRecoveryReadiness({ "corrupt" }, { calls++; true }, { sdk }).ready())
-        assertEquals(1, calls)
-        assertFalse(DaemonManagerRecoveryReadiness({ identity.toJson() }, { false }, { sdk }).ready())
-        assertFalse(DaemonManagerRecoveryReadiness({ identity.toJson() }, { error("SDK unavailable") },
-            { DaemonUltraSdkResult.Unavailable("BACKEND_UNAVAILABLE", "fixture") }).ready())
+        var reads = 0
+        fun readiness(text: String?) = DaemonManagerRecoveryReadiness { reads++; text }.ready()
+        assertTrue(readiness(identity.toJson()))
+        assertEquals(1, reads)
+        assertFalse(readiness(null))
+        assertFalse(readiness("corrupt"))
+        assertEquals(3, reads)
+        assertFalse(DaemonManagerRecoveryReadiness { error("identity unavailable") }.ready())
     }
 }

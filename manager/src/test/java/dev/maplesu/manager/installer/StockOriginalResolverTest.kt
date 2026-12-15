@@ -2,6 +2,7 @@ package dev.maplesu.manager.installer
 
 import dev.maplesu.manager.ultrakernel.*
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.serialization.json.buildJsonObject
@@ -14,6 +15,191 @@ import org.junit.rules.TemporaryFolder
 class StockOriginalResolverTest {
     @get:Rule val temporary = TemporaryFolder()
     private val release = "6.6.89-android15-stock-fixture"
+
+    @Test fun directInstallUsesAnUnpatchedCurrentImageWithoutAStockDigestPin() {
+        val f = fixture()
+        f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
+        val current = File(temporary.newFolder(), "boot.img").apply {
+            writeBytes(f.stock.readBytes().also { it[4096 + 2048] = 1 })
+        }
+        val snapshot = InstallerSnapshot(release, "firmware", "_a", "Enforcing", f.snapshot.partitions + ("boot" to
+            f.snapshot.partitions.getValue("boot").copy(sha256 = UltraKernelSpec.sha256(current))))
+        val result = directInstall(StockOriginalResolver(f.assets, f.receipts, alternate = {
+            error("The unpatched current image must be used before reading another slot")
+        }), snapshot, mapOf("boot" to current))
+        assertEquals("_a", result.sourceSlot)
+        assertArrayEquals(current.readBytes(), result.originals.getValue("boot").readBytes())
+    }
+
+    @Test fun directInstallUsesAnUnpatchedAlternateWithoutAStockDigestPin() {
+        val f = fixture()
+        f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
+        val other = File(temporary.newFolder(), "boot.img").apply {
+            writeBytes(f.stock.readBytes().also { it[4096 + 2048] = 1 })
+        }
+        var calls = 0
+        val result = directInstall(StockOriginalResolver(f.assets, f.receipts, alternate = {
+            calls++; AlternateSlotImages("_b", mapOf("boot" to other))
+        }), f.snapshot, mapOf("boot" to f.live))
+        assertEquals(1, calls)
+        assertEquals("_b", result.sourceSlot)
+        assertEquals("_a", f.snapshot.slotSuffix)
+        assertArrayEquals(other.readBytes(), result.originals.getValue("boot").readBytes())
+        assertEquals(f.snapshot.partitions.getValue("boot").sha256, UltraKernelSpec.sha256(f.live))
+    }
+
+    @Test fun directBootInstallDoesNotRequireAnUnrelatedInitBootBackup() {
+        val f = fixture()
+        f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
+        val companion = File(temporary.newFolder(), "init_boot.img").apply { writeText("unrelated-backup-mismatch") }
+        val snapshot = InstallerSnapshot(release, "firmware", "_a", "Enforcing", f.snapshot.partitions + ("init_boot" to
+            BootPartitionSnapshot("init_boot", "", "", companion.length(), UltraKernelSpec.sha256(companion))))
+        val result = directInstall(StockOriginalResolver(f.assets, f.receipts, alternate = {
+            AlternateSlotImages("_b", mapOf("boot" to f.stock))
+        }), snapshot, mapOf("boot" to f.live, "init_boot" to companion))
+        assertEquals(setOf("boot"), result.originals.keys)
+        assertArrayEquals(f.stock.readBytes(), result.originals.getValue("boot").readBytes())
+        assertEquals("unrelated-backup-mismatch", companion.readText())
+    }
+
+ @Test fun aKsuSourceWithNoSdkPatchDoesNotRequireItsHistoricalBackup() {
+  val archive=ByteArrayOutputStream()
+  fun entry(name:String, data:ByteArray) {
+   val n=(name+"\u0000").toByteArray()
+   val fields=intArrayOf(0,0x81ed,0,0,1,0,data.size,0,0,0,0,n.size,0)
+   archive.write(("070701"+fields.joinToString(""){"%08x".format(it)}).toByteArray());archive.write(n)
+   while(archive.size()%4!=0)archive.write(0)
+   archive.write(data);while(archive.size()%4!=0)archive.write(0)
+  }
+  entry("init", "fixture init".toByteArray());entry("init.real", "fixture init".toByteArray())
+  entry("kernelsu.ko", "fixture ko".toByteArray());entry("maplesu_id", byteArrayOf())
+  entry("stock_image.sha1", "a".repeat(40).toByteArray());entry("TRAILER!!!", byteArrayOf())
+  val ramdisk=archive.toByteArray();val raw=ByteArray(8192)
+  "ARMd".toByteArray().copyInto(raw,56);"Linux version 6.12.69-android16-fixture".toByteArray().copyInto(raw,128)
+  val image=File(temporary.newFolder(),"boot.img").apply {writeBytes(ByteArray(16384).also { bytes ->
+   ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).apply {put("ANDROID!".toByteArray());putInt(8,raw.size);putInt(12,ramdisk.size);putInt(20,1584);putInt(40,4)}
+   raw.copyInto(bytes,4096);ramdisk.copyInto(bytes,12288)
+  })}
+  assertFalse(dev.maplesu.image.RamdiskInspector.inspect(image).malformed)
+  assertTrue(dev.maplesu.image.RamdiskInspector.inspect(image).hasMaplesuId)
+  assertFalse(dev.maplesu.image.UltraInitBootProducer.recognizes(image))
+  val snapshot=InstallerSnapshot("6.12.69-android16-fixture","firmware","_a","Enforcing",mapOf("boot" to BootPartitionSnapshot("boot","","",image.length(),UltraKernelSpec.sha256(image))))
+  val result=StockOriginalResolver(UltraKernelMemoryAssets(emptyMap()),null,alternate={error("KSU input must not require a historical backup or another slot")})
+   .resolveForInstall(snapshot,mapOf("boot" to image),temporary.newFolder(),"boot")
+  assertArrayEquals(image.readBytes(),result.originals.getValue("boot").readBytes())
+ }
+
+    @Test fun directInstallSkipsAnOwnedImageWithADamagedInverse() = damagedOwnedInputUsesOtherSlot(false)
+
+    @Test fun directInstallSkipsAnOwnedImageWithADamagedRegionChecksum() = damagedOwnedInputUsesOtherSlot(true)
+
+    private fun damagedOwnedInputUsesOtherSlot(damageRegion: Boolean) {
+        val f = fixture()
+        val kernel = File(temporary.newFolder(), "kernel.raw").apply { writeBytes(UltraKernelPlan.readKernel(f.live)) }
+        val damaged = File(temporary.newFolder(), "boot.img")
+        dev.maplesu.image.BootImageRebuilder.rebuild(f.stock, kernel, damaged, ByteArray(256))
+        java.io.RandomAccessFile(damaged, "rw").use { file ->
+            file.setLength(f.live.length())
+            if (damageRegion) {
+                val header = dev.maplesu.image.BootImageInspector.inspect(damaged)
+                val end = ((header.kernelOffset + header.kernelSize + header.pageSize - 1) / header.pageSize) * header.pageSize
+                file.seek(end + 56); file.write(1)
+            }
+        }
+        val before = UltraKernelSpec.sha256(damaged)
+        val snapshot = InstallerSnapshot(release, "firmware", "_a", "Enforcing", f.snapshot.partitions + ("boot" to
+            f.snapshot.partitions.getValue("boot").copy(sha256 = before)))
+        var calls = 0
+        val result = directInstall(StockOriginalResolver(f.assets, f.receipts, alternate = {
+            calls++; AlternateSlotImages("_b", mapOf("boot" to f.stock))
+        }), snapshot, mapOf("boot" to damaged))
+        assertEquals(1, calls)
+        assertEquals("_b", result.sourceSlot)
+        assertArrayEquals(f.stock.readBytes(), result.originals.getValue("boot").readBytes())
+        assertEquals(before, UltraKernelSpec.sha256(damaged))
+    }
+
+    private fun directInstall(resolver: StockOriginalResolver, snapshot: InstallerSnapshot,
+                              live: Map<String, File>) =
+        resolver.resolveForInstall(snapshot, live, temporary.newFolder(), "boot")
+
+    @Test fun directInstallChoosesTheActualOtherSlotInputWithoutRequiringTheRunningBuildBanner() {
+        val f = fixture()
+        f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
+        val other = File(temporary.newFolder(), "boot.img").apply {
+            writeBytes(f.stock.readBytes().also {
+                "Linux version ${release.replace("6.6.89", "6.6.66")}".toByteArray().copyInto(it, 4096 + 128)
+            })
+        }
+        val result = directInstall(StockOriginalResolver(f.assets, f.receipts, alternate = {
+            AlternateSlotImages("_b", mapOf("boot" to other))
+        }), f.snapshot, mapOf("boot" to f.live))
+        assertArrayEquals(other.readBytes(), result.originals.getValue("boot").readBytes())
+        assertEquals("_b", result.sourceSlot)
+    }
+
+    @Test fun directInstallDoesNotStackAnotherSdkPatchWhenBothSlotsArePatched() {
+        val f = fixture()
+        f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
+        assertError("INSTALLER_UNPATCHED_SOURCE_UNAVAILABLE") {
+            directInstall(StockOriginalResolver(f.assets, f.receipts, alternate = {
+                AlternateSlotImages("_b", mapOf("boot" to f.live))
+            }), f.snapshot, mapOf("boot" to f.live))
+        }
+    }
+
+    @Test fun directInstallKeepsCancellationInsteadOfReplayingAnotherSourceRead() {
+        val f = fixture()
+        f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
+        var calls = 0
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            directInstall(StockOriginalResolver(f.assets, f.receipts, alternate = {
+                calls++; throw java.util.concurrent.CancellationException("cancelled")
+            }), f.snapshot, mapOf("boot" to f.live))
+        }
+        assertEquals(1, calls)
+    }
+
+    @Test fun directInstallRejectsAChangedCurrentPreimage() {
+        val f = fixture()
+        f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
+        assertError("INSTALLER_IMAGE_CHANGED") {
+            directInstall(StockOriginalResolver(f.assets, f.receipts), f.snapshot, mapOf("boot" to f.stock))
+        }
+    }
+
+    @Test fun directInstallCanReadTheOtherSlotWhenTheCurrentContainerIsNotAPatchInput() {
+        val f = fixture()
+        val damaged = File(temporary.newFolder(), "boot.img").apply { writeBytes(ByteArray(f.live.length().toInt())) }
+        val snapshot = InstallerSnapshot(release, "firmware", "_a", "Enforcing", f.snapshot.partitions +
+            ("boot" to f.snapshot.partitions.getValue("boot").copy(sha256 = UltraKernelSpec.sha256(damaged))))
+        val result = directInstall(StockOriginalResolver(f.assets, f.receipts, alternate = {
+            AlternateSlotImages("_b", mapOf("boot" to f.stock))
+        }), snapshot, mapOf("boot" to damaged))
+        assertEquals("_b", result.sourceSlot)
+        assertArrayEquals(f.stock.readBytes(), result.originals.getValue("boot").readBytes())
+    }
+
+    @Test fun directInitBootInstallSelectsOnlyInitBootAndDoesNotInspectBootRecovery() {
+        val f = fixture()
+        val trailer = ("070701" + "00000000".repeat(11) + "0000000b00000000" + "TRAILER!!!\u0000")
+            .toByteArray().copyOf(124)
+        val init = File(temporary.newFolder(), "init_boot.img").apply {
+            writeBytes(ByteArray(8192).also { image ->
+                ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN).apply {
+                    put("ANDROID!".toByteArray()); putInt(12, trailer.size); putInt(20, 1584); putInt(40, 4)
+                }
+                trailer.copyInto(image, 4096)
+            })
+        }
+        val snapshot = InstallerSnapshot(release, "firmware", "_a", "Enforcing", f.snapshot.partitions +
+            ("init_boot" to BootPartitionSnapshot("init_boot", "", "", init.length(), UltraKernelSpec.sha256(init))))
+        val result = StockOriginalResolver(f.assets, f.receipts, alternate = {
+            error("An unpatched current init_boot is already available")
+        }).resolveForInstall(snapshot, mapOf("boot" to f.live, "init_boot" to init), temporary.newFolder(), "init_boot")
+        assertEquals(setOf("init_boot"), result.originals.keys)
+        assertArrayEquals(init.readBytes(), result.originals.getValue("init_boot").readBytes())
+    }
 
     @Test fun exactReceiptRestoresBeforeTryingAnotherSlotAndKeepsTheLivePreimage() {
         val f = fixture()

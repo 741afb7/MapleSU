@@ -31,17 +31,20 @@ class LiteModuleBootService : Service() {
     private val workers = Executors.newSingleThreadExecutor()
     private val started = AtomicBoolean(false)
     private val destroyed = AtomicBoolean(false)
+    private val finishing = AtomicBoolean(false)
+    @Volatile private var retryPreparation = false
     private var dispatchToken: Long? = null
     @Volatile private var backend: LiteScriptModuleBackend? = null
     private val tasks = mutableListOf<LiteScriptModuleBackend.BootTask>()
     private val deadline = ModuleBootDeadline(finish = { stage ->
+        finishing.set(true)
         if (stage != null) {
+            retryPreparation = false
             destroyed.set(true)
             workers.shutdownNow()
             Log.w("MapleSUModules", "Late module worker timed out: $stage")
         }
-        // Remove the notification even if an interrupted native launch has not unwound yet.
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        // Keep foreground status and dispatch ownership until this instance is destroyed.
         stopSelf()
     })
 
@@ -69,6 +72,12 @@ class LiteModuleBootService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // An accepted foreground start can reuse an instance whose worker is finishing.
+        promoteToForeground()
+        if (finishing.get()) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (!started.get()) dispatchToken = intent?.getLongExtra(DISPATCH_TOKEN, 0L)?.takeIf { it != 0L }
         // 模式门（2026-11-01）：Lite 脚本模块的 late-boot 执行**只属于 LITE**。
         // Normal（KSU）下模块由 ksud 在内核侧 mount，这套前台服务根本不适用；
@@ -76,12 +85,11 @@ class LiteModuleBootService : Service() {
         // 和 ksud 的 post-fs-data/service 双跑。未判定同样不执行（fail-closed）。
         if (!isLiteMode()) {
             Log.i("MapleSUModules", "lite module worker skipped: active mode is not LITE")
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         if (started.compareAndSet(false, true)) workers.execute {
             var preparationCompleted = false
-            var retryPreparation = false
             try {
                 val prepared = deadline.step("prepare", 30_000L) {
                     runBlocking(PageReadDeadline.context(30_000L)) {
@@ -125,7 +133,6 @@ class LiteModuleBootService : Service() {
                     error !is CancellationException && backend?.hasScheduledBootTasks() != true
                 Log.w("MapleSUModules", "Late module dispatch failed", error)
             } finally {
-                startup.complete(dispatchToken, retryPreparation, isLiteMode())
                 deadline.close()
                 // A native prepare can return after onDestroy's first cleanup snapshot.
                 if (destroyed.get() || Thread.currentThread().isInterrupted) {
@@ -141,7 +148,7 @@ class LiteModuleBootService : Service() {
 
     override fun onDestroy() {
         destroyed.set(true)
-        startup.complete(dispatchToken, false, isLiteMode())
+        startup.complete(dispatchToken, finishing.get() && retryPreparation, isLiteMode())
         deadline.close()
         // A worker may hold the module lock during root IPC. Never wait for it on Main.
         workers.shutdownNow()
