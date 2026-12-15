@@ -64,6 +64,34 @@ class UltraRestoreFullInstallTest {
         assertFalse(Fixture.calls.contains("kernel-install")); assertNull(Fixture.rebootTask)
     }
 
+    @Test fun explicitRepairRefreshesAMatchingButFaultedCarrierBeforeSdkContinuation() {
+        oldMarkers(); setOwner(); Fixture.kernelRequired = false
+        confirm(UltraEnvironmentRecoveryAction.REPAIR)
+        assertEquals(1, Fixture.calls.count { it == "carrier" })
+        assertEquals(1, Fixture.calls.count { it == "kernel-install" })
+        assertFalse(Fixture.calls.contains("install")); assertNotNull(Fixture.rebootTask)
+        assertEquals("INSTALL", saved("fullInstallStage")); assertHistory()
+        assertNull(UltraEnvironmentUpgrade.resumeFullInstall(context))
+        nextBoot()
+        assertEquals(UltraEnvironmentUpgrade.Result.SUBMITTED, UltraEnvironmentUpgrade.resumeFullInstall(context))
+        assertEquals(1, Fixture.calls.count { it == "install" })
+        assertFalse(Fixture.calls.contains("kernel-install"))
+        assertNull(UltraEnvironmentUpgrade.resumeFullInstall(context))
+        assertEquals(1, Fixture.calls.count { it == "install" })
+    }
+
+    @Test fun explicitRepairWithUnknownCarrierWriteDoesNotReplayOrSubmitSdk() {
+        oldMarkers(); setOwner(); Fixture.kernelRequired = false
+        Fixture.onKernelInstall = { error("REPAIR_CARRIER_REPLY_LOST") }
+        assertEquals(UltraEnvironmentUpgrade.Result.FAILED, UltraEnvironmentUpgrade.repairEnvironment(context))
+        assertEquals(1, Fixture.calls.count { it == "kernel-install" })
+        assertEquals("boot-1", saved("submittedBootId")); assertEquals("VERIFY", saved("fullInstallStage"))
+        assertFalse(Fixture.calls.contains("install")); assertHistory()
+        nextBoot(); Fixture.verify = false
+        assertEquals(UltraEnvironmentUpgrade.Result.FAILED, UltraEnvironmentUpgrade.resumeFullInstall(context))
+        assertTrue(Fixture.calls.contains("verify")); assertNoReplay()
+    }
+
     @Test fun currentOwnerCarrierReplyLossRetainsUnknownAndOnlyVerifiesAfterBoot() {
         oldMarkers(); setOwner(); Fixture.kernelRequired = true
         Fixture.onKernelInstall = { error("OWNER_CARRIER_REPLY_LOST") }

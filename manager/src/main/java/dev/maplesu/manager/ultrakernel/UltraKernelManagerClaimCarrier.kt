@@ -96,9 +96,8 @@ internal object UltraKernelManagerClaimCarrier {
                 "ULTRA_KERNEL_RESIDENT_PHYSICAL_LAYOUT_IMAGE_CHANGED"
             }
         }
-        val elf = verifyTaskProfile(bindRuntimeProfiles(bindRuntimeLayout(parseElf(payload.elf, symbols, kernel, dataSignatures),
-            payload.runtimeLayout, kernel, symbols), payload.runtimeProfiles, kernel, profileSymbols, records),
-            payload.referenceAbi?.taskProfile, kernel, symbols, profileSymbols)
+        val elf = bindRuntimeProfiles(bindRuntimeLayout(parseElf(payload.elf, symbols, kernel, dataSignatures),
+            payload.runtimeLayout, kernel, symbols), payload.runtimeProfiles, kernel, profileSymbols, records)
         val dynamicFields = elf.boundFields
         val resident = RESIDENT_EXPORTS.any(elf.exports::containsKey)
         require(payload.permissions == null || resident) { "ULTRA_KERNEL_RESIDENT_SUPPORT_REQUIRES_HOST" }
@@ -270,7 +269,8 @@ internal object UltraKernelManagerClaimCarrier {
             permissions = payload.permissions, continuation = continuation, deploymentRecord = deploymentRecord,
             runtimeLayout = payload.runtimeLayout, runtimeProfiles = payload.runtimeProfiles, profileSymbols = profileSymbols,
             sessionAbi = payload.sessionAbi, dataSignatures = dataSignatures, bootEventsAbi = payload.bootEventsAbi,
-            ksuCompatAbi = payload.ksuCompatAbi, sourceSupport = sourceSupport)
+            ksuCompatAbi = payload.ksuCompatAbi, sourceSupport = sourceSupport,
+            taskProfile = payload.referenceAbi?.taskProfile)
         val relayAt = requireNotNull(placed.continuationOffset)
         val relay = relay(relayAt, placed.bootstrapOffset, placed.anchorOffset, gate.offset.toInt())
         check(relay.size == RELAY_BYTES) { "ULTRA_KERNEL_MANAGER_CLAIM_RELAY_SIZE" }
@@ -539,6 +539,7 @@ internal object UltraKernelManagerClaimCarrier {
         bootEventsAbi: UltraKernelManagerClaimPayload.BootEventsAbiFacts? = null,
         ksuCompatAbi: UltraKernelManagerClaimPayload.KsuCompatAbiFacts? = null,
         sourceSupport: UltraKernelManagerClaimPayload.SourceSupport? = null,
+        taskProfile: UltraKernelManagerClaimPayload.TaskProfileFacts? = null,
     ): Plan {
         require(symbols.imageSize == kernel.size) { "ULTRA_KERNEL_MANAGER_CLAIM_IMAGE_SIZE" }
         require(bootstrap.isNotEmpty() && bootstrap.size % 4 == 0 &&
@@ -547,8 +548,10 @@ internal object UltraKernelManagerClaimCarrier {
             (continuation == null || continuation.isNotEmpty() && continuation.size % 4 == 0) &&
             bootPolicy.size == 96) { "ULTRA_KERNEL_MANAGER_CLAIM_CODE_SIZE" }
         deploymentRecord?.let(UltraKernelDeploymentNamespace::decode)
-        val payload = bindRuntimeProfiles(bindRuntimeLayout(parseElf(payloadElf, symbols, kernel, dataSignatures),
-            runtimeLayout, kernel, symbols), runtimeProfiles, kernel, profileSymbols, occupiedRecords)
+        // Bind the payload consumed below: connect's earlier parse is not the materializer input.
+        val payload = verifyTaskProfile(bindRuntimeProfiles(bindRuntimeLayout(parseElf(payloadElf, symbols, kernel, dataSignatures),
+            runtimeLayout, kernel, symbols), runtimeProfiles, kernel, profileSymbols, occupiedRecords),
+            taskProfile, kernel, symbols, profileSymbols)
         verifySessionAbi(payload, sessionAbi, kernel, symbols)
         verifyBootEventsAbi(payload, bootEventsAbi, kernel, symbols)
         verifyKsuCompatAbi(payload, ksuCompatAbi, kernel, symbols)

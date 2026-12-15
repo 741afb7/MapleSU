@@ -63,6 +63,8 @@ jobs:
           printf 'GRADLE_USER_HOME=%s\n' "$GRADLE_USER_HOME" >> "$GITHUB_ENV"
       - name: Verify module boot foreground lifecycle
         run: python manager/src/test/resources/module-foreground-jvm/run.py --out "${{ runner.temp }}/module-foreground"
+      - name: Verify explicit fault repair and unknown carrier writes
+        run: python scripts/tests/test-ultra-safemode-repair.py --out "${{ runner.temp }}/ultra-safemode-repair"
       - name: Verify confirmed carrier SDK boot continuation
         run: python manager/src/test/resources/boot-protection-continuation-jvm/run.py --out "${{ runner.temp }}/boot-protection-continuation"
       - name: Prepare saved-authority native test compiler

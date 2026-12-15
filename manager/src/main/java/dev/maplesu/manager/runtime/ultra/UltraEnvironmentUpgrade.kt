@@ -561,7 +561,9 @@ object UltraEnvironmentUpgrade {
                     UltraSdkSession.current(app)?.let { UltraSdkSession.ensure(app, it) { true } }
                 }
                 val preflight = dev.maplesu.manager.installer.UltraKernelEnvironmentUpgrade.preflight(app)
-                if (preflight.required) {
+                // Explicit repair replaces the resident carrier too: a current executor can
+                // contain a faulty payload which reinstalling user-space files cannot replace.
+                if (preflight.required || repairFault) {
                     val prefs = app.ultraPreferences(PREFS, Context.MODE_PRIVATE)
                     val previousCarrier = prefs.all[KEY_FULL_INSTALL_BOOT] as? String
                     val previousStage = prefs.all[KEY_FULL_INSTALL_STAGE] as? String
