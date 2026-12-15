@@ -308,11 +308,11 @@ class InstallBootFlowContractTest {
     // ── 步骤 ④：文件修补显示路径；直接安装显示日志与保存 / 重启 ───────────────────
 
     @Test
-    fun onlyTheSelectedFileResultHidesThePatchLog() {
+    fun onlyTheSuccessfulSelectedFileResultHidesThePatchLog() {
         assertTrue(flashScreen().contains("val patchOnly = flashIt is FlashIt.FlashBoot && flashIt.boot != null"))
-        assertTrue(flashScreen().contains("val showLog = !patchOnly"))
+        assertTrue(flashScreen().contains("val showLog = !patchOnly || flashingStatus == FlashingStatus.FAILED"))
         assertTrue(flashState().contains("val showLog: Boolean = true"))
-        // 文件修补不显示日志；直接安装保留日志和保存日志入口。
+        // 文件修补失败与直接安装均保留日志和保存日志入口。
         assertTrue(flashMaterial().contains("if (state.showLog)"))
         assertTrue(flashMiuix().contains("showSave = state.showLog"))
         // 结果页不再有事务状态串 / 回读 / 回滚 / 补丁条数。
@@ -320,6 +320,17 @@ class InstallBootFlowContractTest {
         assertFalse(flashState().contains("transactionId"))
         assertFalse(flashScreen().contains("patchEdits"))
         assertFalse(flashScreen().contains("records.size"))
+    }
+
+    @Test
+    fun kernelGenerationFailuresRetainTheCauseAndThePatchTitleInBothThemes() {
+        assertTrue(flashBanner().contains("!state.errorCode.startsWith(\"ULTRA_KERNEL_GENERATE_\")"))
+        assertTrue(flashBanner().contains("OperationErrorText.localize(it)"))
+        assertTrue(flashState().contains("showLog && installFlow != FlashInstallFlow.PATCH"))
+        assertEquals(2, ultraInstall().lines().count {
+            it.contains("Log.w(TAG_KERNEL,") && it.contains("UltraSdkLogging.redact(error.detail)")
+        })
+        listOf(flashMaterial(), flashMiuix()).forEach { assertTrue(it.contains("FlashStatusBanner(state)")) }
     }
 
     @Test

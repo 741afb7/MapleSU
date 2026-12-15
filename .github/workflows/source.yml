@@ -67,6 +67,54 @@ jobs:
         run: python scripts/tests/test-ultra-probe-direct-observation.py --out "${{ runner.temp }}/ultra-observation-tests"
       - name: Test native input restoration
         run: python -m unittest discover -s tools/tests -p "test_restore_release_inputs.py" -v
+      - name: Verify uninstall callback child storage lifetime
+        if: runner.os == 'Linux'
+        run: python scripts/tests/test-ultra-uninstall-storage-scope.py --out "${{ runner.temp }}/uninstall-storage"
+      - name: Verify first-boot paired policy backend delivery
+        if: runner.os == 'Linux'
+        run: sudo -E python3 scripts/tests/test-policy-boot-backend.py --out "${{ runner.temp }}/policy-firstboot"
+      - name: Verify current claim source selection
+        shell: bash
+        run: |
+          mkdir -p .tmp
+          python -m unittest discover -s scripts/tests -p "test_claim_current_sources.py" -v
+      - name: Verify task-state publication proof
+        run: python -m unittest discover -s scripts/tests -p "test_claim_task_state.py" -v
+      - name: Verify kernel work-layout selection and data imports
+        run: python scripts/tests/test-claim-work-layout.py --out "${{ runner.temp }}/claim-work-layout"
+      - name: Verify final claim callback ABI and CFI closure
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "tools/specgen")
+          from specgen import product
+          out = Path(os.environ["RUNNER_TEMP"]) / "current-claim-metadata"
+          out.mkdir()
+          product.HOST_CACHE = out.parent / "claim-work-layout/product-cache"
+          java, host, dependencies = product._host_runtime()
+          compiler = product.cached_jar("org.jetbrains.kotlin", "kotlin-compiler-embeddable", "2.4.20")
+          coroutines = product.cached_jar("org.jetbrains.kotlinx", "kotlinx-coroutines-core-jvm", "1.11.0")
+          cp = str(host) + os.pathsep + dependencies
+          jar = out / "tests.jar"
+          commands = [
+              [java, "-Xmx768m", "-cp", os.pathsep.join([str(compiler), str(coroutines), cp]),
+               "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", *product.JVM_FLAGS,
+               "-Xfriend-paths=" + str(host), "-classpath", cp, "-d", str(jar),
+               "scripts/fixtures/current-claim/CurrentClaimMetadataTest.kt"],
+              [java, "-Xmx768m", "-cp", str(jar) + os.pathsep + cp,
+               "dev.maplesu.manager.ultrakernel.CurrentClaimMetadataTestKt", "manager/src/main/assets"],
+          ]
+          for command in commands:
+              subprocess.run(command, check=True)
+          PY
+      - name: Verify managed root and native task-state lifecycle
+        if: runner.os == 'Linux'
+        run: |
+          python runtime/maplesu-sdk/sdk/tests/run_managed_task_state_install_test.py --compiler /usr/bin/g++ --out "${{ runner.temp }}/managed-task-state"
+          python runtime/maplesu-sdk/sdk/tests/run_p4_task_state_test.py --compiler /usr/bin/g++ --out "${{ runner.temp }}/native-task-state"
+          python runtime/maplesu-sdk/sdk/tests/run_su_gate_entry_test.py --compiler /usr/bin/g++ --out "${{ runner.temp }}/su-gate-entry"
       - name: Verify policy configuration profile scope
         run: python -m unittest discover -s tools/tests -p "test_policy_config_profiles.py" -v
       - name: Verify Issue 50 policy loader configuration

@@ -80,7 +80,7 @@ internal object UltraInitBootTargetResolver {
             template.targetInputSha256["taskProfileProof"] != null) {
             val payload = if (legacyTaskProfile == null) UltraKernelManagerClaimPayload.load(requireNotNull(claimAssets) {
                 "ULTRA_INIT_TASK_PROFILE_CLAIM_ASSETS_REQUIRED"
-            }, template.kernelRelease) else null
+            }, template.kernelRelease, sourceKernel, sourceSymbols) else null
             val facts = payload?.referenceAbi?.taskProfile
             val implementation = legacyTaskProfile?.implementation ?: requireNotNull(facts?.implementation) {
                 "ULTRA_INIT_TASK_PROFILE_IMPLEMENTATION_REQUIRED"
@@ -272,7 +272,7 @@ internal object UltraInitBootTargetResolver {
         val taskProfileInputs = if (module.hasTaskProfile()) {
             val payload = if (legacyTaskProfile == null) UltraKernelManagerClaimPayload.load(requireNotNull(claimAssets) {
                 "ULTRA_INIT_TASK_PROFILE_CLAIM_ASSETS_REQUIRED"
-            }, targetRelease) else null
+            }, targetRelease, targetKernel, targetSymbols) else null
             val facts = payload?.referenceAbi?.taskProfile
             val implementation = legacyTaskProfile?.implementation ?: requireNotNull(facts?.implementation) {
                 "ULTRA_INIT_TASK_PROFILE_IMPLEMENTATION_REQUIRED"

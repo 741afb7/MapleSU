@@ -51,7 +51,7 @@ internal fun FlashStatusBanner(state: FlashUiState, modifier: Modifier = Modifie
     // 失败原因与结果行可能重复（RESTORED / RECOVERY_REQUIRED 的 err 就是同一句），只说一次。
     val messageText: String? = state.message?.takeIf { it.isNotBlank() && it != outcomeText }?.let {
         if (state.flashingStatus == FlashingStatus.FAILED && !state.errorCode.isNullOrBlank() &&
-            state.errorCode.toIntOrNull() == null)
+            state.errorCode.toIntOrNull() == null && !state.errorCode.startsWith("ULTRA_KERNEL_GENERATE_"))
             OperationErrorText.description(state.errorCode) else OperationErrorText.localize(it)
     }
     val codeText: String? = state.errorCode?.takeIf { it.isNotBlank() }

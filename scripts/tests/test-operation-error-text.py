@@ -1,4 +1,4 @@
-"""Run the real UI error formatter and verify it against the complete native SDK enum."""
+"""Run the UI error formatter, native enum translations and installation UI contracts."""
 import argparse
 import hashlib
 import json
@@ -22,7 +22,9 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     paths = ['manager/src/main/java/com/maplesu/core/ui/util/OperationErrorText.kt',
              'manager/src/test/java/com/maplesu/core/ui/util/OperationErrorTextTest.kt',
-             'manager/src/test/java/com/maplesu/core/ui/component/OperationErrorsTest.kt']
+             'manager/src/test/java/com/maplesu/core/ui/component/OperationErrorsTest.kt',
+             'manager/src/test/java/com/maplesu/core/ui/screen/install/InstallBootFlowContractTest.kt',
+             'manager/src/test/java/com/maplesu/core/ui/screen/install/DirectInstallContractTest.kt']
     sources = [ROOT / path for path in paths]
     queue_source = ROOT / 'manager/src/main/java/com/maplesu/core/ui/component/OperationErrorDialog.kt'
     queue_text = queue_source.read_text(encoding='utf-8-sig')
@@ -45,7 +47,9 @@ def main():
         '-classpath', classpath, '-d', str(jar), *map(str, sources)],
         [java, '-Dfile.encoding=UTF-8', '-Dmaplesu.errno.headers=' + str(errno_headers), '-cp', str(jar) + os.pathsep + classpath,
          'org.junit.runner.JUnitCore', 'com.maplesu.core.ui.util.OperationErrorTextTest',
-         'com.maplesu.core.ui.component.OperationErrorsTest']]
+         'com.maplesu.core.ui.component.OperationErrorsTest',
+         'com.maplesu.core.ui.screen.install.InstallBootFlowContractTest',
+         'com.maplesu.core.ui.screen.install.DirectInstallContractTest']]
     for index, command in enumerate(commands):
         result = subprocess.run(command, cwd=ROOT / 'manager', capture_output=True, text=True,
             encoding='utf-8', errors='replace', timeout=90)

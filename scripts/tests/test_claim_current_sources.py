@@ -104,7 +104,10 @@ class CurrentClaimSourceTests(unittest.TestCase):
             host = module.host_deployment_public_selection()
             self.assertEqual(module.HOST_DEPLOYMENT_SELECTION["runtimeChannel"], host["runtimeChannel"])
             self.assertEqual(list(module.HOST_RUNTIME_OBJECTS), host["runtimeObjects"])
-            self.assertTrue(all(path.is_relative_to(ROOT / "runtime") for path in module.SOURCES))
+            self.assertEqual({ROOT / row["logicalPath"] for row in module.CURRENT_SOURCE_SELECTION["files"]
+                              if row["role"] == "native"}, set(module.SOURCES))
+            self.assertEqual({ROOT / "jailbreak-providers/root-loader/boot_sdk_abi.h"},
+                             {path for path in module.SOURCES if not path.is_relative_to(ROOT / "runtime")})
             self.assertEqual(10, len(module.su_source_paths()))
             self.assertIn("root", module.CORE_LAYOUT_TYPES["session"][2])
             self.assertIn("root", module.CORE_LAYOUT_TYPES["publication"][2])

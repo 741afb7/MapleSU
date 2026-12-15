@@ -243,6 +243,7 @@ internal fun ultraDirectInstall(
         val preparation = try {
             flow.prepareTarget(backup, variantId, onStdout)
         } catch (error: UltraKernelGenerateException) {
+            Log.w(TAG_KERNEL, "${error.code}:${dev.maplesu.manager.runtime.ultra.UltraSdkLogging.redact(error.detail)}")
             val message = ultraGenerateFailureMessage(error)
             onStderr(message)
             return FlashResult(78, message, false, FlashOutcome.FAILED)
@@ -296,6 +297,7 @@ internal fun ultraImageBuildCandidate(
                 requireNotNull(initBootArtifact) { "ULTRA_INIT_PAIRED_BOOT_REQUIRED" } else initBootArtifact
             flow.prepareTarget(source, variantId, artifact, recoveredDeployment, onStdout)
         } catch (error: UltraKernelGenerateException) {
+            Log.w(TAG_KERNEL, "${error.code}:${dev.maplesu.manager.runtime.ultra.UltraSdkLogging.redact(error.detail)}")
             return@withCurrentImage UltraImageBuild.Refused(78, ultraGenerateFailureMessage(error))
         } catch (error: Exception) {
             return@withCurrentImage UltraImageBuild.Refused(

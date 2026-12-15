@@ -88,7 +88,7 @@ internal class UltraKernelSpecGenerator(
         }
         val filteredRecords = if (vivoVrFilter) records + UltraKernelVivoFilter.records(kernel, records) else records
         val allRecords = managerClaimAssets?.let { source ->
-            val payload = UltraKernelManagerClaimPayload.load(source, release)
+            val payload = UltraKernelManagerClaimPayload.load(source, release, kernel, symbols)
             UltraKernelManagerClaimCarrier.connect(kernel, symbols, filteredRecords, payload,
                 if (payload.deploymentBootEntryOffset == null) {
                     require(deploymentNamespace == null) { "ULTRA_KERNEL_DEPLOYMENT_SUPPORT_MISSING" }

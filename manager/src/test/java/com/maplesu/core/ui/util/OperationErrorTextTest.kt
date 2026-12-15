@@ -5,6 +5,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OperationErrorTextTest {
+    @Test fun workLayoutCandidateFailuresKeepTheirChineseCauseAndOriginalCode() {
+        listOf("SELECTOR", "CONSUMERS", "REFERENCE", "DATA").forEach { reason ->
+            val code = "ULTRA_KERNEL_CLAIM_LAYOUT_VARIANT_$reason"
+            assertEquals("内核工作队列布局配套校验失败", OperationErrorText.description(code))
+            assertTrue(OperationErrorText.localize("$code:init_user_ns").contains("原始码：$code"))
+        }
+    }
+
+    @Test fun kernelLayoutFailureNamesItsCauseAndRetainsTheObjectDetail() {
+        val code = "ULTRA_KERNEL_GENERATE_STRUCT_OFFSET"
+        assertEquals("目标内核结构布局解析或匹配失败", OperationErrorText.description(code))
+        val raw = "$code:BTF_ABI_VARIABLE_OBJECT_AMBIGUOUS:init_user_ns"
+        val shown = OperationErrorText.localize(raw)
+        assertTrue(shown.contains("目标内核结构布局解析或匹配失败"))
+        assertTrue(shown.contains("原始码：$code"))
+        assertTrue(shown.contains(":init_user_ns"))
+        assertTrue(shown.contains("目标内核变量布局与配套声明不匹配"))
+    }
+
     @Test fun stockSlotErrorExplainsTheActualCheckWithoutAssumingAnOta() {
         val code = "INSTALLER_STOCK_SLOT_MISMATCH"
         val text = OperationErrorText.format(code)

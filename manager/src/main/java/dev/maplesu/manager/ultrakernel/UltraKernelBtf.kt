@@ -33,6 +33,12 @@ internal object UltraKernelBtf {
         members: Set<String>): UltraKernelResidentAbi.CompiledLayout? =
         readAbi(kernel, symbols) { selectedStructure(name, members) }
 
+    fun selectedStructures(kernel: ByteArray, symbols: UltraKernelSymbols,
+        queries: Map<String, Set<String>>): Map<String, UltraKernelResidentAbi.CompiledLayout>? =
+        readAbi(kernel, symbols) {
+            queries.toSortedMap().mapValues { (name, members) -> selectedStructure(name, members) }
+        }
+
     fun verifyFunctionMarker(kernel: ByteArray, symbols: UltraKernelSymbols, name: String,
         expected: String, typeid: Int?) {
         readAbi(kernel, symbols) { verifyFunctionMarker(symbols, name, expected, typeid) }

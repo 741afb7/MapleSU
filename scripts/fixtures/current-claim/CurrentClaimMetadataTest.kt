@@ -48,6 +48,18 @@ fun main(args: Array<String>) {
     for (release in listOf("6.1.1", "6.6.1", "6.12.1", "6.18.1")) {
         val payload = UltraKernelManagerClaimPayload.load(assets, release)
         check(payload.elf.isNotEmpty() && payload.referenceAbi != null && payload.sourceSupport != null)
+        val reference = requireNotNull(payload.referenceAbi)
+        val origins = reference.management?.let {
+            it.callbackOrigins + it.uidSnapshot?.callbackOrigins.orEmpty() +
+                (if ("task_state" in it.enabledFeatures) it.taskState?.callbackOrigins.orEmpty() else emptyMap())
+        }.orEmpty()
+        check(reference.callbacks.keys == setOf("fsnotify_ops.handle_inode_event",
+            "fsnotify_ops.freeing_mark", "fsnotify_ops.free_mark") + origins.keys) {
+            "ULTRA_KERNEL_RESIDENT_ABI_FUNCTION_MANIFEST:$release"
+        }
+        if (reference.cfi.mode == "kcfi") check(reference.cfi.prefixes.keys == reference.callbacks.keys) {
+            "ULTRA_KERNEL_RESIDENT_CFI_CALLBACKS:$release"
+        }
         println("PASS actual-family:$release")
     }
     val family = "android15-6.6"
@@ -75,6 +87,23 @@ fun main(args: Array<String>) {
     }
     val core = listOf("referenceAbi", "coreLifecycleAbi")
     val facts = core + "compiledFacts"
+    val management = listOf("referenceAbi", "managementAbi")
+    val coreFacts = original.getValue("referenceAbi").jsonObject.getValue("coreLifecycleAbi").jsonObject
+        .getValue("compiledFacts").jsonObject
+    if (coreFacts.getValue("taskStateVerified").jsonPrimitive.int == 1) {
+        val native = management + "taskStateAbi"
+        reject("task-state-compiled-off", facts + "taskStateVerified", JsonPrimitive(0), "ULTRA_KERNEL_CORE_TASK_STATE_FEATURE")
+        reject("task-state-missing-native-proof", native, null, "ULTRA_KERNEL_CORE_TASK_STATE_REFERENCE")
+        reject("task-state-object-generation", native + listOf("objectIdentity", "sha256"),
+            JsonPrimitive("0".repeat(64)), "ULTRA_KERNEL_CORE_TASK_STATE_REFERENCE")
+        reject("task-state-missing-dispatch", native + listOf("internalCallbackProof", "dispatchRelocations", "msu_task_state_release_current"),
+            JsonArray(emptyList()), "ULTRA_KERNEL_CORE_TASK_STATE_DISPATCH")
+        reject("task-state-unqualified-native-helper", core + listOf("nativeFunctionAbi", "seccomp_filter_release", "verified"),
+            JsonPrimitive(false), "ULTRA_KERNEL_CORE_NATIVE_INCOMPLETE:seccomp_filter_release")
+    } else {
+        reject("task-state-enabled-without-native-dispatch", facts + "taskStateVerified", JsonPrimitive(1),
+            "ULTRA_KERNEL_CORE_TASK_STATE_FEATURE")
+    }
     reject("missing-legacy-packet-offset", facts + "sessionLegacyPacketOffset", null, "ULTRA_KERNEL_CORE_COMPILED_FACTS")
     reject("extra-core-fact", facts + "unexpectedOffset", JsonPrimitive(0), "ULTRA_KERNEL_CORE_COMPILED_FACTS")
     val packet = original.getValue("referenceAbi").jsonObject.getValue("coreLifecycleAbi").jsonObject

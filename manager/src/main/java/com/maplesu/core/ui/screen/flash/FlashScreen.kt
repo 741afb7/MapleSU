@@ -53,14 +53,14 @@ fun FlashScreen(flashIt: FlashIt, onBackEnabledChange: (Boolean) -> Unit) {
     val transactional = (flashIt is FlashIt.FlashBoot && flashIt.boot == null) ||
         flashIt is FlashIt.DownloadBoot || restoringInstallation
     val managedFlash = transactional || flashIt is FlashIt.FlashBoot || flashIt is FlashIt.DownloadBoot
-    // 直接安装显示实时日志；选文件只显示修补结果和公共 Download 路径。
-    val showLog = !patchOnly
     val installationTaskId = rememberSaveable { java.util.UUID.randomUUID().toString() }
     var installationStarted by rememberSaveable { mutableStateOf(false) }
     var restoringPreInstall by rememberSaveable { mutableStateOf(false) }
     var showRebootAction by rememberSaveable { mutableStateOf(false) }
     var rebooting by remember { mutableStateOf(false) }
     var flashingStatus by rememberSaveable { mutableStateOf(FlashingStatus.FLASHING) }
+    // 文件修补成功仍只显示结果；失败时保留本次日志及导出入口。
+    val showLog = !patchOnly || flashingStatus == FlashingStatus.FAILED
     // S5/S6：阶段与结果态（结构化）。结果态决定"真的写进分区"还是"只出候选"。
     var flashStage by remember { mutableStateOf<InstallStage?>(null) }
     var flashOutcome by remember { mutableStateOf<FlashOutcome?>(null) }

@@ -105,6 +105,8 @@ object OperationErrorText {
     private val sdkNames = sdkErrors.toMap() +
         ("ERR_MAPLESU_ENV_UNPREPARED" to "SDK 工作环境尚未准备完成")
     private val exact = mapOf(
+        "ULTRA_KERNEL_GENERATE_STRUCT_OFFSET" to "目标内核结构布局解析或匹配失败",
+        "BTF_ABI_VARIABLE_OBJECT_AMBIGUOUS" to "目标内核变量布局与配套声明不匹配",
         "INSTALLER_STOCK_SLOT_MISMATCH" to "备用槽原图与当前安装不匹配（槽位、分区尺寸、内核版本或镜像布局不同）",
         "INSTALLER_STOCK_SLOT_UNVERIFIED" to "备用槽镜像尚未通过原图验证",
         "INSTALLER_STOCK_BACKUP_UNAVAILABLE" to "未找到可用于本次恢复的原始镜像备份",
@@ -245,6 +247,7 @@ object OperationErrorText {
 
     fun description(code: String): String {
         exact[code]?.let { return it }
+        if (code.startsWith("ULTRA_KERNEL_CLAIM_LAYOUT_")) return "内核工作队列布局配套校验失败"
         sdkNames[code]?.let { return it }
         val number = code.removePrefix("SDK_ERROR_").toIntOrNull()
         if (number != null) {

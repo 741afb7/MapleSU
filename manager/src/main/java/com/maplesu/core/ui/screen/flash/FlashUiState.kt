@@ -10,7 +10,7 @@ import com.maplesu.core.ui.util.InstallStage
 data class FlashUiState(
     /** 直接安装及模块操作的等宽日志；选文件结果页只显示输出路径。 */
     val text: String = "",
-    /** `false` = 选文件修补，只显示结论与输出路径。 */
+    /** 文件修补成功仅显示结论；失败保留日志及导出入口。 */
     val showLog: Boolean = true,
     val showRebootAction: Boolean,
     val flashingStatus: FlashingStatus,
@@ -90,7 +90,7 @@ internal val FlashUiState.titleRes: Int
             else if (showLog) R.string.flash_success else R.string.install_step4_success
         FlashingStatus.FAILED -> when {
             stage == InstallStage.UPGRADING_ENVIRONMENT -> R.string.ultra_env_update_failed
-            showLog -> R.string.flash_failed
+            showLog && installFlow != FlashInstallFlow.PATCH -> R.string.flash_failed
             else -> R.string.install_step4_failed
         }
     }
