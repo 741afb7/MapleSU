@@ -9,6 +9,16 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+
+def host_argument(value, root, out):
+    option = '-I' if value.startswith('-I') else ''
+    path = value[len(option):]
+    for virtual, actual in (('/repo', root), ('/work', out)):
+        if path == virtual or path.startswith(virtual + '/'):
+            return option + actual.as_posix() + path[len(virtual):]
+    return value
+
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--out', type=Path)
@@ -18,41 +28,43 @@ parser.add_argument('--host', action='store_true', help='use the current Linux c
 args = parser.parse_args()
 
 if args.su_inside:
-    fixture = Path('/work/su-layout')
-    manager = fixture / 'dev.maplesu.manager-fixture'
-    source = manager / 'lib/arm64/libmaplesu_su.so'
-    target = fixture / 'target/lib/arm64'
-    shared = fixture / 'shared'
-    for directory in (source.parent, target, shared / 'u'):
-        directory.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(args.su_inside, source)
-    source.chmod(0o755)
-    (manager / 'base.apk').write_bytes(b'fixture apk')
-    (source.parent / 'libmaplesu_bootstrap.so').write_bytes(b'fixture bootstrap')
-    (target / 'su').symlink_to(source)
-    shutil.copyfile(source, shared / 'su')
-    (shared / 'su').chmod(0o711)
-    (shared / 'authorized').write_text('110001\n')
-    (shared / 'u').chmod(0o711)
-    (shared / 'u/110001').symlink_to(target)
-    def invoke(path, uid):
-        def identity():
-            os.setgid(uid)
-            os.setuid(uid)
-        return subprocess.run([str(path)], capture_output=True, preexec_fn=identity, timeout=5)
-    expected = f'LAYOUT:{manager}/base.apk:{source.parent}/libmaplesu_bootstrap.so:UID:110001\n'.encode()
-    for path in (source, target / 'su', shared / 'su'):
-        done = invoke(path, 110001)
-        assert done.returncode == 0 and done.stdout == expected, (path, done)
-    done = invoke(shared / 'su', 10001)
-    assert done.returncode == 76 and not done.stdout, done
-    wrong = fixture / 'target/libmaplesu_su.so'
-    shutil.copyfile(source, wrong)
-    wrong.chmod(0o755)
-    done = invoke(wrong, 110001)
-    assert done.returncode == 91, done
-    assert source.read_bytes() == (shared / 'su').read_bytes()
-    print('PASS production SU shared forwarder -> fullUID symlink -> canonical Manager layout; other UID and misplaced image rejected')
+    with tempfile.TemporaryDirectory(prefix='su-layout-', dir=args.su_inside.resolve().parent) as directory:
+        fixture = Path(directory)
+        fixture.chmod(0o755)
+        manager = fixture / 'dev.maplesu.manager-fixture'
+        source = manager / 'lib/arm64/libmaplesu_su.so'
+        target = fixture / 'target/lib/arm64'
+        shared = fixture / 'shared'
+        for directory in (source.parent, target, shared / 'u'):
+            directory.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(args.su_inside, source)
+        source.chmod(0o755)
+        (manager / 'base.apk').write_bytes(b'fixture apk')
+        (source.parent / 'libmaplesu_bootstrap.so').write_bytes(b'fixture bootstrap')
+        (target / 'su').symlink_to(source)
+        shutil.copyfile(source, shared / 'su')
+        (shared / 'su').chmod(0o711)
+        (shared / 'authorized').write_text('110001\n')
+        (shared / 'u').chmod(0o711)
+        (shared / 'u/110001').symlink_to(target)
+        def invoke(path, uid):
+            def identity():
+                os.setgid(uid)
+                os.setuid(uid)
+            return subprocess.run([str(path)], capture_output=True, preexec_fn=identity, timeout=5)
+        expected = f'LAYOUT:{manager}/base.apk:{source.parent}/libmaplesu_bootstrap.so:UID:110001\n'.encode()
+        for path in (source, target / 'su', shared / 'su'):
+            done = invoke(path, 110001)
+            assert done.returncode == 0 and done.stdout == expected, (path, done)
+        done = invoke(shared / 'su', 10001)
+        assert done.returncode == 76 and not done.stdout, done
+        wrong = fixture / 'target/libmaplesu_su.so'
+        shutil.copyfile(source, wrong)
+        wrong.chmod(0o755)
+        done = invoke(wrong, 110001)
+        assert done.returncode == 91, done
+        assert source.read_bytes() == (shared / 'su').read_bytes()
+        print('PASS production SU shared forwarder -> fullUID symlink -> canonical Manager layout; other UID and misplaced image rejected')
     sys.exit(0)
 
 if args.inside:
@@ -204,7 +216,7 @@ commands = [
     [*docker, '-c', 'exec "$@"', 'sh', 'python3', '/repo/runtime/tests/su_relay_test.py', '--probe', '/work/relay-probe'],
 ]
 if args.host:
-    commands = [[value.replace('/repo/', root.as_posix() + '/').replace('/work/', out.as_posix() + '/')
+    commands = [[host_argument(value, root, out)
                  for value in command[len(docker) + 3:]] for command in commands]
     for command in commands:
         if command[0] == 'python3':

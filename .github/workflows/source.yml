@@ -83,6 +83,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/tests/test-durable-target-uid-domain.py --cc "$gcc" --out "${{ runner.temp }}/durable-target-domain"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify SU host command path translation
+        run: python -m unittest discover -s runtime/tests -p "test_ultra_exec_protocol_paths.py" -v
       - name: Verify SU cancellation and bounded relay
         if: runner.os == 'Linux'
         run: sudo -E python3 runtime/tests/ultra_exec_protocol_test.py --host --out "${{ runner.temp }}/su-protocol-relay"
@@ -168,3 +170,39 @@ jobs:
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"'
       - name: Build client SDK and consumer example
         run: bash gradlew :maplesu-client:assembleRelease :maplesu-consumer:assembleDebug --no-build-cache --no-configuration-cache
+      - name: Restore pinned Manager test inputs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          lock=.github/release-inputs.json
+          tag=$(jq -er .tag "$lock")
+          asset=$(jq -er .asset "$lock")
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP"
+          python3 tools/restore_release_inputs.py --archive "$RUNNER_TEMP/$asset" --github-env "$GITHUB_ENV"
+      - name: Build Manager JVM classes and test recovery and lifecycle
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          MAPLESU_PYTHON: python3
+        run: |
+          bash gradlew :manager:testDebugUnitTest --dependency-verification strict \
+            --no-build-cache --no-configuration-cache --max-workers=2 --console=plain \
+            --tests dev.maplesu.manager.runtime.ultra.UltraStatelessEnvironmentRecoveryTest \
+            --tests dev.maplesu.manager.runtime.ultra.UltraKnownUnsubmittedGuardTest \
+            --tests dev.maplesu.manager.runtime.ultra.AutoBootReplayRegressionTest \
+            --tests dev.maplesu.manager.runtime.ultra.UltraEnvironmentUpgradePolicyTest \
+            --tests dev.maplesu.manager.runtime.ultra.UltraFreshKernelRepairTest \
+            --tests dev.maplesu.manager.runtime.ultra.UltraFaultRecoveryTest \
+            --tests dev.maplesu.manager.runtime.ultra.UltraSdkBuildUpgradeTest \
+            --tests com.maplesu.core.ui.screen.settings.UltraEnvironmentPanelSchedulingTest \
+            --tests dev.maplesu.manager.liteweb.daemon.DaemonManagerRecoveryReadinessTest \
+            --tests dev.maplesu.manager.liteweb.daemon.DaemonManagerUninstallTest \
+            --tests dev.maplesu.manager.liteweb.daemon.DaemonRecoveryKeyTest
+      - name: Preserve Manager unit test results
+        if: always() && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: manager-junit-${{ github.sha }}-${{ github.run_attempt }}
+          path: manager/build/test-results/testDebugUnitTest/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 7
