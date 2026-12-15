@@ -87,7 +87,11 @@ jobs:
         run: python -m unittest discover -s runtime/tests -p "test_ultra_exec_protocol_paths.py" -v
       - name: Verify SU cancellation and bounded relay
         if: runner.os == 'Linux'
-        run: sudo -E python3 runtime/tests/ultra_exec_protocol_test.py --host --out "${{ runner.temp }}/su-protocol-relay"
+        run: |
+          # Fixture processes switch UID and cannot traverse the runner's private home.
+          out=$(sudo mktemp -d /tmp/maplesu-relay.XXXXXXXX)
+          sudo chmod 0711 "$out"
+          sudo python3 runtime/tests/ultra_exec_protocol_test.py --host --out "$out"
       - name: Verify native module archive compatibility
         run: python scripts/tests/test-normal-module-archive.py --out "${{ runner.temp }}/module-archive-tests"
       - name: Verify foreign manager detection and direct Root service startup
