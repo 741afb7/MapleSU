@@ -86,4 +86,15 @@ class InstallerPreparationReceiptTest {
         assertEquals("prefix $receipt\n$receipt\n", flashLogText("prefix $receipt", receipt))
         assertEquals("event\n$receipt\n", flashLogText("event", receipt))
     }
+
+    @Test fun fallbackReceiptKeepsItsOriginalWhitespaceAndTrailingNewline() {
+        val receipt = " \tINSTALLER_PREPARE_FAILED errno=28 \t\n"
+        assertEquals(receipt, flashLogText("", receipt))
+    }
+
+    @Test fun anAlreadyLoggedReceiptWithWhitespaceIsNotAppendedAgain() {
+        val receipt = "  INSTALLER_PREPARE_FAILED errno=28  "
+        val log = "event\n$receipt\n"
+        assertEquals(log, flashLogText(log, receipt))
+    }
 }
