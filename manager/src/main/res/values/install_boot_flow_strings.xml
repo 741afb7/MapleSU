@@ -58,7 +58,7 @@
     <string name="install_boot_outcome_already_patched">This boot image already carries the Ultra kernel.</string>
     <string name="install_boot_outcome_restored">The write failed; the original image was restored.</string>
     <string name="install_boot_outcome_recovery_required">The write failed and the rollback failed too; recovery is required.</string>
-    <string name="install_boot_generated_notice">This patch set was generated on this device and has never been booted here.</string>
+    <string name="install_boot_generated_notice">Patch set generated on this device.</string>
 
     <!-- 步骤 ④ 的两个动作（交付物的用法） -->
     <string name="install_boot_action_save">Save boot</string>

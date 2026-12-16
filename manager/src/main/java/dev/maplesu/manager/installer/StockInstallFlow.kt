@@ -176,17 +176,17 @@ internal object StockInstallFlow {
             val code = installerFailureDiagnostic(error).let {
                 if (it == "INSTALLER_OPERATION_FAILED") "INSTALLER_${phase}_FAILED" else it
             }
+            val detail = installerFailureDetails(error, fallback = code)
             val types = generateSequence(error) { it.cause }.take(8).joinToString(" → ") { it.javaClass.simpleName }
             runCatching {
                 val journal = File(context.filesDir, "installer-io-failures.log")
                 val previous = journal.takeIf { it.isFile && it.length() <= 16_384 }?.readText().orEmpty().takeLast(8192)
-                journal.writeText(previous + "\ntaskId=$taskId phase=$phase code=$code causes=$types\n")
+                journal.writeText(previous + "\ntaskId=$taskId phase=$phase error=$detail causes=$types\n")
             }
-            log("$code · $phase")
             if (error is InstallerServiceClient.AuthorizationFailure || error is InterruptedException ||
                 error is java.util.concurrent.CancellationException || error is Error ||
-                installerFailureDiagnostic(error) != "INSTALLER_OPERATION_FAILED") error
-            else IllegalStateException(code, error)
+                error is SecurityException) error
+            else IllegalStateException(detail, error)
         }) } finally { pairedSource?.delete() }
     }
 

@@ -103,8 +103,7 @@ internal class InstallerFlashViewModel : ViewModel() {
             result.copy(outcome = com.maplesu.core.ui.util.FlashOutcome.FAILED, showReboot = false) else result
         mutable.value = mutable.value.copy(result = resolved, canRestore = canRestore, canQuery = false,
             querying = false, canReturnToPreparation = true,
-            recoveryMessage = if (transactional && result.code != 0 && result.installationSubmitted != false)
-                context.getString(com.maplesu.core.R.string.installer_recovery_retry_hint) else null)
+            recoveryMessage = null)
     }
 
     fun attach(context: Context, taskId: String, resume: Boolean, restore: Boolean, transactional: Boolean,
@@ -235,8 +234,9 @@ internal class InstallerFlashViewModel : ViewModel() {
                     return@repeat
                 }
                 val stockRestore = status.getString("operation") == "RESTORE_STOCK"
-                val result = installerTaskResult(current, status.getBoolean("rebootRequired"),
-                    status.getString("error").orEmpty(), restoring)
+                val recordedFailure = status.getString("errorDetail")?.takeIf(String::isNotBlank)
+                    ?: status.getString("error").orEmpty()
+                val result = installerTaskResult(current, status.getBoolean("rebootRequired"), recordedFailure, restoring)
                 val resolved = if (stockRestore && result.code == 0 &&
                     ImageRestorationKind.fromWire(status.getString("restorationKind")) == ImageRestorationKind.EXACT_STOCK)
                     result.copy(outcome = com.maplesu.core.ui.util.FlashOutcome.RESTORED) else result
@@ -245,11 +245,13 @@ internal class InstallerFlashViewModel : ViewModel() {
                 val canRestore = status.getBoolean("canRestore")
                 mutable.value = mutable.value.copy(
                     result = if (current in setOf("NONE", "CANCELLED", "FAILED_BEFORE_WRITE", "FAILED_PRE_WRITE"))
-                        previous.copy(outcome = com.maplesu.core.ui.util.FlashOutcome.FAILED, showReboot = false) else resolved,
+                        previous.copy(outcome = com.maplesu.core.ui.util.FlashOutcome.FAILED, showReboot = false,
+                            err = if (recordedFailure.isBlank()) previous.err else
+                                installerFailureDetails(null, previous.err + "\n" + recordedFailure)) else resolved,
                     canRestore = canRestore, canQuery = !retry && resolved.code != 0, querying = false,
                     canReturnToPreparation = retry || resolved.code == 0,
                     recoveryMessage = when {
-                        retry -> context.getString(com.maplesu.core.R.string.installer_recovery_retry_hint)
+                        retry -> null
                         canRestore -> context.getString(com.maplesu.core.R.string.installer_recovery_restore_hint)
                         resolved.code != 0 -> context.getString(com.maplesu.core.R.string.installer_recovery_unknown)
                         else -> null

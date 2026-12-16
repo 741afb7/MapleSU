@@ -1417,11 +1417,12 @@ private fun installStockTarget(
         if (result.getString("state") == "REBOOT_REQUIRED" && result.getBoolean("rebootRequired")) return written()
         val recovered = installerTaskResult(result.getString("state").orEmpty(),
             result.getBoolean("rebootRequired"), result.getString("error").orEmpty())
-        val message = ksuApp.getString(when (recovered.outcome) {
-            FlashOutcome.RESTORED -> R.string.install_image_restored
-            FlashOutcome.RECOVERY_REQUIRED -> R.string.install_image_recovery_required
-            else -> R.string.install_image_patch_failed
-        }) + "\n" + dev.maplesu.manager.installer.installerFailureDiagnostic(null, recovered.err)
+        val message = listOfNotNull(when (recovered.outcome) {
+            FlashOutcome.RESTORED -> ksuApp.getString(R.string.install_image_restored)
+            FlashOutcome.RECOVERY_REQUIRED -> ksuApp.getString(R.string.install_image_recovery_required)
+            else -> null
+        }, dev.maplesu.manager.installer.installerFailureDetails(null,
+            result.getString("errorDetail").orEmpty() + "\n" + recovered.err)).joinToString("\n")
         onStderr(message)
         return recovered.copy(err = message)
     } catch (stop: InstallBuildStopped) {
@@ -1457,16 +1458,17 @@ private fun installStockTarget(
         } ?: FlashResult(1, "", false,
             if (nativePrepareSubmitted == false) FlashOutcome.FAILED else FlashOutcome.RECOVERY_REQUIRED)
         val accessFailure = com.maplesu.core.ui.screen.install.installSourceAccessFailure(error)
-        val message = ksuApp.getString(when {
+        val message = listOfNotNull(when {
             status == null && accessFailure == com.maplesu.core.ui.screen.install.InstallSourceAccessFailure.ROOT_REQUIRED ->
-                R.string.install_root_required
+                ksuApp.getString(R.string.install_root_required)
             status == null && accessFailure == com.maplesu.core.ui.screen.install.InstallSourceAccessFailure.CHANNEL_UNAVAILABLE ->
-                R.string.install_source_service_unavailable
-            recovery.outcome == FlashOutcome.RESTORED -> R.string.install_image_restored
-            recovery.outcome == FlashOutcome.RECOVERY_REQUIRED -> R.string.install_image_recovery_required
-            else -> R.string.install_image_patch_failed
-        }) + "\n" + dev.maplesu.manager.installer.installerFailureDiagnostic(error, status?.getString("error").orEmpty()) +
-            if (cancellationUnconfirmed) "\nINSTALLER_CANCELLATION_FAILED" else ""
+                ksuApp.getString(R.string.install_source_service_unavailable)
+            recovery.outcome == FlashOutcome.RESTORED -> ksuApp.getString(R.string.install_image_restored)
+            recovery.outcome == FlashOutcome.RECOVERY_REQUIRED -> ksuApp.getString(R.string.install_image_recovery_required)
+            else -> null
+        }, dev.maplesu.manager.installer.installerFailureDetails(error,
+            status?.getString("errorDetail").orEmpty() + "\n" + status?.getString("error").orEmpty()),
+            "INSTALLER_CANCELLATION_FAILED".takeIf { cancellationUnconfirmed }).joinToString("\n")
         onStderr(message)
         return recovery.copy(code = dev.maplesu.manager.installer.installerFailureExitCode(error, recovery.code),
             err = message, installationSubmitted = nativePrepareSubmitted)

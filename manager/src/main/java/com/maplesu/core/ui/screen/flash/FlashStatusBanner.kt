@@ -52,7 +52,7 @@ internal fun FlashStatusBanner(state: FlashUiState, modifier: Modifier = Modifie
     val messageText: String? = state.message?.takeIf { it.isNotBlank() && it != outcomeText }?.let {
         if (state.flashingStatus == FlashingStatus.FAILED && !state.errorCode.isNullOrBlank() &&
             state.errorCode.toIntOrNull() == null && !state.errorCode.startsWith("ULTRA_KERNEL_GENERATE_"))
-            OperationErrorText.description(state.errorCode) else OperationErrorText.localize(it)
+            OperationErrorText.summary(state.errorCode, it) else OperationErrorText.localize(it)
     }
     val codeText: String? = state.errorCode?.takeIf { it.isNotBlank() }
         ?.let { stringResource(R.string.install_boot_error_code, it) }

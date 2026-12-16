@@ -228,6 +228,7 @@ internal object NativeInstallTransaction {
             response(record)
         } catch (error: Exception) {
             record.put("state", "FAILED_BEFORE_WRITE").put("error", code(error))
+                .put("errorDetail", installerFailureDetails(error, fallback = "INSTALLER_PREPARE_FAILED"))
             save(directory, record)
             throw error
         }

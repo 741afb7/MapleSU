@@ -106,6 +106,18 @@ object OperationErrorText {
         ("ERR_MAPLESU_ENV_UNPREPARED" to "SDK 工作环境尚未准备完成")
     private val exact = mapOf(
         "SDK_UPGRADE_FAILED" to "SDK 工作环境准备失败",
+        "INSTALLER_PREPARE_FAILED" to "准备安装失败",
+        "INSTALLER_SOURCE_FAILED" to "读取修补源镜像失败",
+        "INSTALLER_PRODUCE_FAILED" to "生成修补镜像失败",
+        "INSTALLER_VALIDATE_FAILED" to "修补镜像核对失败",
+        "INSTALLER_BEFORE_COMMIT_FAILED" to "准备写入分区失败",
+        "INSTALLER_COMMIT_FAILED" to "提交分区写入失败",
+        "INSTALLER_SOURCE_READ_FAILED" to "读取修补源镜像失败",
+        "INSTALLER_DEVICE_READ_FAILED" to "读取分区失败",
+        "INSTALLER_SNAPSHOT_WRITE_FAILED" to "保存分区镜像失败",
+        "INSTALLER_STATE_DIRECTORY_FAILED" to "创建安装记录目录失败",
+        "INSTALLER_TASK_CREATE_FAILED" to "创建安装任务失败",
+        "INSTALLER_SERVICE_RESPONSE_INVALID" to "安装服务返回的数据无效",
         "ULTRA_INSTALL_BOOT_ID_UNAVAILABLE" to "读取本次启动标识失败",
         "SDK_UPGRADE_CONTINUATION_STORE_FAILED" to "保存 SDK 升级续接记录失败，请查询原任务状态",
         "ULTRA_KERNEL_GENERATE_STRUCT_OFFSET" to "目标内核结构布局解析或匹配失败",
@@ -264,6 +276,17 @@ object OperationErrorText {
     }
 
     fun format(code: String): String = "${description(code)}（原始码：$code）"
+
+    /** The banner owns one reason; raw codes and the complete receipt have separate places. */
+    fun summary(code: String, detail: String): String {
+        val number = errnoField.find(detail)?.groupValues?.get(1)?.toIntOrNull()
+        val systemReason = number?.let { errno[kotlin.math.abs(it)] }?.let(::description)
+        return description(code) + when {
+            systemReason != null -> "：$systemReason（errno=$number）"
+            number != null -> "（errno=$number）"
+            else -> ""
+        }
+    }
 
     fun localize(detail: String): String {
         val marker = "（原始码："

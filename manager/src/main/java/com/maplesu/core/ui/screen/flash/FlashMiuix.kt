@@ -27,6 +27,10 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,10 +39,8 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.maplesu.core.R
 import com.maplesu.core.ui.component.KeyEventBlocker
 import com.maplesu.core.ui.theme.LocalEnableBlur
@@ -73,6 +75,7 @@ fun FlashScreenMiuix(
 ) {
     val enableBlur = LocalEnableBlur.current
     val scrollState = rememberScrollState()
+    var logExpanded by rememberSaveable { mutableStateOf(state.installFlow == null && !state.directInstall) }
     val backdrop = rememberBlurBackdrop(enableBlur)
     val blurActive = backdrop != null
     val barColor = miuixBarColor(blurActive)
@@ -114,20 +117,13 @@ fun FlashScreenMiuix(
                     )
                     .verticalScroll(scrollState),
             ) {
-                LaunchedEffect(state.text) {
-                    scrollState.animateScrollTo(scrollState.maxValue)
+                LaunchedEffect(state.text, logExpanded) {
+                    if (state.showLog && logExpanded) scrollState.animateScrollTo(scrollState.maxValue)
                 }
                 Spacer(Modifier.height(innerPadding.calculateTopPadding()))
                 FlashStatusBanner(state)
                 FlashProgressSection(state)
-                if (state.showLog) {
-                    Text(
-                        modifier = Modifier.padding(8.dp),
-                        text = com.maplesu.core.ui.util.OperationErrorText.localize(state.text),
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
+                FlashLogSection(state, logExpanded) { logExpanded = !logExpanded }
                 FlashResultActions(state, actions)
                 Spacer(
                     Modifier.height(

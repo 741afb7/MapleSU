@@ -32,7 +32,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.OutlinedButton
@@ -40,13 +39,16 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.maplesu.core.R
 import com.maplesu.core.ui.component.KeyEventBlocker
@@ -62,6 +64,7 @@ fun FlashScreenMaterial(
     snackBarHost: SnackbarHostState,
 ) {
     val scrollState = rememberScrollState()
+    var logExpanded by rememberSaveable { mutableStateOf(state.installFlow == null && !state.directInstall) }
     if (state.showJailbreakWarning) {
         JailbreakFlashWarningDialog(
             onConfirm = actions.onConfirmJailbreakWarning,
@@ -112,20 +115,13 @@ fun FlashScreenMaterial(
                     )
                     .verticalScroll(scrollState)
             ) {
-                LaunchedEffect(state.text) {
-                    scrollState.animateScrollTo(scrollState.maxValue)
+                LaunchedEffect(state.text, logExpanded) {
+                    if (state.showLog && logExpanded) scrollState.animateScrollTo(scrollState.maxValue)
                 }
                 Spacer(Modifier.height(innerPadding.calculateTopPadding()))
                 FlashStatusBanner(state)
                 FlashProgressSection(state)
-                if (state.showLog) {
-                    Text(
-                        modifier = Modifier.padding(8.dp),
-                        text = com.maplesu.core.ui.util.OperationErrorText.localize(state.text),
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
+                FlashLogSection(state, logExpanded) { logExpanded = !logExpanded }
                 FlashResultActions(state, actions)
                 Spacer(
                     Modifier.height(

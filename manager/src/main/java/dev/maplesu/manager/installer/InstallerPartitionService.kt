@@ -182,12 +182,12 @@ class InstallerPartitionService : RootService() {
                                           restoreOriginal: Boolean, selectedManager: String,
                                           conflictAccepted: Boolean): Bundle {
             val userId = Binder.getCallingUid() / 100_000
-            return writeOperation {
+            return installerPreparationOperation { writeOperation {
                 NativeInstallTransaction.prepare(taskId, targetMode, partition, restoreOriginal, selectedManager,
                     conflictAccepted, userId, assets =
                         dev.maplesu.manager.ultrakernel.UltraKernelContextAssets(this@InstallerPartitionService),
                     receipts = receipts(userId), retainedOriginals = retainedOriginals(userId))
-            }
+            } }
         }
 
         override fun openNativeInstallImage(taskId: String, partition: String, meta: Bundle): ParcelFileDescriptor {
@@ -212,13 +212,13 @@ class InstallerPartitionService : RootService() {
         override fun prepareNativeSignedInstall(taskId: String, targetMode: String, partition: String,
             restoreOriginal: Boolean, selectedManager: String, conflictAccepted: Boolean, signingMode: String): Bundle {
             val userId = Binder.getCallingUid() / 100_000
-            return writeOperation { nativeOperation(taskId) {
+            return installerPreparationOperation { writeOperation { nativeOperation(taskId) {
                 require(signingMode in setOf("CHAINED", "NON_CHAINED", "AOSP")) { "INSTALLER_SIGNING_MODE_INVALID" }
                 NativeInstallTransaction.prepare(taskId, targetMode, partition, restoreOriginal, selectedManager,
                     conflictAccepted, userId, assets =
                         dev.maplesu.manager.ultrakernel.UltraKernelContextAssets(this@InstallerPartitionService), signingMode = signingMode,
                     receipts = receipts(userId), retainedOriginals = retainedOriginals(userId))
-            } }
+            } } }
         }
 
         override fun commitNativeSignedInstall(taskId: String, candidate: ParcelFileDescriptor,

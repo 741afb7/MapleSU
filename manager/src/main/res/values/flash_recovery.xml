@@ -5,8 +5,9 @@
     <string name="installer_recovery_query">Check original installation</string>
     <string name="installer_recovery_querying">Checking original installation…</string>
     <string name="installer_recovery_return">Return to preparation</string>
-    <string name="installer_recovery_unknown">The original installation status is not yet available. Restore root access or the service connection, then check this task again before starting another installation.</string>
-    <string name="installer_recovery_retry_hint">This attempt has no remaining partition writes. Return to preparation to retry, or choose an image to patch and export without root.</string>
-    <string name="installer_recovery_active">The original installation is still running. Check this task again; another installation will not be submitted.</string>
-    <string name="installer_recovery_restore_hint">Restore the images saved before this installation, or check the original task again.</string>
+    <string name="installer_recovery_unknown">Check the installation result.</string>
+    <string name="installer_recovery_active">The original installation is running.</string>
+    <string name="installer_recovery_restore_hint">Restore the pre-install state or check the installation result.</string>
+    <string name="flash_log_expand">Show log</string>
+    <string name="flash_log_collapse">Hide log</string>
 </resources>

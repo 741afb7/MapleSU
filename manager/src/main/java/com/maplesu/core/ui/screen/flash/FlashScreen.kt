@@ -134,7 +134,7 @@ fun FlashScreen(flashIt: FlashIt, onBackEnabledChange: (Boolean) -> Unit) {
         queryAction = { installation.queryOriginalTask(context.applicationContext) }
         LaunchedEffect(progress) {
             // 安装执行体逐行上报日志，界面持续跟随本次任务。
-            text = progress.text + (progress.result?.err?.takeIf { it.isNotBlank() }?.let { "\n$it\n" } ?: "")
+            text = flashLogText(progress.text, progress.result?.err.orEmpty())
             logContent.clear()
             logContent.append(text)
             progress.stage?.let { flashStage = it }

@@ -52,7 +52,7 @@
     <string name="install_boot_outcome_already_patched">该 boot 镜像已经包含 Ultra 内核。</string>
     <string name="install_boot_outcome_restored">写入失败，已还原原始镜像。</string>
     <string name="install_boot_outcome_recovery_required">写入失败且回滚也失败，需要救援。</string>
-    <string name="install_boot_generated_notice">该补丁集由本机现场生成，尚未在设备上启动过。</string>
+    <string name="install_boot_generated_notice">补丁集已在本机生成。</string>
 
     <!-- 步骤 ④ 的两个动作（交付物的用法） -->
     <string name="install_boot_action_save">保存 boot</string>
