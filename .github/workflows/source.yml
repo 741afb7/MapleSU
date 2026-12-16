@@ -65,6 +65,8 @@ jobs:
         run: python manager/src/test/resources/module-foreground-jvm/run.py --out "${{ runner.temp }}/module-foreground"
       - name: Verify installer preparation errors and flash feedback
         run: python scripts/tests/test-installer-prepare-feedback.py --out "${{ runner.temp }}/installer-prepare-feedback"
+      - name: Verify direct-install source preference and current-slot fallback
+        run: python scripts/tests/test-direct-install-slot-fallback.py --out "${{ runner.temp }}/direct-install-slot-fallback"
       - name: Verify explicit fault repair and unknown carrier writes
         run: python scripts/tests/test-ultra-safemode-repair.py --out "${{ runner.temp }}/ultra-safemode-repair"
       - name: Verify confirmed carrier SDK boot continuation
@@ -206,6 +208,8 @@ jobs:
             --tests dev.maplesu.manager.installer.StockInstallAttemptTest \
             --tests dev.maplesu.manager.installer.InstallerTaskResultTest \
             --tests dev.maplesu.manager.installer.InstallerTaskPresentationTest \
+            --tests dev.maplesu.manager.installer.DirectInstallSlotFallbackTest \
+            --tests dev.maplesu.manager.installer.StockOriginalResolverTest \
             --tests com.maplesu.core.ui.util.OperationErrorTextTest \
             --tests com.maplesu.core.ui.screen.settings.UltraEnvironmentPanelSchedulingTest \
             --tests dev.maplesu.manager.liteweb.daemon.DaemonManagerRecoveryReadinessTest \

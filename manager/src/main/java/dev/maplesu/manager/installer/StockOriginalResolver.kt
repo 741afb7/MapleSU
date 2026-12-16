@@ -25,41 +25,28 @@ internal class StockOriginalResolver(
                           val kind: ImageRestorationKind = ImageRestorationKind.EXACT_STOCK,
                           val ownershipSource: String = "")
 
-    /** A reinstall needs an unpatched input, not a proof that it is the factory image. */
+    /** SDK markers rank source slots; only the actual patcher decides whether input is usable. */
     fun resolveForInstall(snapshot: InstallerSnapshot, live: Map<String, File>, output: File,
-                          partition: String, selectedManager: String = "", userId: Int = 0): Resolution {
+                          partition: String): Resolution {
         check(partition in setOf("boot", "init_boot") && partition in snapshot.partitions) {
             "INSTALLER_PARTITION_INVALID"
         }
         val sizes = mapOf(partition to snapshot.partitions.getValue(partition).size)
-        val sourceAssets = assets ?: dev.maplesu.manager.ultrakernel.UltraKernelMemoryAssets(emptyMap())
-        val recovery = UltraKernelOriginalRecovery(sourceAssets)
-        val lineage = receipts ?: File(output, "no-receipts")
-        fun candidate(images: Map<String, File>, slot: String): Resolution? {
+        fun candidate(images: Map<String, File>, slot: String, preferUnpatched: Boolean = true): Resolution? {
             val image = images[partition] ?: return null
             if (!image.isFile || Files.isSymbolicLink(image.toPath()) || image.length() != sizes[partition]) return null
-            val header = try { BootImageInspector.inspect(image) } catch (error: java.io.IOException) {
-                if (error is java.io.InterruptedIOException || Thread.currentThread().isInterrupted) throw error
+            val header = try { BootImageInspector.inspect(image) } catch (error: BootImageInspector.InvalidImageException) {
+                if (Thread.currentThread().isInterrupted) throw error
                 return null
             }
             if ((partition == "boot") != (header.kernelSize > 0)) return null
-            // Selecting an input needs only our marker, not a valid inverse of an
-            // already patched image. A damaged owned record still excludes this slot.
-            if (hasSdkRecoveryMarker(image, header)) return null
-            val ramdisk = dev.maplesu.image.RamdiskInspector.inspect(image)
-            if (ramdisk.malformed && ramdisk.errorCode != "EMPTY_RAMDISK" ||
-                dev.maplesu.image.UltraInitBootProducer.recognizes(image)) return null
-            if (partition == "boot") {
-                if (recovery.generatedKernelWithDeployment(image, lineage) != null ||
-                    recovery.installedSpec(image, lineage) != null) return null
-                val release = UltraKernelSpec.releaseOf(UltraKernelPlan.readKernel(image))
-                val flow = UltraKernelFlow(File(output, "input-markers"), sourceAssets)
-                if (flow.selectForRelease(release)?.usable?.any {
-                        flow.inspect(image, it).alreadyPatched
-                    } == true) return null
-            }
             if (slot == snapshot.slotSuffix) check(UltraKernelSpec.sha256(image) ==
                 snapshot.partitions.getValue(partition).sha256) { "INSTALLER_IMAGE_CHANGED" }
+            if (preferUnpatched && (hasSdkRecoveryMarker(image, header) || header.ramdiskSize > 0 &&
+                dev.maplesu.image.RamdiskInspector.inspect(image).entries.any {
+                    val path = it.path.removePrefix("./")
+                    path == ".maplesu_ultra" || path.startsWith(".maplesu_ultra/")
+                })) return null
             return publish(mapOf(partition to image), sizes, output, "slot-input", slot)
         }
         candidate(live, snapshot.slotSuffix)?.let { return it }
@@ -71,13 +58,10 @@ internal class StockOriginalResolver(
                 candidate(other.images, other.slot)?.let { return it }
             }
         }
-        // Existing exact recovery remains useful when both slots carry a patch.
-        return try {
-            resolve(snapshot, live, output, selectedManager, userId, restoreTargets = setOf(partition))
-        } catch (error: Exception) {
-            rethrowInstallerCancellation(error)
-            throw IllegalStateException("INSTALLER_UNPATCHED_SOURCE_UNAVAILABLE", error)
-        }
+        // Both slots may carry SDK markers. Forward the current PRE unchanged;
+        // production recovery/repatching belongs to the producer, not source selection.
+        return candidate(live, snapshot.slotSuffix, preferUnpatched = false)
+            ?: error("INSTALLER_SOURCE_INVALID")
     }
 
     /** The opaque image-owned region is distinct from a KSU ramdisk marker. */

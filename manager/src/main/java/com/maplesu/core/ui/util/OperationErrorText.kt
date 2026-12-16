@@ -113,6 +113,7 @@ object OperationErrorText {
         "INSTALLER_BEFORE_COMMIT_FAILED" to "准备写入分区失败",
         "INSTALLER_COMMIT_FAILED" to "提交分区写入失败",
         "INSTALLER_SOURCE_READ_FAILED" to "读取修补源镜像失败",
+        "INSTALLER_SOURCE_INVALID" to "目标分区镜像缺失、尺寸不符或启动镜像格式无效",
         "INSTALLER_DEVICE_READ_FAILED" to "读取分区失败",
         "INSTALLER_SNAPSHOT_WRITE_FAILED" to "保存分区镜像失败",
         "INSTALLER_STATE_DIRECTORY_FAILED" to "创建安装记录目录失败",

@@ -138,14 +138,14 @@ class StockOriginalResolverTest {
         assertEquals("_b", result.sourceSlot)
     }
 
-    @Test fun directInstallDoesNotStackAnotherSdkPatchWhenBothSlotsArePatched() {
+    @Test fun directInstallForwardsTheCurrentSdkImageWhenBothSlotsArePatched() {
         val f = fixture()
         f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
-        assertError("INSTALLER_UNPATCHED_SOURCE_UNAVAILABLE") {
-            directInstall(StockOriginalResolver(f.assets, f.receipts, alternate = {
-                AlternateSlotImages("_b", mapOf("boot" to f.live))
-            }), f.snapshot, mapOf("boot" to f.live))
-        }
+        val result = directInstall(StockOriginalResolver(f.assets, f.receipts, alternate = {
+            AlternateSlotImages("_b", mapOf("boot" to f.live))
+        }), f.snapshot, mapOf("boot" to f.live))
+        assertEquals("_a", result.sourceSlot)
+        assertArrayEquals(f.live.readBytes(), result.originals.getValue("boot").readBytes())
     }
 
     @Test fun directInstallKeepsCancellationInsteadOfReplayingAnotherSourceRead() {

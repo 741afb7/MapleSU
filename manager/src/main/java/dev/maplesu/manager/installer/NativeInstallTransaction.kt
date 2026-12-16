@@ -706,7 +706,7 @@ internal object NativeInstallTransaction {
         val resolver = StockOriginalResolver(assets, receipts, retainedOriginals,
             alternate = { InstallerPartitionReader.captureAlternate(snapshot, it, installPartition?.let(::setOf)) })
         if (installPartition != null) return resolver.resolveForInstall(snapshot, live, output,
-            installPartition, selectedManager, userId)
+            installPartition)
         val baseline = if (restoreTargets == null) NativeStockBaseline.originals(snapshot, output, assets, receipts, retainedOriginals)
             else NativeStockBaseline.originalsForRestore(snapshot, output, restoreTargets,
                 assets = assets, receipts = receipts, retainedOriginals = retainedOriginals)
