@@ -42,12 +42,25 @@ class Markers(val allAbsent:Boolean)
     sources=[installer/(n+".kt") for n in ["InstallerSnapshot","StockBackupResolver","StockOriginalResolver"]]
     sources += [base/"dev/maplesu/manager/workmode/migration/MigrationPaths.kt",base/"dev/maplesu/manager/workmode/migration/MigrationTypes.kt",boundaries,
         ROOT/"manager/src/test/java/dev/maplesu/manager/installer/DirectInstallSlotFallbackTest.kt"]
+    historical_source=ROOT/"manager/src/test/java/dev/maplesu/manager/installer/StockOriginalResolverTest.kt"
+    historical=historical_source.read_text(encoding="utf-8-sig")
+    slots=historical[:historical.index("    @Test fun exactReceiptRestoresBeforeTryingAnotherSlot")]
+    slots=slots.replace("class StockOriginalResolverTest", "class DirectInstallHistoricalSlotTest", 1)
+    for signature in ["private fun fixture(", "private fun assertError("]:
+        slots += "\n" + block(historical, signature)
+    if "private fun markedFixture(" in historical:
+        slots += "\n" + block(historical, "private fun markedFixture(")
+    slots += "\n" + historical[historical.index("    private class Fixture("):]
+    historical_test=out/"DirectInstallHistoricalSlotTest.kt"
+    historical_test.write_text(slots,encoding="utf-8")
+    sources.append(historical_test)
     jar=out/"tests.jar"
     commands=[[java,"-Dfile.encoding=UTF-8","-Xmx768m","-cp",os.pathsep.join([str(compiler),str(coroutines),cp]),
         "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",*product.JVM_FLAGS,"-Xfriend-paths="+str(host),
         "-classpath",cp,"-d",str(jar),*map(str,sources)],
         [java,"-Dfile.encoding=UTF-8","-Xmx512m","-cp",str(jar)+os.pathsep+cp,
-        "org.junit.runner.JUnitCore","dev.maplesu.manager.installer.DirectInstallSlotFallbackTest"]]
+        "org.junit.runner.JUnitCore","dev.maplesu.manager.installer.DirectInstallSlotFallbackTest",
+        "dev.maplesu.manager.installer.DirectInstallHistoricalSlotTest"]]
     executions=[]
     for i,command in enumerate(commands):
         process=subprocess.run(command,cwd=ROOT/"manager",capture_output=True,timeout=240)
@@ -55,7 +68,7 @@ class Markers(val allAbsent:Boolean)
         print(raw.decode("utf-8",errors="replace"),flush=True)
         executions.append(dict(argv=command,exitCode=process.returncode))
         if process.returncode:break
-    inputs=[*sources,diagnostic,result,Path(__file__)]
+    inputs=[*sources,diagnostic,result,historical_source,Path(__file__)]
     record=dict(passed=len(executions)==2 and all(x["exitCode"]==0 for x in executions),executions=executions,
         sourceSha256={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
         scope="Complete StockOriginalResolver and StockBackupResolver, actual Ultra host classes and image parser/rebuilder; exact factory-baseline boundary must not be reached.",

@@ -32,7 +32,7 @@ class StockOriginalResolverTest {
     }
 
     @Test fun directInstallUsesAnUnpatchedAlternateWithoutAStockDigestPin() {
-        val f = fixture()
+        val f = markedFixture()
         f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
         val other = File(temporary.newFolder(), "boot.img").apply {
             writeBytes(f.stock.readBytes().also { it[4096 + 2048] = 1 })
@@ -49,7 +49,7 @@ class StockOriginalResolverTest {
     }
 
     @Test fun directBootInstallDoesNotRequireAnUnrelatedInitBootBackup() {
-        val f = fixture()
+        val f = markedFixture()
         f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
         val companion = File(temporary.newFolder(), "init_boot.img").apply { writeText("unrelated-backup-mismatch") }
         val snapshot = InstallerSnapshot(release, "firmware", "_a", "Enforcing", f.snapshot.partitions + ("init_boot" to
@@ -119,12 +119,22 @@ class StockOriginalResolverTest {
         assertEquals(before, UltraKernelSpec.sha256(damaged))
     }
 
+    @Test fun anUnmarkedLegacyPatchedImageIsForwardedWithoutSdkAssetProof() {
+        val f = fixture()
+        f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
+        val result = directInstall(StockOriginalResolver(f.assets, f.receipts, alternate = {
+            error("A legacy asset proof must not become an input prerequisite")
+        }), f.snapshot, mapOf("boot" to f.live))
+        assertEquals("_a", result.sourceSlot)
+        assertArrayEquals(f.live.readBytes(), result.originals.getValue("boot").readBytes())
+    }
+
     private fun directInstall(resolver: StockOriginalResolver, snapshot: InstallerSnapshot,
                               live: Map<String, File>) =
         resolver.resolveForInstall(snapshot, live, temporary.newFolder(), "boot")
 
     @Test fun directInstallChoosesTheActualOtherSlotInputWithoutRequiringTheRunningBuildBanner() {
-        val f = fixture()
+        val f = markedFixture()
         f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
         val other = File(temporary.newFolder(), "boot.img").apply {
             writeBytes(f.stock.readBytes().also {
@@ -139,7 +149,7 @@ class StockOriginalResolverTest {
     }
 
     @Test fun directInstallForwardsTheCurrentSdkImageWhenBothSlotsArePatched() {
-        val f = fixture()
+        val f = markedFixture()
         f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
         val result = directInstall(StockOriginalResolver(f.assets, f.receipts, alternate = {
             AlternateSlotImages("_b", mapOf("boot" to f.live))
@@ -149,7 +159,7 @@ class StockOriginalResolverTest {
     }
 
     @Test fun directInstallKeepsCancellationInsteadOfReplayingAnotherSourceRead() {
-        val f = fixture()
+        val f = markedFixture()
         f.receipts.listFiles()!!.filter { it.extension == "json" }.forEach { it.delete() }
         var calls = 0
         assertThrows(java.util.concurrent.CancellationException::class.java) {
@@ -389,6 +399,19 @@ class StockOriginalResolverTest {
 
     private fun assertError(code: String, body: () -> Unit) {
         assertEquals(code, assertThrows(IllegalStateException::class.java, body).message)
+    }
+
+    /** Source preference uses a public image marker, not a catalog-dependent patch proof. */
+    private fun markedFixture(): Fixture {
+        val f = fixture()
+        val live = File(temporary.newFolder(), "marked-live.img").apply { writeBytes(f.live.readBytes()) }
+        val header = dev.maplesu.image.BootImageInspector.inspect(live)
+        val end = ((header.kernelOffset + header.kernelSize + header.pageSize - 1) / header.pageSize) * header.pageSize
+        java.io.RandomAccessFile(live, "rw").use { file ->
+            file.seek(end); file.write(byteArrayOf(77, 83, 85, 82, 82, 69, 71, 0))
+        }
+        val row = f.snapshot.partitions.getValue("boot").copy(sha256 = UltraKernelSpec.sha256(live))
+        return Fixture(f.stock, live, f.assets, f.receipts, InstallerSnapshot(release, "firmware", "_a", "Enforcing", mapOf("boot" to row)))
     }
 
     private fun fixture(sourceSize: Int = 16_384, partitionSize: Int = sourceSize): Fixture {
