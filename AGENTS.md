@@ -195,3 +195,11 @@
 - 选源成功不宣称原厂 baseline，也不改写实际修补成败。镜像基本格式、当前 PRE 的尺寸/摘要、实际源读取、取消/中断及目标槽仍按真实语义处理；精确恢复、跨载体恢复、写入读回与未知提交协调保持原合同。实际恢复记录损坏由真实修补器报告，不吞掉原错误或盲目叠加补丁。
 - 回归覆盖双槽 raw/init_boot 标记、普通 KSU、标记误撞、无备用槽、备用槽输入无效、格式未知、SDK 资产解析失败不挡选源、当前 PRE 变化与实际修补错误。实际修补器的可重修补能力与选源回归分别记账。
 - 历史 raw 修补夹具可能只有外部 catalog/receipt 而没有镜像内 SDK 正标记。验证另一槽偏好时显式构造真实位置的公开镜像标记，并保留无标记旧镜像直接交付的独立正例；精确恢复测试继续使用原夹具。独立 host 回归同时执行实际旧选源测试，提前暴露夹具对已移除资产检查的隐式依赖，不通过恢复软件准入门使旧预期通过。
+
+## 2026-12-17：OEM SU 入口跳转与崩溃证据
+
+- PACIASP 后的 `0x17f4bbaf` 是 AArch64 无条件直接 B，不是 ADRP。支持此类入口时，按实际被替换指令地址解码带符号 imm26，再按 gate 中该指令的新地址重新编码；普通续接和 syscall NULL 快通道都执行同一重定位。禁止只放开 opcode 判定后照抄原指令。保留 PAC 提前返回认证、完整 GPR/NZCV/SP、地址溢出、对齐和跳转范围失败；未实现的 BL/条件跳转/ADR/ADRP/literal load 继续报告真实错误。
+- 回归同时执行真实 gate 生成的 A64 和真实 create_entries，覆盖日志原始 opcode、高位内核地址、正负跳转、NULL/拒绝/普通/提前返回及失败时零有效输出。旧测试若把所有 B 都视为负例，按新的真实支持范围更新，继续覆盖未支持指令在注册/发布前的失败。
+- raw recipe 本身会在保留 PAC 后把 exec 入口写成 B。原生入口回归必须消费真实 Manager 生成后的镜像，并执行原生 gate → 既有 raw NULL guard → 原始 frame 的续接；只读未修补参考 Image 会漏掉两个生产阶段之间的冲突。基础 recipe、完整 Carrier/SpecGenerator 的 ABI 闭包、最终驻留执行及设备效果分别记录。
+- 先定位故障阶段再推断副作用。create_entries 在 service register 前失败不等于钩子部分发布；MSU-BOOT 的 armed 表示 init rc 交付准备，不证明 SU hook 已写入。原始 tombstone 的内存转储可能保留缺失的 abort 消息，应一并解析；qti-testscripts 的 setexeccon EINVAL、Manager RenderThread 的线程创建 EAGAIN、system_server ANR 和历史 PMIC 重启记录分别记账，不凭全机线程数或历史配置拒绝拼接成单一因果链。
+- 原生 gate 属于冻结 SDK/native 输入，源码及 host 回归通过后须新代重编所有实际消费组件，再打包配套 SDK；沿用旧 resident 或只升级 APK 不交付此修复。线程/重启原因尚缺现场配额或前一 boot 栈时，记录证据缺口，不通过禁用硬件渲染、修改全局线程限额、创建 OEM SELinux 域或吞掉原错误冒充修复。

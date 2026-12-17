@@ -26,12 +26,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--image", type=Path, help="Patched copy of the paired 6.1 Image; symbols retain their original offsets")
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     kernel = ROOT / "runtime/ultra/identity/kernel"
-    image_path = ROOT / "native-inputs/kernels/android14-6.1-71c55acc/Image"
-    symbols_path = image_path.with_name("symbols.tsv")
+    reference = ROOT / "native-inputs/kernels/android14-6.1-71c55acc/Image"
+    image_path = args.image.resolve() if args.image else reference
+    symbols_path = reference.with_name("symbols.tsv")
     sources = [image_path, symbols_path, Path(__file__), HERE / "su_gate_entry_fixture.cpp",
                kernel / "manager_su_gate.c", kernel / "manager_su_runtime_factory.c",
                kernel / "manager_su_runtime_factory.h", kernel / "manager_su_runtime_target.c",

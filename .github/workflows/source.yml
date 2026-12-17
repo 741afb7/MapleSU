@@ -54,6 +54,9 @@ jobs:
           python scripts/tests/test-module-permission-bits.py --shell /bin/mksh
       - name: Install native test dependencies
         run: python -m pip install -r requirements-native.txt
+      - name: Execute native SU gates with captured OEM branch veneers
+        if: runner.os == 'Linux'
+        run: python runtime/ultra/identity/kernel/tests/test_su_gate_null_path.py -v
       - name: Prepare pinned host JVM dependencies
         shell: bash
         env:
@@ -63,6 +66,9 @@ jobs:
           printf 'GRADLE_USER_HOME=%s\n' "$GRADLE_USER_HOME" >> "$GITHUB_ENV"
       - name: Verify module boot foreground lifecycle
         run: python manager/src/test/resources/module-foreground-jvm/run.py --out "${{ runner.temp }}/module-foreground"
+      - name: Verify patched raw carrier and native SU gate together
+        if: runner.os == 'Linux'
+        run: python scripts/tests/test-su-gate-carrier-chain.py --compiler /usr/bin/g++ --out "${{ runner.temp }}/su-gate-carrier-chain"
       - name: Verify installer preparation errors and flash feedback
         run: python scripts/tests/test-installer-prepare-feedback.py --out "${{ runner.temp }}/installer-prepare-feedback"
       - name: Verify direct-install source preference and current-slot fallback

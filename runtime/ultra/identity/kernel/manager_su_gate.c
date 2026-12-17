@@ -55,9 +55,10 @@ static bool branch(u64 from, u64 to, u32 *word)
 }
 bool msu_su_gate_instruction(u32 word)
 {
-    /* Position-independent prologue subset only. The existing MODULE emitter
-     * has wider relocation; this native producer rejects the other shapes. */
-    return word == 0xd503201fU ||
+    /* Relocate direct B veneers; the remaining accepted prologue instructions
+     * are position-independent. BL and other PC-relative shapes stay rejected. */
+    return (word & 0xfc000000U) == 0x14000000U ||
+        word == 0xd503201fU ||
         (word & 0x1f000000U) == 0x11000000U || /* ADD/SUB immediate */
         (word & 0x3e000000U) == 0x28000000U || /* integer pair load/store */
         (word & 0x3b000000U) == 0x39000000U || /* integer load/store immediate */
@@ -65,6 +66,28 @@ bool msu_su_gate_instruction(u32 word)
         (word & 0x7fe0ffe0U) == 0x2a0003e0U || /* MOV register */
         word == 0xd503233fU || word == 0xd503237fU ||
         word == 0xd503231fU || word == 0xd503235fU; /* PAC prologue */
+}
+static int continuation(struct msu_su_encoder *e, u64 base,
+    const maplesu_publication_control_v3 *control, u32 instruction)
+{
+    u64 target = control->resume_address;
+    u32 word;
+    if ((instruction & 0xfc000000U) == 0x14000000U) {
+        s64 delta = (s64)(instruction & 0x3ffffffU);
+        if (delta & 0x2000000) delta -= 0x4000000;
+        delta *= 4;
+        target = control->entry_address;
+        if (delta < 0) {
+            if (target < (u64)-delta) return -ERANGE;
+            target -= (u64)-delta;
+        } else {
+            if (target > ~0ULL - (u64)delta) return -ERANGE;
+            target += (u64)delta;
+        }
+    } else emit(e, instruction);
+    if (!branch(base + (u64)e->count * 4, target, &word)) return -ERANGE;
+    emit(e, word);
+    return e->error;
 }
 static u32 authenticate(u32 prefix)
 {
@@ -81,7 +104,8 @@ static int build(u32 *output, u32 capacity, u64 base,
     u32 prefix, int path_register, u32 *written)
 {
     struct msu_su_encoder e = { output, capacity / 4, 0, 0 };
-    u32 denied, early, normal, exit, word, auth;
+    u32 denied, early, normal, exit, auth;
+    int error;
     if (!written) return -EINVAL;
     *written = 0;
     if (!output || !control || capacity < MSU_SU_GATE_BYTES || (base & 3U) ||
@@ -101,9 +125,8 @@ static int build(u32 *output, u32 capacity, u64 base,
         emit(&e, 0xf9400009U | ((u32)path_register << 10)); /* ldr x9,[x0,#path] */
         pending = e.count; emit(&e, 0); /* cbnz x9,ordinary */
         emit(&e, 0xa8c12be9U); /* ldp x9,x10,[sp],#16 */
-        emit(&e, instruction);
-        if (!branch(base + (u64)e.count * 4, control->resume_address, &word)) return -ERANGE;
-        emit(&e, word);
+        error = continuation(&e, base, control, instruction);
+        if (error) return error;
         ordinary = e.count;
         emit(&e, 0xa8c12be9U);
         output[pending] = 0xb5000009U | ((ordinary - pending) << 5);
@@ -123,9 +146,8 @@ static int build(u32 *output, u32 capacity, u64 base,
     early = e.count; emit(&e, 0); /* cbnz x19,early-return */
     normal = e.count;
     restore(&e);
-    emit(&e, instruction);
-    if (!branch(base + (u64)e.count * 4, control->resume_address, &word)) return -ERANGE;
-    emit(&e, word);
+    error = continuation(&e, base, control, instruction);
+    if (error) return error;
     exit = e.count;
     restore(&e);
     auth = authenticate(prefix);

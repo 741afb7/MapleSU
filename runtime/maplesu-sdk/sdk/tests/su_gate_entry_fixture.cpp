@@ -63,14 +63,20 @@ int main() {
         CHECK(runtime.entries[i].target.entry >= selected[i].offset);
         CHECK(msu_su_gate_instruction(runtime.entries[i].original));
     }
-    // A PC-relative branch still fails before publication; log the exact bytes.
+    // Replay the reported OEM PACIASP + B veneer through actual entry selection.
     auto& hook = selected[0];
     const auto original = hook.words[1];
-    hook.words[1] = 0x14000001;
+    hook.words[1] = 0x17f4bbaf;
+    registration_calls = 0;
+    CHECK(create_entries() == 0 && registration_calls == 1);
+    CHECK(runtime.entries[0].prefix == 0xd503233f && runtime.entries[0].original == 0x17f4bbaf);
+    CHECK(runtime.entries[0].target.entry == hook.offset + 4);
+    // BL still fails before publication; retain the exact diagnostic bytes.
+    hook.words[1] = 0x94000001;
     registration_calls = 0;
     CHECK(create_entries() == -EOPNOTSUPP && registration_calls == 0);
     CHECK(std::strstr(last_log, "index=0") && std::strstr(last_log, hook.name));
-    CHECK(std::strstr(last_log, "prefix=0xd503233f") && std::strstr(last_log, "opcode=0x14000001"));
+    CHECK(std::strstr(last_log, "prefix=0xd503233f") && std::strstr(last_log, "opcode=0x94000001"));
     CHECK(std::strstr(last_log, "errno=-95"));
     hook.words[1] = original;
     copy_error_at = hook.offset + 4;
