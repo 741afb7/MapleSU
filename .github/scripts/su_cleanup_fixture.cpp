@@ -38,8 +38,8 @@ static struct {bool ready;msu_runtime_service service;msu_publication publicatio
 static int msu_management_lock,msu_su_runtime_lock;
 static mutex msu_su_runtime_mutex;
 struct hook {u64 entry;u32 kind,argument_register;bool syscall_frame;};
-struct entry {hook target;u64 gate,gate_handle,payload,payload_handle,publication;u32 original,prefix;};
-static struct {maplesu_host_instance host;bool initialized,bound,closed,started,published,work_initialized,installation_closed,start_pending;u32 producers,count;u64 service,installation_fence,start_fence,start_device,start_inode;unsigned char generation[16],start_generation[16];int provider,authority,target_error,cleanup_error,start_error,mount_source_error;void *mount_source;entry entries[2];maplesu_response_owner_v3 last_operation;delayed_work start_work;} runtime;
+struct msu_su_runtime_entry {hook target;u64 gate,gate_handle,payload,payload_handle,publication;u32 original,prefix;};
+static struct {maplesu_host_instance host;bool initialized,bound,closed,started,published,work_initialized,installation_closed,start_pending;u32 producers,count;u64 service,installation_fence,start_fence,start_device,start_inode;unsigned char generation[16],start_generation[16];int provider,authority,target_error,cleanup_error,start_error,mount_source_error;void *mount_source;msu_su_runtime_entry entries[2];maplesu_response_owner_v3 last_operation;delayed_work start_work;} runtime;
 static maplesu_installation_state_v3 installed;
 static bool host_equal(const maplesu_host_instance *h){return !std::memcmp(h,&runtime.host,sizeof(*h));}
 static bool msu_management_host_matches(maplesu_host_instance h){return host_equal(&h);}
@@ -57,7 +57,7 @@ static int producer_begin(){++runtime.producers;return 0;} static void producer_
 static int reads,identity_change_at,observed_error,publish_error_at,publishes,creates,uploads,traces,closes;
 static bool close_on_publish;
 static int msu_installation_read(maplesu_installation_state_v3 *i){++reads;*i=installed;if(reads==identity_change_at)++i->record.generation[0];return 0;}
-static void *kvmalloc_array(unsigned n,size_t s,int){return std::calloc(n,s);} static void kvfree(void *p){std::free(p);}
+static u32 *kvmalloc_array(unsigned n,size_t s,int){return static_cast<u32*>(std::calloc(n,s));} static void kvfree(void *p){std::free(p);}
 static int msu_task_profile_trace_open(){++traces;return 0;} static int msu_task_profile_trace_close(){++closes;return 0;}
 static int msu_su_durable_authority_load(int*,u32*,u32,u32 *count){*count=0;return 0;}
 static int msu_su_observed_start(int,u32*,u32){return observed_error;}
