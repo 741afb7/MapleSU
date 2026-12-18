@@ -5,6 +5,7 @@ import dev.maplesu.image.UltraInitBootProducer
 import dev.maplesu.manager.workmode.service.ModeSwitchCandidateInput
 import java.io.File
 import java.io.IOException
+import java.net.URLClassLoader
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -69,8 +70,11 @@ class InstallerRecoveryMetadataTest {
         val artifact: UltraInitBootProducer.Artifact, val namespace: UltraKernelDeploymentNamespace)
 
     private fun fixture(): Fixture {
+        val classes = listOf(File("../image-core/build/classes/java/test"),
+            File("image-core/build/classes/java/test")).first { it.isDirectory }
+        return URLClassLoader(arrayOf(classes.toURI().toURL()), javaClass.classLoader).use { loader ->
         val directory = temporary.newFolder()
-        val helper = Class.forName("dev.maplesu.image.UltraInitBootProducerTest")
+        val helper = loader.loadClass("dev.maplesu.image.UltraInitBootProducerTest")
         fun bytes(name: String, vararg args: Any): ByteArray {
             val types = args.map { when (it) {
                 is Boolean -> java.lang.Boolean.TYPE
@@ -96,6 +100,7 @@ class InstallerRecoveryMetadataTest {
             input.seek(layout.ramdiskOffset)
             ramdisk.writeBytes(ByteArray(layout.ramdiskSize.toInt()).also(input::readFully))
         }
-        return Fixture(installed, ramdisk, stockRamdisk, artifact, namespace)
+        Fixture(installed, ramdisk, stockRamdisk, artifact, namespace)
+        }
     }
 }
