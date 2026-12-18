@@ -107,14 +107,14 @@ def bootstrap(code, entry, scenario, name=b''):
     return result
 
 
-def retire(code, entry, scenario):
+def retire(code, entry, scenario, types, derive_fixture_abi=False):
     uc = machine(code)
     anchor, slot, job = BASE + 0x10000, BASE + 0x11000, BASE + 0x12000
-    # These are the normalized function type IDs checked by the actual compiled
-    # support. A native ABI change makes the fixture fail at the real KCFI trap.
-    callbacks = {'discard': (0x20100, 0x6fbb3035), 'nx': (0x20200, 0xa6384231),
-                 'rw': (0x20300, 0xa6384231), 'release': (0x20400, 0x0ef81b7d),
-                 'free': (0x20500, 0x9c127894), 'queue': (0x20600, 0xf8d722ad)}
+    # Fake kernel imports must have the ORIGINAL blob's actual compiled ABI.
+    # Normalized and non-normalized KCFI families have different type IDs.
+    callbacks = {name: (offset, types.get(name, 0)) for name, offset in
+                 {'discard': 0x20100, 'nx': 0x20200, 'rw': 0x20300,
+                  'release': 0x20400, 'free': 0x20500, 'queue': 0x20600}.items()}
     calls = []
     for name, (offset, typeid) in callbacks.items():
         value = -115 if name == 'discard' and scenario == 'discard-pending' else (
@@ -138,6 +138,18 @@ def retire(code, entry, scenario):
     try:
         invoke(uc, entry, [job + 104])
     except UcError as error:
+        pc = uc.reg_read(R.UC_ARM64_REG_PC)
+        trap = struct.unpack('<I', uc.mem_read(pc, 4))[0] & 0xffe0001f == 0xd4200000
+        if derive_fixture_abi and trap:
+            # Capture only the immutable baseline's expected import type; then
+            # restart from a fresh machine. Never skip a check, modify code/PC,
+            # or learn a type from the relocated image under test.
+            targets = {lookup[value] for value in [uc.reg_read(R.UC_ARM64_REG_X8), uc.reg_read(R.UC_ARM64_REG_X16)] if value in lookup}
+            assert len(targets) == 1, (targets, hex(pc))
+            target = targets.pop(); expected = uc.reg_read(R.UC_ARM64_REG_W17)
+            assert target not in types and expected
+            types[target] = expected
+            return 'FIXTURE_ABI_CAPTURED'
         if scenario != 'bad-cfi':
             pc = uc.reg_read(R.UC_ARM64_REG_PC)
             raise AssertionError(dict(scenario=scenario, pc=hex(pc), word=bytes(uc.mem_read(pc, 4)).hex(),
@@ -190,9 +202,18 @@ def main():
                 assert bootstrap(baseline, original_at + old, 'null') == bootstrap(fragmented, new, 'null') == -22
                 count += 1
             retirement = max(entries)
+            types = {}
+            for fixture_scenario in ['complete', 'caller-active']:
+                for attempt in range(8):
+                    if retire(baseline, original_at + retirement, fixture_scenario, types, True) != 'FIXTURE_ABI_CAPTURED':
+                        break
+                else:
+                    raise AssertionError('FIXTURE_ABI_DID_NOT_CONVERGE')
+            assert len(types) == 6
             for scenario in ['complete', 'caller-active', 'discard-pending', 'nx-failed', 'rw-failed', 'bad-cfi']:
-                assert retire(baseline, original_at + retirement, scenario) == retire(fragmented, entries[retirement], scenario), (stem, scenario)
+                assert retire(baseline, original_at + retirement, scenario, types) == retire(fragmented, entries[retirement], scenario, types), (stem, scenario)
                 count += 1
+            print('PASS native retirement ABI', stem, {key: hex(value) for key, value in types.items()}, flush=True)
             boot = min(k for k in entries if k > 0)
             for scenario, expected in [('ready', 0), ('unpublished', -11), ('initializing', -16)]:
                 assert bootstrap(baseline, original_at + boot, scenario) == expected
