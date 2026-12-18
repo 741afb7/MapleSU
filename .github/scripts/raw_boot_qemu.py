@@ -143,11 +143,18 @@ def main():
                         request('qSupported')
                         assert request('?').startswith((b'T', b'S'))
                         assert request('Qqemu.PhyMemMode:1') == b'OK'
-                        text_offset = struct.unpack_from('<Q', kernel.read_bytes(), 8)[0]
-                        physical = 0x40000000 + text_offset + facts['slotOffset']
+                        raw_header = kernel.read_bytes()[:64]
+                        text_offset = struct.unpack_from('<Q', raw_header, 8)[0]
+                        # QEMU's direct Image loader may align the load above DRAM start.
+                        # Establish the actual physical base from the complete unique header.
+                        bases = [address for address in range(0x40000000, 0x41000000, 0x10000)
+                                 if request('m%x,40' % address) == raw_header.hex().encode()]
+                        assert len(bases) == 1, bases
+                        physical = bases[0] + facts['slotOffset']
                         slot = bytes.fromhex(request('m%x,40' % physical).decode())
                         magic, state, memory, dispatch, allocated, error = struct.unpack_from('<IIQQIi', slot)
-                        result.update(slotPhysical=physical, slotHex=slot.hex(), state=state, lastError=error)
+                        result.update(actualKernelPhysicalBase=bases[0], imageTextOffset=text_offset, slotPhysical=physical, slotHex=slot.hex(), state=state, lastError=error)
+                        (out / ('SLOT-' + name + '.json')).write_text(json.dumps(result, indent=2))
                         assert magic == 0x5242534d and state == 2 and memory and dispatch and allocated and not error, result
                 results.append(result)
                 print('PASS QEMU raw carrier', name, flush=True)

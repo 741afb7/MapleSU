@@ -137,7 +137,11 @@ def retire(code, entry, scenario):
     uc.mem_write(slot, slot_bytes); uc.mem_write(job, job_bytes)
     try:
         invoke(uc, entry, [job + 104])
-    except UcError:
+    except UcError as error:
+        if scenario != 'bad-cfi':
+            pc = uc.reg_read(R.UC_ARM64_REG_PC)
+            raise AssertionError(dict(scenario=scenario, pc=hex(pc), word=bytes(uc.mem_read(pc, 4)).hex(),
+                x16=hex(uc.reg_read(R.UC_ARM64_REG_X16)), x17=hex(uc.reg_read(R.UC_ARM64_REG_X17)), calls=calls)) from error
         assert scenario == 'bad-cfi'
         pc = uc.reg_read(R.UC_ARM64_REG_PC)
         assert struct.unpack('<I', uc.mem_read(pc, 4))[0] & 0xffe0001f == 0xd4200000, hex(pc)
