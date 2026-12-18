@@ -106,12 +106,17 @@ internal class BoundedPageRead<T>(private val timeoutMillis: Long = 5_000L) {
     private suspend fun readFresh(key: Any?, retryIf: (T) -> Boolean, query: suspend () -> T, local: Boolean = false): T {
         while (true) {
             val pending = synchronized(lock) {
-                val flight = inFlight?.takeUnless { it.task.isCompleted } ?: Flight<T>(key, generation).also { next ->
-                    next.task = scope.async(if (local) EmptyCoroutineContext else PageReadDeadline.context(timeoutMillis), start = CoroutineStart.LAZY) {
-                        if (local) query() else queryWithRetry(next, retryIf, query)
+                val previous = inFlight
+                val flight = previous?.takeUnless { it.task.isCompleted || it.generation != generation }
+                    ?: Flight<T>(key, generation).also { next ->
+                        next.task = scope.async(if (local) EmptyCoroutineContext else PageReadDeadline.context(timeoutMillis), start = CoroutineStart.LAZY) {
+                            // The current-generation caller owns the next query. Its worker still
+                            // waits for retired JNI to finish, so native reads never overlap.
+                            previous?.task?.join()
+                            if (local) query() else queryWithRetry(next, retryIf, query)
+                        }
+                        inFlight = next
                     }
-                    inFlight = next
-                }
                 if (flight.key == key && !(local && flight.task.isCancelled)) flight.readers++
                 flight
             }
