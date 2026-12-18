@@ -30,9 +30,8 @@ class FlashRecoveryActionContractTest {
             assertTrue(source.contains("onClick = actions.onRestore"))
             assertTrue(source.contains("if (state.showRebootAction || state.showCloseAction)"))
             assertTrue(source.contains("onClick = { if (state.showRebootAction) actions.onReboot() else actions.onClose() }"))
-            assertTrue(source.contains("if (state.actionInProgress)"))
-            if (name == "FlashMaterial.kt") assertTrue(source.contains("enabled = !state.actionInProgress"))
-            else assertTrue(source.indexOf("if (state.actionInProgress)") < source.indexOf("onClick = { if (state.showRebootAction)"))
+            assertTrue(source.contains("busy = state.actionInProgress"))
+            assertTrue(source.contains("InstallActionButton("))
         }
     }
 }

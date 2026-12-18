@@ -142,7 +142,7 @@ jobs:
         env:
           MINGW_ROOT: ${{ steps.msys2.outputs.msys2-location }}
         run: |
-          ./gradlew.bat :manager:testReleaseUnitTest `
+          ./gradlew.bat :image-core:checkUltraInitBootProducerFixtures :image-core:checkBootRecoveryFixtures :image-core:checkRamdiskRecoveryFileFixtures :manager:testReleaseUnitTest `
             '-Pandroid.onlyEnableUnitTestForTheTestedBuildType=false' `
             "-PmaplesuNormalPayloadDirectory=$env:MAPLESU_RELEASE_NORMAL_PAYLOAD" `
             '-PmaplesuRustToolchain=1.99.1-x86_64-pc-windows-gnu' `
@@ -161,6 +161,7 @@ jobs:
             --tests dev.maplesu.manager.runtime.authorization.SuperuserSnapshotDetailedTest `
             --tests dev.maplesu.manager.modules.compat.UltraModuleInstallCompletionTest `
             --tests dev.maplesu.manager.modules.ModuleMutationFlowTest `
+            --tests dev.maplesu.manager.ultrakernel.InstallerRecoveryMetadataTest `
             --tests dev.maplesu.manager.modules.ModuleInstallObservationTest `
             --tests dev.maplesu.manager.modules.ModuleOperationWiringTest `
             --tests dev.maplesu.manager.modules.webui.ModuleWebUiOrchestrationTest `

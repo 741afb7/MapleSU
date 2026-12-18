@@ -31,7 +31,6 @@ import com.maplesu.core.ui.theme.LocalEnableBlur
 import com.maplesu.core.ui.util.BlurredBar
 import com.maplesu.core.ui.util.miuixBarColor
 import com.maplesu.core.ui.util.rememberBlurBackdrop
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -40,7 +39,7 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
-import top.yukonga.miuix.kmp.basic.TextButton
+import com.maplesu.core.ui.component.InstallActionButton
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -132,13 +131,13 @@ internal fun InstallScreenMiuix(
                     }
 
                     InstallAdvancedOptions(uiState, actions, Modifier.padding(top = 12.dp))
-                    TextButton(
+                    InstallActionButton(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 12.dp),
                         text = stringResource(id = R.string.install_next),
                         enabled = uiState.canInstall,
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        primary = true,
                         onClick = actions.onNext
                     )
 

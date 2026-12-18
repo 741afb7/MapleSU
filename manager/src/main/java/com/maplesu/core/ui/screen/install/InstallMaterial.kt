@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.maplesu.core.ui.component.InstallActionButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -93,11 +93,13 @@ internal fun InstallScreenMaterial(
             }
 
             InstallAdvancedOptions(uiState, actions)
-            Button(
+            InstallActionButton(
+                text = stringResource(R.string.install_next),
+                primary = true,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = uiState.canInstall,
                 onClick = actions.onNext
-            ) { Text(stringResource(R.string.install_next)) }
+            )
             Spacer(Modifier.height(WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()))
         }
     }

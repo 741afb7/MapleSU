@@ -260,7 +260,7 @@ public final class UltraInitBootProducer {
         try {
             File base = source;
             byte[] deployment = artifact.deploymentNamespace;
-            if (readOwned(source, work)) {
+            if (readOwnedForInstall(source, work)) {
                 byte[] retained = deploymentNamespace(source);
                 if (retained != null) {
                     if (deployment != null && !Arrays.equals(deployment, retained)) throw error("DEPLOYMENT_NAMESPACE_CONFLICT");
@@ -315,6 +315,61 @@ public final class UltraInitBootProducer {
         } catch (IOException | RuntimeException | Error exception) {
             failure = exception; throw exception;
         } finally { finish(work, publication, failure); }
+    }
+
+    /** Payload evidence ranks installation carriers; it is not an exact-restore proof. */
+    public static boolean hasInstalledPayload(File image) throws IOException {
+        BootImageInspector.Report layout = BootImageInspector.inspect(image);
+        if (layout.headerVersion < 0 || layout.headerVersion > 4 || layout.ramdiskSize == 0) return false;
+        byte[] encoded = component(image, layout);
+        boolean owned = UltraInitRamdisk.hasOwnedPath(decode(encoded, ramdisk(encoded).compression));
+        unchanged(image, layout.sha256);
+        return owned;
+    }
+
+    /** Discriminate the ramdisk record format before a kernel inverse reader consumes it. */
+    public static boolean hasRamdiskRecoveryRecord(File image) throws IOException {
+        Path work = Files.createTempDirectory("maplesu-init-kind-");
+        Throwable failure = null;
+        try {
+            File record = work.resolve("record.bin").toFile();
+            if (!BootImageRebuilder.extractRecoveryRecord(image, record, POLICY)) return false;
+            try (FileChannel input = FileChannel.open(record.toPath(), StandardOpenOption.READ)) {
+                return input.size() >= MAGIC.length && Arrays.equals(MAGIC, BootImageRebuilder.read(input, 0, MAGIC.length));
+            }
+        } catch (IOException | RuntimeException | Error error) { failure = error; throw error; }
+        finally { cleanup(work, failure); }
+    }
+
+    /** Public path data does not require an original-image inverse to read the current payload. */
+    public static byte[] readDeploymentNamespaceForInstall(File image) throws IOException {
+        BootImageInspector.Report layout = BootImageInspector.inspect(image);
+        if (layout.headerVersion < 0 || layout.headerVersion > 4 || layout.ramdiskSize == 0) return null;
+        byte[] encoded = component(image, layout);
+        byte[] cpio = decode(encoded, ramdisk(encoded).compression);
+        byte[] deployment = UltraInitRamdisk.readDeploymentNamespace(cpio);
+        if (deployment == null && UltraInitRamdisk.hasOwnedPath(cpio))
+            deployment = UltraInitRamdisk.readLegacyDeploymentNamespace(cpio);
+        unchanged(image, layout.sha256);
+        return deployment;
+    }
+
+    private static boolean readOwnedForInstall(File image, Path work) throws IOException {
+        try { return readOwned(image, work); }
+        catch (IOException error) {
+            if (!"ULTRA_INIT_BOOT_RECOVERY_CHECKSUM".equals(error.getMessage())) throw error;
+            // Only a complete parsed ramdisk with no SDK-owned paths can be a fresh input.
+            // The new snapshot retains this exact input, including its stale opaque record.
+            boolean owned;
+            try { owned = hasInstalledPayload(image); }
+            catch (IOException parse) {
+                if (parse instanceof java.io.InterruptedIOException) throw parse;
+                error.addSuppressed(parse);
+                throw error;
+            }
+            if (owned) throw error;
+            return false;
+        }
     }
 
     /** A corrupt owned record is an error, not a negative ownership answer. */

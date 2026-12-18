@@ -24,7 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.maplesu.core.ui.component.InstallActionButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -41,14 +41,12 @@ import com.maplesu.core.ui.UiMode
 import com.maplesu.core.ui.component.material.SegmentedSwitchItem
 import com.maplesu.core.ui.theme.miuixDialogColor
 import top.yukonga.miuix.kmp.basic.BasicComponent
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.CheckboxPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
-import top.yukonga.miuix.kmp.basic.TextButton as MiuixTextButton
 
 /** One independent rounded card, shared behavior and theme-native controls. */
 @Composable
@@ -165,16 +163,20 @@ internal fun LenovoSigningDialog(show: Boolean, aosp: Boolean, onAospChange: (Bo
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.confirm)) } },
-            dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) } },
+            confirmButton = {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    InstallActionButton(stringResource(R.string.confirm), onConfirm, primary = true)
+                    InstallActionButton(stringResource(android.R.string.cancel), onDismiss)
+                }
+            },
         )
         UiMode.Miuix -> OverlayDialog(show = true, title = title, backgroundColor = miuixDialogColor(), onDismissRequest = onDismiss) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 CheckboxPreference(title = stringResource(R.string.install_lenovo_aosp),
                     summary = stringResource(R.string.install_lenovo_aosp_hint), checked = aosp, onCheckedChange = onAospChange)
-                MiuixTextButton(text = stringResource(R.string.confirm), onClick = onConfirm,
-                    colors = ButtonDefaults.textButtonColorsPrimary(), modifier = Modifier.fillMaxWidth())
-                MiuixTextButton(text = stringResource(android.R.string.cancel), onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+                InstallActionButton(text = stringResource(R.string.confirm), onClick = onConfirm,
+                    primary = true, modifier = Modifier.fillMaxWidth())
+                InstallActionButton(text = stringResource(android.R.string.cancel), onClick = onDismiss, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -187,14 +189,18 @@ internal fun VivoBootChoiceDialog(show: Boolean, onConfirm: () -> Unit, onDismis
     val body = stringResource(R.string.install_vivo_boot_warning)
     when (LocalUiMode.current) {
         UiMode.Material -> AlertDialog(onDismissRequest = onDismiss, title = { Text(title) }, text = { Text(body) },
-            confirmButton = { TextButton(onClick = onConfirm) { Text(stringResource(R.string.confirm)) } },
-            dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) } })
+            confirmButton = {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    InstallActionButton(stringResource(R.string.confirm), onConfirm, primary = true)
+                    InstallActionButton(stringResource(android.R.string.cancel), onDismiss)
+                }
+            })
         UiMode.Miuix -> OverlayDialog(show = true, title = title, backgroundColor = miuixDialogColor(), onDismissRequest = onDismiss) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 MiuixText(body)
-                MiuixTextButton(text = stringResource(R.string.confirm), onClick = onConfirm,
-                    colors = ButtonDefaults.textButtonColorsPrimary(), modifier = Modifier.fillMaxWidth())
-                MiuixTextButton(text = stringResource(android.R.string.cancel), onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+                InstallActionButton(text = stringResource(R.string.confirm), onClick = onConfirm,
+                    primary = true, modifier = Modifier.fillMaxWidth())
+                InstallActionButton(text = stringResource(android.R.string.cancel), onClick = onDismiss, modifier = Modifier.fillMaxWidth())
             }
         }
     }

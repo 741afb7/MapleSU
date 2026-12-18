@@ -210,6 +210,15 @@ class OperationErrorTextTest {
             assertEquals(name, "errno=$number（$label）", OperationErrorText.localize("errno=$number"))
         }
     }
+    @Test fun recoveryChecksumExplainsTheActualImageFailureInChinese() {
+        val code = "ULTRA_INIT_BOOT_RECOVERY_CHECKSUM"
+        assertTrue(OperationErrorText.description(code).contains("恢复记录"))
+        assertTrue(OperationErrorText.description(code).contains("校验"))
+        val text = OperationErrorText.localize(code)
+        assertTrue(text.contains("原始码：$code"))
+        assertFalse(text.contains("具体原因请查看日志"))
+    }
+
     @Test fun everyWebUiFailureHasAnExactChineseReasonAndKeepsItsRawCode() {
         dev.maplesu.manager.modules.webui.WebUiFailureReason.entries.forEach { reason ->
             val label = OperationErrorText.description(reason.code)

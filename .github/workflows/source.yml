@@ -59,7 +59,7 @@ jobs:
         env:
           MAPLESU_PYTHON: python3
         run: |
-          bash gradlew :manager:testDebugUnitTest --dependency-verification strict \
+          bash gradlew :image-core:checkUltraInitBootProducerFixtures :image-core:checkBootRecoveryFixtures :image-core:checkRamdiskRecoveryFileFixtures :manager:testDebugUnitTest --dependency-verification strict \
             --no-build-cache --no-configuration-cache --max-workers=2 --console=plain \
             --tests 'com.maplesu.core.ui.screen.flash.*' \
             --tests com.maplesu.core.ui.util.OperationErrorTextTest \
@@ -74,6 +74,7 @@ jobs:
             --tests dev.maplesu.manager.runtime.authorization.SuperuserSnapshotDetailedTest \
             --tests dev.maplesu.manager.modules.compat.UltraModuleInstallCompletionTest \
             --tests dev.maplesu.manager.modules.ModuleMutationFlowTest \
+            --tests dev.maplesu.manager.ultrakernel.InstallerRecoveryMetadataTest \
             --tests dev.maplesu.manager.modules.ModuleInstallObservationTest \
             --tests dev.maplesu.manager.modules.ModuleOperationWiringTest \
             --tests dev.maplesu.manager.modules.webui.ModuleWebUiOrchestrationTest \
@@ -439,7 +440,7 @@ jobs:
         env:
           MAPLESU_PYTHON: python3
         run: |
-          bash gradlew :manager:testDebugUnitTest --dependency-verification strict \
+          bash gradlew :image-core:checkUltraInitBootProducerFixtures :image-core:checkBootRecoveryFixtures :image-core:checkRamdiskRecoveryFileFixtures :manager:testDebugUnitTest --dependency-verification strict \
             --no-build-cache --no-configuration-cache --max-workers=2 --console=plain \
             --tests dev.maplesu.manager.runtime.ultra.UltraStatelessEnvironmentRecoveryTest \
             --tests dev.maplesu.manager.runtime.ultra.UltraKnownUnsubmittedGuardTest \
