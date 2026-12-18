@@ -115,6 +115,11 @@ jobs:
             --tests dev.maplesu.manager.runtime.authorization.SuperuserSnapshotDetailedTest \
             --tests dev.maplesu.manager.modules.compat.UltraModuleInstallCompletionTest \
             --tests dev.maplesu.manager.modules.ModuleMutationFlowTest \
+            --tests dev.maplesu.manager.ultrakernel.UltraKernelFragmentedCodeTest \
+            --tests dev.maplesu.manager.ultrakernel.UltraKernelInitTextPaddingTest \
+            --tests dev.maplesu.manager.ultrakernel.UltraKernelManagerClaimCarrierTest \
+            --tests dev.maplesu.manager.ultrakernel.UltraKernelManagerClaimSourceFragmentsTest \
+            --tests dev.maplesu.manager.ultrakernel.UltraKernelHeaderRetentionTest \
             --tests dev.maplesu.manager.ultrakernel.InstallerRecoveryMetadataTest \
             --tests dev.maplesu.manager.modules.ModuleInstallObservationTest \
             --tests dev.maplesu.manager.modules.ModuleOperationWiringTest \
