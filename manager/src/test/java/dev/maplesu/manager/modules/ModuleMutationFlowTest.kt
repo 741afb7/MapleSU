@@ -46,7 +46,7 @@ class ModuleMutationFlowTest {
                 override fun isAvailable() = true
                 override fun listJson() = "[]"
                 override fun toggle(id: String, enable: Boolean): Boolean = error("Boolean-only path")
-                override fun toggleResult(id: String, enable: Boolean) = receipt
+                override fun toggleResult(id: String, enable: Boolean, current: () -> Boolean) = receipt
                 override fun uninstall(id: String) = false
                 override fun undoUninstall(id: String) = false
                 override fun install(zip: File) = false
@@ -64,5 +64,20 @@ class ModuleMutationFlowTest {
             assertEquals(1, writes)
         }
         Unit
+    }
+    @Test fun expiredRequestIsRejectedAtTheRealRepositoryDispatchWithoutANativeWrite() = runBlocking {
+        var writes = 0
+        val port = object : ModuleOpsPort {
+            override fun isAvailable() = true
+            override fun listJson() = "[]"
+            override fun toggle(id: String, enable: Boolean): Boolean { writes++; return true }
+            override fun uninstall(id: String): Boolean { writes++; return true }
+            override fun undoUninstall(id: String): Boolean { writes++; return true }
+            override fun install(zip: File) = false
+        }
+        val repository = ModuleRepositoryImpl(mode = { WorkMode.LITE }, litePort = port)
+        val failure = runCatching { repository.toggleModuleResult(module.id, false) { false } }.exceptionOrNull()
+        assertTrue(failure is kotlinx.coroutines.CancellationException)
+        assertEquals(0, writes)
     }
 }

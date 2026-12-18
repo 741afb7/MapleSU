@@ -572,15 +572,27 @@ internal fun dev.maplesu.manager.runtime.ultra.UltraReceipt.moduleMutationResult
         needsReboot = needsReboot, operationId = operationId, receiptJson = toJson().toString(),
     )
 
-fun toggleModuleResult(id: String, enable: Boolean): dev.maplesu.manager.modules.ModuleMutationResult =
-    if (id.startsWith("maplesu:")) dev.maplesu.manager.modules.MapleSuModuleBackend(ksuApp)
+private fun moduleMutationBackend(current: () -> Boolean): dev.maplesu.manager.modules.MapleSuModuleBackend {
+    if (!current()) throw CancellationException("MODULE_OPERATION_SCOPE_CHANGED")
+    val client = dev.maplesu.manager.runtime.ultra.UltraSdkCredentials.client(ksuApp).scoped(current)
+    return dev.maplesu.manager.modules.MapleSuModuleBackend(ksuApp,
+        dev.maplesu.manager.modules.compat.UltraRuntimeModuleHost(client))
+}
+
+fun toggleModuleResult(id: String, enable: Boolean, current: () -> Boolean = { true }):
+    dev.maplesu.manager.modules.ModuleMutationResult {
+    if (!current()) throw CancellationException("MODULE_OPERATION_SCOPE_CHANGED")
+    return if (id.startsWith("maplesu:")) moduleMutationBackend(current)
         .setEnabled(id.removePrefix("maplesu:"), enable).moduleMutationResult()
     else dev.maplesu.manager.modules.ModuleMutationResult(toggleModule(id, enable))
+}
 
-fun uninstallModuleResult(id: String): dev.maplesu.manager.modules.ModuleMutationResult =
-    if (id.startsWith("maplesu:")) dev.maplesu.manager.modules.MapleSuModuleBackend(ksuApp)
+fun uninstallModuleResult(id: String, current: () -> Boolean = { true }): dev.maplesu.manager.modules.ModuleMutationResult {
+    if (!current()) throw CancellationException("MODULE_OPERATION_SCOPE_CHANGED")
+    return if (id.startsWith("maplesu:")) moduleMutationBackend(current)
         .uninstall(id.removePrefix("maplesu:")).moduleMutationResult()
     else dev.maplesu.manager.modules.ModuleMutationResult(uninstallModule(id))
+}
 
 fun toggleModule(id: String, enable: Boolean): Boolean {
     if (id.startsWith("maplesu:")) {

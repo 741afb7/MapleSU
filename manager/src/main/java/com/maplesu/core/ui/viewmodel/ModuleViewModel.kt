@@ -644,7 +644,7 @@ class ModuleViewModel(
             module = current,
             failureMessage = if (current.enabled) R.string.module_failed_to_disable else R.string.module_failed_to_enable,
             enabled = !current.enabled,
-        ) { repo.toggleModuleResult(current.id, !current.enabled) }
+        ) { scope -> repo.toggleModuleResult(current.id, !current.enabled, scope) }
     }
 
     fun uninstallModule(module: Module) {
@@ -658,7 +658,7 @@ class ModuleViewModel(
             failureMessage = R.string.module_uninstall_failed,
             dismissConfirmation = true,
             remove = true,
-        ) { repo.uninstallModuleResult(current.id) }
+        ) { scope -> repo.uninstallModuleResult(current.id, scope) }
     }
 
     fun undoUninstallModule(module: Module) {
@@ -671,7 +671,7 @@ class ModuleViewModel(
             module = current,
             failureMessage = R.string.module_undo_uninstall_failed,
             remove = false,
-        ) { repo.undoUninstallModuleResult(current.id) }
+        ) { scope -> repo.undoUninstallModuleResult(current.id, scope) }
     }
 
     /** Capture request lifetime at the tap, not after waiting behind another mutation. */
@@ -710,6 +710,7 @@ class ModuleViewModel(
                     val success = moduleOperations.execute(dispatchCurrent) {
                         withContext(Dispatchers.IO) {
                             try {
+                                if (!dispatchCurrent()) throw CancellationException("MODULE_OPERATION_SCOPE_CHANGED")
                                 (if (target) repo.uninstallModule(module.id) else repo.undoUninstallModule(module.id)).getOrThrow()
                             } catch (error: CancellationException) {
                                 throw error
@@ -734,6 +735,7 @@ class ModuleViewModel(
             } finally {
                 moduleOperations.finish(module.id)
                 moduleOperationGeneration++
+                if (!lifetimeCurrent()) moduleOperationReadbackNeeded = true
                 _uiState.update {
                     if (lifetimeCurrent()) it.finishModuleRemoval(module.id).copy(pendingModuleIds = moduleOperations.ids)
                     else it.copy(removalChanges = it.removalChanges - module.id, pendingModuleIds = moduleOperations.ids)
@@ -749,7 +751,7 @@ class ModuleViewModel(
         dismissConfirmation: Boolean = false,
         enabled: Boolean? = null,
         remove: Boolean? = null,
-        operation: suspend () -> Result<dev.maplesu.manager.modules.ModuleMutationResult>,
+        operation: suspend (() -> Boolean) -> Result<dev.maplesu.manager.modules.ModuleMutationResult>,
     ) {
         if (!moduleOperations.begin(module.id)) return
         val (dispatchCurrent, lifetimeCurrent) = moduleOperationScope(module)
@@ -774,7 +776,8 @@ class ModuleViewModel(
             try {
                 result = moduleOperations.execute(dispatchCurrent) {
                     withContext(Dispatchers.IO + dev.maplesu.manager.runtime.PageReadDeadline.context(5_000L)) {
-                        var observed = try { operation().getOrThrow() }
+                        if (!dispatchCurrent()) throw CancellationException("MODULE_OPERATION_SCOPE_CHANGED")
+                        var observed = try { operation(dispatchCurrent).getOrThrow() }
                         catch (cancelled: CancellationException) { throw cancelled }
                         catch (error: Exception) {
                             failure = error
@@ -808,6 +811,7 @@ class ModuleViewModel(
             } finally {
                 moduleOperations.finish(module.id)
                 moduleOperationGeneration++
+                if (!lifetimeCurrent()) moduleOperationReadbackNeeded = true
                 _uiState.update {
                     if (lifetimeCurrent()) it.finishModuleToggle(module.id, result.succeeded, result.needsReboot, result.pending)
                         .finishModuleRemoval(module.id, result.pending).copy(pendingModuleIds = moduleOperations.ids)
