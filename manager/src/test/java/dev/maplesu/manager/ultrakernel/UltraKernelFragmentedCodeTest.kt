@@ -9,7 +9,7 @@ class UltraKernelFragmentedCodeTest {
     @Test fun farFragmentsRewriteShortBranchesAndPreserveLiteralObjects() {
         val binary = ByteArray(512)
         for (at in 0 until 400 step 4) word(binary, at, UltraKernelA64.NOP)
-        word(binary, 0, UltraKernelA64.encodeAdr(0, 450, 9))
+        word(binary, 0, UltraKernelA64.encodeAdr(0, 452, 9))
         word(binary, 4, UltraKernelA64.encodeBCond(0, 4, 396))
         word(binary, 8, UltraKernelA64.encodeCbz(0, 8, 396, true, true))
         word(binary, 396, UltraKernelA64.RET)

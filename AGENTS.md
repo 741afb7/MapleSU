@@ -239,3 +239,12 @@
 - 镜像回归复用真实 Java fixture 时，先在云端构建 testClasses 并明确测试运行时加载位置。ClassNotFound 等夹具装配失败与产品断言红例分别归档，不将前者当作已复现产品错误。
 
 - invalidate 后的新读取先登记当前 generation 的 query，再串行等待旧 worker；旧读者收尾不得以旧 lambda 抢占新代。等待后继续沿原 deadline，全部观察者退役时不发起后续 query；同 key 旧异常污染测试使用握手并多轮复核，保持实际 JNI 零重叠。
+
+
+## 2026-12-18：密集 6.12 boot 内核载体放置经验
+
+- 空洞容量按永久可执行、保留只读数据、启动期源数据分别统计；分配失败的 largest 仅来自该请求的真实 eligible 集合，并保留 need 与 purpose。EFI 头部的数据容量不推导为可执行容量；映射检查返回空修改列表不推导为任意权限结论。
+- 先用用户原始 IMG 与正式配套组件走 App 同源 generator/builder 复现，再验证完整镜像和逐字恢复。首个连续代码分配通过后仍核对权限适配器、续接代码、描述符、重定位、压缩源与全部表项，保留不可分块代码优先分配的顺序。
+- 对构建配套的 tiny-model A64 支持代码分段时，绑定全部已校验入口，特别是 retirement.callbackOffset 与旧 raw retireWorkOffset 的不同字段。代码与常量对象分开处理；跨段分支、ADR、LR、寄存器及 NZCV 语义保持，未知 PC-relative/间接控制流真实失败。KCFI 前缀与入口保持相邻且逐字不变，分段后的原生 loader 范围仍覆盖所有代码片段。
+- 初始化展开表后到 __inittext_end/__initdata_begin 的新增候选只在边界唯一、顺序正确、无内部符号且整段全零时作为启动期源数据使用；不作为常驻或临时可执行代码。源缓冲的既有解压、CRC、只读、回滚、释放和 quarantine 语义保持。
+- 分段回归执行实际配套 A64 二进制，覆盖有效装载、损坏 CRC/源/重定位、输出不足、已发布读取、真实退休完成/等待/权限回退及错误 KCFI 前缀。QEMU 读取实际 .config，分别记录 CFI、PAC、BTI；固定 DDK 的 BTI_KERNEL 关闭时不记作 BTI 开启验收。通过已确认的 QMP stop 后再用 GDB 读取物理 resident slot，区分通信失败与内核运行失败。
