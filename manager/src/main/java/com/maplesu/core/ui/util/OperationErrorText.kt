@@ -105,6 +105,26 @@ object OperationErrorText {
     private val sdkNames = sdkErrors.toMap() +
         ("ERR_MAPLESU_ENV_UNPREPARED" to "SDK 工作环境尚未准备完成")
     private val exact = mapOf(
+        "SU_AUTH_APPLY_PENDING" to "授权决策已保存，正在完成应用",
+        "SU_AUTH_REVISION_CHANGED" to "授权记录已被后续操作更新",
+        "SU_AUTH_SCOPE_CHANGED" to "本次授权请求绑定的会话已变更",
+        "ENVIRONMENT_NOT_RUNNING" to "模块运行环境尚未启动",
+        "ULTRA_IDENTITY_UNAVAILABLE" to "模块运行身份读取失败",
+        "SDK_REJECTED" to "SDK 返回模块网页启动失败",
+        "PORT_MISSING" to "模块网页服务未返回有效端口",
+        "PORT_NOT_LISTENING" to "模块网页端口尚未开始监听",
+        "NOT_HTTP" to "模块端口返回的内容不是 HTTP",
+        "ACTIVITY_UNRESOLVED" to "打开模块网页页面失败",
+        "MODULE_ID_INVALID" to "模块标识格式无效",
+        "MODULE_DISABLED" to "模块已停用",
+        "PROXY_UNAVAILABLE" to "模块网页代理当前不可用",
+        "WEBVIEW_ERROR" to "模块网页加载失败",
+        "HTTP_STATUS" to "模块网页返回 HTTP 错误",
+        "BLOCKED_INCOMPATIBLE" to "模块网页兼容性校验未通过",
+        "ALREADY_RUNNING" to "模块网页服务已在运行",
+        "TIMEOUT" to "模块网页启动等待超时",
+        "KSU_FEATURE_SAVE_FAILED" to "当前设置已生效，但保存重启配置失败",
+        "KSU_FEATURE_SAVE_UNKNOWN" to "当前设置已生效，重启配置保存结果尚未确认",
         "SDK_UPGRADE_FAILED" to "SDK 工作环境准备失败",
         "INSTALLER_PREPARE_FAILED" to "准备安装失败",
         "INSTALLER_SOURCE_FAILED" to "读取修补源镜像失败",
@@ -246,6 +266,7 @@ object OperationErrorText {
         "INSTALLER_" to "安装", "BASELINE_" to "原图基线", "SWITCH_" to "模式切换",
         "RECOVERY_" to "恢复", "MIGRATION_" to "迁移", "MOVE_" to "数据迁移",
         "HIDDEN_" to "隐藏", "HOST_" to "寄生宿主", "LITE_HIDDEN_" to "寄生隐藏",
+        "SU_AUTH_" to "超级用户授权", "SU_STORE_" to "授权记录", "SU_TRANSPORT_" to "授权通道",
         "SUPERUSER_" to "超级用户授权", "PROFILE_" to "授权配置", "SDK_" to "SDK",
         "MODULE_" to "模块", "WEBUI_" to "模块网页界面", "MARKET_" to "模块市场",
         "KSU_" to "Normal 模式", "PRODUCE_" to "镜像构建", "MAPLESU_" to "MapleSU",
@@ -300,7 +321,7 @@ object OperationErrorText {
 
     /** Only known errors/states or an explicit error field may be expanded, never arbitrary IDs. */
     private fun translatable(code: String, prefix: String): Boolean =
-        code in exact || code in states || code in sdkNames ||
+        code in exact || code in states || code in sdkNames || code.startsWith("ULTRA_KERNEL_CLAIM_LAYOUT_") ||
             code.removePrefix("SDK_ERROR_").toIntOrNull() != null ||
             families.any { code.startsWith(it.first) } && reasons.any {
                 code.endsWith("_" + it.first) || code.endsWith("_FAILURE")

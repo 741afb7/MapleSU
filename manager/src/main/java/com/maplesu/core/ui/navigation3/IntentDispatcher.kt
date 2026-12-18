@@ -267,7 +267,7 @@ fun IntentDispatcher(intentChannel: ReceiveChannel<Intent>) {
                     if (failure != null) {
                         Toast.makeText(
                             context,
-                            resources.getString(R.string.module_webui_open_failed, failure.describe()),
+                            resources.getString(R.string.module_webui_open_failed, com.maplesu.core.ui.util.OperationErrorText.localize(failure.describe())),
                             Toast.LENGTH_LONG,
                         ).show()
                     }

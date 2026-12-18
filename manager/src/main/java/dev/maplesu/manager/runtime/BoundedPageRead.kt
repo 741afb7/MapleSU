@@ -124,6 +124,11 @@ internal class BoundedPageRead<T>(private val timeoutMillis: Long = 5_000L) {
             try {
                 val result = pending.task.await()
                 if (synchronized(lock) { pending.generation == generation }) return result
+            } catch (error: Exception) {
+                // Own cancellation always wins. Only an invalidated read's failure is
+                // retired; it cannot be published into the current generation.
+                currentCoroutineContext().ensureActive()
+                if (synchronized(lock) { pending.generation == generation }) throw error
             } finally {
                 synchronized(lock) {
                     pending.readers--

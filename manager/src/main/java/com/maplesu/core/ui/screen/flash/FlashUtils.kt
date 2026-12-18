@@ -178,6 +178,7 @@ suspend fun flashModulesSequentially(
     /** 见 [FlashIt.FlashModules.action]。缺省按普通安装。 */
     action: dev.maplesu.manager.modules.compat.UltraModuleAction =
         dev.maplesu.manager.modules.compat.UltraModuleAction.INSTALL,
+    onModuleOperation: suspend (String, String) -> Unit = { _, _ -> },
 ): FlashResult {
     if (uris.isEmpty()) {
         val message = ksuApp.getString(R.string.module_file_required)
@@ -187,7 +188,7 @@ suspend fun flashModulesSequentially(
     var needsReboot = false
     var moduleOutcome: UltraOutcome? = null
     for (uri in uris) {
-        val result = flashModule(uri, onStdout, onStderr, confirmModuleType, action)
+        val result = flashModule(uri, onStdout, onStderr, confirmModuleType, action, onModuleOperation)
         if (result.moduleOutcome == UltraOutcome.NEEDS_RECONCILIATION) {
             return result.copy(showReboot = false)
         }
@@ -208,6 +209,7 @@ suspend fun flashIt(
     installationTaskId: String? = null,
     /** S5：结构化阶段回调（修补中 / 写入中 / 待重启）；页面不解析日志文本。 */
     onStage: (com.maplesu.core.ui.util.InstallStage) -> Unit = {},
+    onModuleOperation: suspend (String, String) -> Unit = { _, _ -> },
 ): FlashResult {
     return when (flashIt) {
         is FlashIt.FlashBoot -> installBoot(
@@ -260,7 +262,7 @@ suspend fun flashIt(
             try {
                 ModuleOperationService.run(ksuApp) {
                     flashModulesSequentially(
-                        flashIt.uris, onStdout, onStderr, confirmModuleType, flashIt.action,
+                        flashIt.uris, onStdout, onStderr, confirmModuleType, flashIt.action, onModuleOperation,
                     )
                 }
             } catch (error: CancellationException) {
@@ -293,6 +295,51 @@ fun FlashEffect(
     var moduleOperationStarted by rememberSaveable(flashIt) { mutableStateOf(false) }
     var moduleOperationCompleted by rememberSaveable(flashIt) { mutableStateOf(false) }
     var moduleOutcomeName by rememberSaveable(flashIt) { mutableStateOf<String?>(null) }
+    var moduleOperationId by rememberSaveable(flashIt) { mutableStateOf<String?>(null) }
+    var modulePackageSha256 by rememberSaveable(flashIt) { mutableStateOf<String?>(null) }
+    var moduleOriginalReceipt by rememberSaveable(flashIt) { mutableStateOf<String?>(null) }
+    suspend fun observeOriginalModule() {
+        val operationId = moduleOperationId ?: return
+        val packageSha256 = modulePackageSha256 ?: return
+        val activation = dev.maplesu.manager.workmode.ModeRuntime.activation
+        val owner = dev.maplesu.manager.modules.UltraRootKeyStore.captureOwnerMarker(ksuApp)
+        val session = dev.maplesu.manager.runtime.ultra.UltraSdkSession.captureOwnerMarker(ksuApp)
+        while (dev.maplesu.manager.workmode.ModeRuntime.activation === activation && owner() && session()) {
+            val receipt = try {
+                withContext(Dispatchers.IO) {
+                    dev.maplesu.manager.modules.MapleSuModuleBackend(ksuApp).reconcileInstall(operationId, packageSha256)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logContent.append("\nmoduleContinuationRead=").append(error).append('\n')
+                onTextUpdate(logContent.toString())
+                return // Retain PENDING and identity; a later foreground entry may observe it again.
+            }
+            if (dev.maplesu.manager.workmode.ModeRuntime.activation !== activation || !owner() || !session()) return
+            if (receipt != null) {
+                val status = receipt.outcome.moduleFlashingStatus()
+                moduleOutcomeName = receipt.outcome.name
+                onFlashingStatusChange(status)
+                onShowRebootChange(status == FlashingStatus.SUCCESS && receipt.needsReboot)
+                val raw = receipt.toJson().toString()
+                if (raw != moduleOriginalReceipt) {
+                    logContent.append("\nmoduleContinuation=").append(raw).append('\n')
+                    moduleOriginalReceipt = raw
+                }
+                if (status != FlashingStatus.PENDING) {
+                    moduleOperationCompleted = true
+                    if (status == FlashingStatus.FAILED) {
+                        val detail = "code=${receipt.sdkError}; sdkErrorCode=${receipt.sdkErrorCode}\n${receipt.reason.orEmpty()}"
+                        com.maplesu.core.ui.component.OperationErrors.report(ksuApp.getString(R.string.module_install), detail)
+                    }
+                    onTextUpdate(logContent.toString())
+                    return
+                }
+            }
+            delay(500)
+        }
+    }
     LaunchedEffect(enabled) {
         if (!enabled) return@LaunchedEffect
         if (flashIt is FlashIt.FlashModules && moduleOperationStarted) {
@@ -309,6 +356,7 @@ fun FlashEffect(
                 onShowRebootChange(false)
                 onFlashingStatusChange(FlashingStatus.PENDING)
             }
+            if (restoredStatus == FlashingStatus.PENDING || !moduleOperationCompleted) observeOriginalModule()
             return@LaunchedEffect
         }
         if (text.isNotEmpty() && !resumeModuleConfirmation) {
@@ -331,7 +379,12 @@ fun FlashEffect(
                 logContent.append(it).append("\n")
             }, onStderr = {
                 logContent.append(it).append("\n")
-            }, confirmModuleType = confirmModuleType).apply {
+            }, confirmModuleType = confirmModuleType, onModuleOperation = { id, sha ->
+                withContext(Dispatchers.Main) {
+                    moduleOperationId = id
+                    modulePackageSha256 = sha
+                }
+            }).apply {
                 val moduleStatus = if (flashIt is FlashIt.FlashModules) moduleOutcome?.moduleFlashingStatus() else null
                 val resultStatus = moduleStatus ?: if (code == 0) FlashingStatus.SUCCESS else FlashingStatus.FAILED
                 val pending = resultStatus == FlashingStatus.PENDING
@@ -339,7 +392,9 @@ fun FlashEffect(
                     if (err.isNotBlank()) currentText += "$err\n"
                     mainHandler.post { onTextUpdate(currentText) }
                 } else if (resultStatus == FlashingStatus.FAILED) {
-                    currentText += "Error code: $code.\n $err Please save and check the log.\n"
+                    currentText += ksuApp.getString(R.string.module_operation_failed_detail, code, err) + "\n"
+                    com.maplesu.core.ui.component.OperationErrors.report(ksuApp.getString(R.string.module_install),
+                        "code=$code\n$err")
                     mainHandler.post {
                         onTextUpdate(currentText)
                     }
@@ -351,16 +406,22 @@ fun FlashEffect(
                         onShowRebootChange(true)
                     }
                 }
-                mainHandler.post {
+                withContext(Dispatchers.Main) {
                     if (flashIt is FlashIt.FlashModules) {
-                        moduleOperationCompleted = true
+                        moduleOperationCompleted = !pending
                         moduleOutcomeName = (moduleOutcome ?: if (code == 0) UltraOutcome.COMPLETED else UltraOutcome.FAILED).name
+                        moduleReceipt?.let {
+                            moduleOriginalReceipt = it.toJson().toString()
+                            logContent.append("\nmoduleReceipt=").append(moduleOriginalReceipt).append('\n')
+                        }
                     }
                     if (pending) onShowRebootChange(false)
                     onFlashingStatusChange(resultStatus)
                 }
             }
         }
+        if (flashIt is FlashIt.FlashModules && moduleOutcomeName == UltraOutcome.NEEDS_RECONCILIATION.name)
+            observeOriginalModule()
     }
 }
 

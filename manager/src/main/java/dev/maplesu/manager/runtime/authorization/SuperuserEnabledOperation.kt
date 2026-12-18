@@ -14,9 +14,12 @@ internal object SuperuserEnabledOperation {
         current: () -> Boolean,
         onReceipt: (SuperuserControl.Result) -> Unit,
         deadlineNanos: Long,
+        nowNanos: () -> Long = System::nanoTime,
     ): SuperuserControl.Result {
         currentCoroutineContext().ensureActive()
         if (!current()) return SuperuserControl.Result(false, code = "SU_AUTH_SCOPE_CHANGED", submissionPrevented = true)
+        if (nowNanos() >= deadlineNanos) return SuperuserControl.Result(false,
+            code = "SU_AUTH_LOCK_DEADLINE_EXCEEDED", submissionPrevented = true)
         val initial = submit()
         onReceipt(initial)
         if (!initial.ok || initial.rev <= 0) return initial
@@ -27,7 +30,7 @@ internal object SuperuserEnabledOperation {
         while (true) {
             currentCoroutineContext().ensureActive()
             if (!current()) return unresolved("SU_AUTH_SCOPE_CHANGED")
-            if (System.nanoTime() >= deadlineNanos) return unresolved(receipt.code ?: "SU_AUTH_APPLY_PENDING")
+            if (nowNanos() >= deadlineNanos) return unresolved(receipt.code ?: "SU_AUTH_APPLY_PENDING")
             if (receipt.pendingApply || receipt.sessionDrainPending) {
                 val next = reconcile(initial.rev)
                 trace.append("; reconcile=[$next]")

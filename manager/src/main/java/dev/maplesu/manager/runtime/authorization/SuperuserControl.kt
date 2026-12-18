@@ -199,9 +199,11 @@ object SuperuserControl {
             val activation = dev.maplesu.manager.workmode.ModeRuntime.activation
             val owner = dev.maplesu.manager.modules.UltraRootKeyStore.captureOwnerMarker(context)
             val session = UltraSdkSession.captureOwnerMarker(context)
+            val boot = dev.maplesu.manager.runtime.ultra.UltraEnvironmentAutoSetup.currentBootId()
             var scope: UltraAuthorization.Scope? = null
             fun active() = current() && dev.maplesu.manager.workmode.ModeRuntime.activation === activation &&
-                owner() && session() && scopeCurrent(scope)
+                owner() && session() && scopeCurrent(scope) &&
+                dev.maplesu.manager.runtime.ultra.UltraEnvironmentAutoSetup.currentBootId() == boot
             SuperuserEnabledOperation.await(
                 submit = {
                     val submitted = commitWithScope(context, null, "set-enabled:$enabled")

@@ -24,7 +24,9 @@ class BoundedPageReadTest {
             kotlinx.coroutines.delay(30)
             throw expected
         } }.exceptionOrNull()
-        assertSame(expected, failure)
+        // Coroutine stack-trace recovery may wrap the same original exception.
+        assertTrue(failure === expected || failure?.cause === expected)
+        assertEquals(expected.message, failure?.message)
         assertEquals(1, calls)
     }
 

@@ -210,4 +210,12 @@ class OperationErrorTextTest {
             assertEquals(name, "errno=$number（$label）", OperationErrorText.localize("errno=$number"))
         }
     }
+    @Test fun everyWebUiFailureHasAnExactChineseReasonAndKeepsItsRawCode() {
+        dev.maplesu.manager.modules.webui.WebUiFailureReason.entries.forEach { reason ->
+            val label = OperationErrorText.description(reason.code)
+            assertFalse(reason.code, label.contains("具体原因请查看日志"))
+            assertTrue(reason.code, label.any { it in '\u4e00'..'\u9fff' })
+            assertTrue(OperationErrorText.localize(reason.code).contains("原始码：${reason.code}"))
+        }
+    }
 }

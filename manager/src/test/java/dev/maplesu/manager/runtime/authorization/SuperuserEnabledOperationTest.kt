@@ -66,8 +66,9 @@ class SuperuserEnabledOperationTest {
     }
 
     @Test fun expiredContinuationRetainsCommittedReceiptAndNeverReplays() = runBlocking {
-        val result = SuperuserEnabledOperation.await({ pending }, { error("expired continuation") },
-            { error("read") }, true, { true }, {}, System.nanoTime() - 1)
+        var now = 0L
+        val result = SuperuserEnabledOperation.await({ now = 2L; pending }, { error("expired continuation") },
+            { error("read") }, true, { true }, {}, 1L, { now })
         assertTrue(result.pendingApply)
         assertFalse(result.rejectedBeforeSubmission)
     }

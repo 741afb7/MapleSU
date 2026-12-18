@@ -153,8 +153,9 @@ interface SettingsRepository {
     suspend fun setSuEnabledResult(enabled: Boolean, current: () -> Boolean,
                                    onReceipt: (dev.maplesu.manager.runtime.authorization.SuperuserControl.Result) -> Unit):
         dev.maplesu.manager.runtime.authorization.SuperuserControl.Result {
-        val result = dev.maplesu.manager.runtime.authorization.SuperuserControl.Result(setSuEnabled(enabled),
-            code = "SU_SWITCH_WRITE_FAILED")
+        val applied = setSuEnabled(enabled)
+        val result = dev.maplesu.manager.runtime.authorization.SuperuserControl.Result(applied,
+            code = if (applied) null else "SU_SWITCH_WRITE_FAILED")
         onReceipt(result)
         return result
     }

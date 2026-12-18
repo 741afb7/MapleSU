@@ -194,6 +194,7 @@ data class FlashResult(
     val moduleOutcome: dev.maplesu.manager.runtime.ultra.UltraOutcome? = null,
     /** False only when this installation has not called prepare; null retains unknown/other paths. */
     val installationSubmitted: Boolean? = null,
+    val moduleReceipt: dev.maplesu.manager.runtime.ultra.UltraReceipt? = null,
 ) {
     constructor(result: Shell.Result, showReboot: Boolean) : this(result.code, result.err.joinToString("\n"), showReboot)
     constructor(result: Shell.Result) : this(result, result.isSuccess)
@@ -613,6 +614,7 @@ suspend fun flashModule(
      */
     action: dev.maplesu.manager.modules.compat.UltraModuleAction =
         dev.maplesu.manager.modules.compat.UltraModuleAction.INSTALL,
+    onModuleOperation: suspend (String, String) -> Unit = { _, _ -> },
 ): FlashResult {
     // Registry 下载的包存在 App 私有目录、自带期望的 size + SHA-256；
     // 交给 Lite 模块后端的那一份在安装前重新校验哈希。
@@ -680,8 +682,10 @@ suspend fun flashModule(
             if (installAsPro) {
                 // Ultra modules are installed by the Ultra host from the staged, hash-confirmed
                 // bytes. They never enter the KSU script installer.
+                val operationId = java.util.UUID.randomUUID().toString()
+                onModuleOperation(operationId, report.sha256)
                 val receipt = dev.maplesu.manager.modules.MapleSuModuleBackend(ksuApp)
-                    .install(file, report, false, onStdout, onStderr, action)
+                    .install(file, report, false, onStdout, onStderr, action, operationId)
                 val accepted = receipt.outcome == dev.maplesu.manager.runtime.ultra.UltraOutcome.COMPLETED ||
                     receipt.outcome == dev.maplesu.manager.runtime.ultra.UltraOutcome.PENDING_REBOOT
                 if (!accepted) {
@@ -690,11 +694,11 @@ suspend fun flashModule(
                         receipt.data?.opt("installCommitted") == false && receipt.data?.opt("cleanupComplete") == true
                     val message = if (rolledBack) "$reason\n${ksuApp.getString(R.string.module_install_failed_rolled_back)}" else reason
                     onStderr(message)
-                    FlashResult(1, message, false, moduleOutcome = receipt.outcome)
+                    FlashResult(1, message, false, moduleOutcome = receipt.outcome, moduleReceipt = receipt)
                 } else {
                     onStdout("${report.id}: ${ksuApp.getString(R.string.module_repo_installed)}")
                     if (receipt.needsReboot) onStdout(ksuApp.getString(R.string.reboot_to_apply))
-                    FlashResult(0, "", receipt.needsReboot, moduleOutcome = receipt.outcome)
+                    FlashResult(0, "", receipt.needsReboot, moduleOutcome = receipt.outcome, moduleReceipt = receipt)
                 }
             } else if (dev.maplesu.manager.workmode.ModeRuntime.active ==
                 dev.maplesu.manager.workmode.WorkMode.KSU
@@ -726,8 +730,7 @@ suspend fun flashModule(
                     else null)
             }
         } catch (exception: Exception) {
-            if (exception is CancellationException && dev.maplesu.manager.workmode.ModeRuntime.active ==
-                dev.maplesu.manager.workmode.WorkMode.KSU) throw exception
+            if (exception is CancellationException) throw exception
             val message = exception.message ?: "Module installation failed."
             onStderr(message)
             FlashResult(1, message, false)

@@ -69,7 +69,12 @@ jobs:
             --tests 'com.maplesu.core.ui.screen.settings.UltraEnvironmentPanel*' \
             --tests dev.maplesu.manager.runtime.authorization.SuperuserEnabledOperationTest \
             --tests dev.maplesu.manager.runtime.authorization.SuperuserSnapshotDetailedTest \
-            --tests 'dev.maplesu.manager.modules.compat.UltraModuleInstallCompletionTest'
+            --tests dev.maplesu.manager.modules.compat.UltraModuleInstallCompletionTest \
+            --tests dev.maplesu.manager.modules.ModuleInstallObservationTest \
+            --tests dev.maplesu.manager.modules.ModuleOperationWiringTest \
+            --tests dev.maplesu.manager.modules.webui.ModuleWebUiOrchestrationTest \
+            --tests dev.maplesu.manager.workmode.backend.KsuBackendRegistryTest \
+            --tests dev.maplesu.manager.ksu.KsuSettingsFeatureOutputTest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="module_operation_failed_detail">Module installation failed (code: %1$d)\n%2$s</string>
+    <string name="normal_su_compat_disabled">The traditional su compatibility entry is disabled.</string>
+</resources>
