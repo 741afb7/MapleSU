@@ -30,6 +30,8 @@ jobs:
   ultra-package:
     if: github.event_name == 'workflow_dispatch' && inputs.native_publication_run != ''
     runs-on: ubuntu-latest
+    env:
+      GRADLE_USER_HOME: ${{ github.workspace }}/.build/native-host-dependencies
     timeout-minutes: 30
     permissions:
       contents: read
