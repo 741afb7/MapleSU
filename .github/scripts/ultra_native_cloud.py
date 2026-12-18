@@ -175,7 +175,7 @@ def raw_build(incoming):
         actual = list(command)
         if actual and Path(str(actual[0])).name == 'docker' and 'run' in actual:
             position = actual.index('run') + 1
-            actual[position:position] = ['--user', '0:0']
+            actual[position:position] = ['--user', f'{os.getuid()}:{os.getgid()}']
             for family, digest in IMAGES.items():
                 actual = [str(value).replace('ghcr.io/ylarod/ddk-min:' + family + '-20260828',
                           'ghcr.io/ylarod/ddk-min@sha256:' + digest) for value in actual]
@@ -281,7 +281,7 @@ def main():
             save(BASE / 'PYTHON-DEPENDENCY.json', dict(schema='maplesu-python-dependency-source/1',
                  distribution='pyelftools', version=elftools.__version__, files=files))
         run(folder, 'pull', ['docker', 'pull', record['ddkImage']])
-        command = ['docker', 'run', '--rm', '--user', '0:0', '--network', 'none', '--cap-drop', 'ALL',
+        command = ['docker', 'run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}', '--network', 'none', '--cap-drop', 'ALL',
             '--mount', f'type=bind,source={ROOT},target={ROOT}',
             '-e', 'PYTHONPATH=' + str(deps), '-e', 'PYTHONDONTWRITEBYTECODE=1',
             '-e', 'SOURCE_DATE_EPOCH=1700000000', '--entrypoint', 'python3', record['ddkImage'],
