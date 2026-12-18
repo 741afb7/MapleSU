@@ -156,6 +156,28 @@ def restore_components(incoming, selection):
                     raise ValueError('Selected private header conflict')
             else:
                 subprocess.run(['sudo', 'install', '-D', '-m', '0644', str(saved), str(original)], check=True)
+        # Catalog validation reads the original config/release paths. Recover
+        # only those inputs from the same pinned image and match build receipts.
+        sources = json.loads((folder / 'bundle/BUNDLE-SOURCES.json').read_bytes())['inputs']
+        image = 'ghcr.io/ylarod/ddk-min@sha256:' + IMAGES[family]
+        run(BASE, 'restore-pull-' + family, ['docker', 'pull', image])
+        container = subprocess.check_output(['docker', 'create', '--entrypoint', '/bin/true', image], text=True).strip()
+        try:
+            for name in ('config', 'release'):
+                item = sources[name]
+                original = Path(item['path'])
+                if not original.is_relative_to('/opt/ddk/kdir/' + family):
+                    raise ValueError('Invalid DDK input path')
+                recovered = folder / ('recovered-' + name)
+                subprocess.run(['docker', 'cp', container + ':' + str(original), str(recovered)], check=True)
+                if any(identity(recovered)[key] != item[key] for key in ('bytes', 'sha256')):
+                    raise ValueError('Recovered DDK input differs: ' + name)
+                if original.exists() and original.read_bytes() != recovered.read_bytes():
+                    raise ValueError('Existing DDK input differs: ' + name)
+                subprocess.run(['sudo', 'install', '-D', '-m', '0644', str(recovered), str(original)], check=True)
+        finally:
+            subprocess.run(['docker', 'rm', container], check=True)
+        run(BASE, 'restore-release-image-' + family, ['docker', 'image', 'rm', image])
         rows.append(dict(bundle=str(folder / 'bundle'), sourceSelection=str(folder / 'module/SOURCE-SELECTION.json'),
                          strictBuild=str(folder / 'build/BUILD.json')))
     plan = BASE / 'catalog-plan.json'
