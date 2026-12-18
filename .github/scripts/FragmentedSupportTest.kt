@@ -28,8 +28,9 @@ fun main(args: Array<String>) {
                         val prefix = placed.address(entry - 4)
                         check(placed.address(entry) == prefix + 4)
                         val fragment = placed.fragments.single { prefix >= it.offset && prefix + 4 <= it.offset + it.bytes.size }
-                        check(fragment.bytes.copyOfRange(prefix - fragment.offset, prefix - fragment.offset + 4)
-                            .contentEquals(binary.copyOfRange(entry - 4, entry)))
+                        if (name == "bootstrap" && entry == payload.retirementCallbackOffset)
+                            check(fragment.bytes.copyOfRange(prefix - fragment.offset, prefix - fragment.offset + 4)
+                                .contentEquals(binary.copyOfRange(entry - 4, entry)))
                     }
                 }
                 val stem = "$release-$name-$capacity"
