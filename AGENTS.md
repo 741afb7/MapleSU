@@ -226,3 +226,5 @@
 - Native PACKAGED/ACCEPTED 与 Manager UI 接纳分开；正式签名步骤前在同一 checkout、同一配套输入和 release variant 执行对应 UI/lifecycle 测试。新 Manager/Kotlin 改动不误触 native 重编，但仍需当前 Manager 编译/测试回执。云端/QEMU 与 Android Helper/独立 UID 标准 SU 验收分别记录。
 
 - AGP 9.4 默认仅为 tested build type 注册 JVM 单测；发布签名前要求 release variant 时显式传入 `-Pandroid.onlyEnableUnitTestForTheTestedBuildType=false`，保留真实 `testReleaseUnitTest` 执行与 JUnit 上传。任务未注册、测试编译失败与断言失败分开归档，不把 Debug 单测代替 Release 门，也不为测试任务改动已冻结原生编译输入。
+
+- Windows 的 `FileChannel.open(directory)` 返回 `AccessDeniedException`，不支持 Linux/Android 的目录 fsync 方式。跨平台 journal 夹具分别断言 Linux 的真实持久化成功与 Windows 的原始失败，并验证已写回执仍可恢复；不得为了主机测试放宽产品目录同步、吞掉异常或伪造 durable success。
