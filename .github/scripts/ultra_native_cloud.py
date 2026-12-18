@@ -1,0 +1,161 @@
+"""Build current Ultra native consumers on hosted runners with pinned DDK images."""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import traceback
+
+ROOT = Path(__file__).resolve().parents[2]
+BASE = ROOT / '.build/ultra-native-cloud'
+BRIDGE = ROOT / 'runtime/ultra/boot/init-bridge'
+IMAGES = {
+    'android12-5.10': '272ada1e61c525116032246df2a790d1ccec1804b7a9e0b09203c5e650dcb78e',
+    'android13-5.15': '9e68cd9fcab748584755d31ba88ef134efc938dbde17f258c2652315f6cd81cd',
+    'android14-6.1': '1dd6ac340b627a90a4031d6d0df6b129d8cc949b139fb56032c898f023d3d5d3',
+    'android15-6.6': '51159bc935c75a282fc65bc87e02f16bd098d1cdf55dc558c4fdd0fcf7a132e2',
+    'android16-6.12': 'fd3ec5cc71d7f2716212e9df8d5674a9afe68fb769282fcac87b83f207f949ee',
+    'android17-6.18': 'fb8b66200bf402cf65a751060fc1aa29524b9fa8840feef16c7b196a4f3f0e6e',
+}
+
+
+def identity(path):
+    path = Path(path)
+    return dict(path=str(path.resolve()), bytes=path.stat().st_size,
+                sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+def save(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
+
+
+def run(folder, name, command, **kwargs):
+    with (folder / (name + '.log')).open('xb') as log:
+        result = subprocess.run(list(map(str, command)), stdout=log, stderr=subprocess.STDOUT, **kwargs)
+    save(folder / (name + '.command.json'), dict(command=list(map(str, command)), exitCode=result.returncode))
+    print(name + ': ' + str(result.returncode), flush=True)
+    if result.returncode:
+        print((folder / (name + '.log')).read_text(encoding='utf-8', errors='replace')[-18000:], flush=True)
+        raise RuntimeError(name + ' failed: ' + str(result.returncode))
+
+
+def builder_module():
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    spec = importlib.util.spec_from_file_location('cloud_claim_builder', ROOT / 'scripts/build-ultra-manager-claim.py')
+    builder = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = builder
+    spec.loader.exec_module(builder)
+    return builder
+
+
+def freeze():
+    path = BASE / 'CURRENT-SOURCE-SELECTION.json'
+    builder = builder_module()
+    if not path.exists():
+        builder.current_sources.freeze_current_sources(builder, path)
+    builder.current_sources.select_current_sources(builder, path, identity(path)['sha256'])
+    return path, builder
+
+
+def module_inner(family):
+    folder = BASE / family
+    selection, _ = freeze()
+    source = Path('/opt/ddk/src') / family
+    kernel = Path('/opt/ddk/kdir') / family
+    llvm, = sorted(Path('/opt/ddk/clang').glob('*/bin'))
+    environment = dict(os.environ, PATH=str(llvm) + os.pathsep + os.environ['PATH'],
+                       PYTHONDONTWRITEBYTECODE='1', SOURCE_DATE_EPOCH='1700000000')
+    for name in ('module', 'reference-stage'):
+        run(folder, 'stage-' + name, [sys.executable, BRIDGE / 'stage.py', '--repo-root', ROOT,
+            '--kernel-source', source, '--kernel-build', kernel, '--current-source-selection', selection,
+            '--current-source-selection-sha256', identity(selection)['sha256'], '--runtime-facts',
+            '--resident-text-owner', '--native-su-namespace', '--out', folder / name], env=environment)
+    run(folder, 'reference', [sys.executable, BRIDGE / 'native_reference.py',
+        '--module-source', folder / 'reference-stage', '--kernel-build', kernel,
+        '--llvm-bin', llvm, '--evidence', folder / 'reference-evidence'], env=environment)
+    module = folder / 'module'
+    inputs = sorted(path for path in module.rglob('*') if path.is_file())
+    command = [sys.executable, BRIDGE / 'build_target.py', '--repo-root', ROOT,
+        '--kernel-source', source, '--kernel-build', kernel, '--llvm-bin', llvm,
+        '--module-source', module, '--evidence', folder / 'build',
+        '--modpost', kernel / 'scripts/mod/modpost']
+    if family in ('android12-5.10', 'android13-5.15'):
+        command += ['--legacy-direct-v2', '--python-dependency-root', BASE / 'python-deps',
+            '--python-dependency-manifest', BASE / 'PYTHON-DEPENDENCY.json',
+            '--python-dependency-manifest-sha256', identity(BASE / 'PYTHON-DEPENDENCY.json')['sha256']]
+    for path in inputs:
+        command += ['--source', path]
+    run(folder, 'build', command, env=environment)
+    run(folder, 'package', [sys.executable, BRIDGE / 'package.py', 'component',
+        '--kernel-build', kernel, '--bridge', module / 'maplesu_ultra_bridge.ko',
+        '--handoff', BASE / 'handoff/maplesu-ultra-init', '--handoff-verifier', ROOT / 'runtime/ultra/boot/ultra-init/build.py',
+        '--source-selection', module / 'SOURCE-SELECTION.json', '--strict-build', folder / 'build/BUILD.json',
+        '--output', folder / 'bundle', '--kmi', family, '--cfi-mode',
+        'legacy-lto-cfi' if family in ('android12-5.10', 'android13-5.15') else 'kcfi'], env=environment)
+    # Preserve the selected DDK-private headers at their exact original paths for aggregation.
+    chosen = json.loads((module / 'SOURCE-SELECTION.json').read_bytes())
+    headers = []
+    for row in chosen['inputs']:
+        if row.get('selection') != 'native-kernel-private-header':
+            continue
+        path = Path(row['selected']['path'])
+        destination = folder / 'private-headers' / path.relative_to('/')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, destination)
+        headers.append(dict(original=identity(path), saved=identity(destination)))
+    save(folder / 'PRIVATE-HEADERS.json', headers)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--family', choices=IMAGES, required=True)
+    parser.add_argument('--inside', action='store_true')
+    args = parser.parse_args()
+    if args.inside:
+        module_inner(args.family)
+        return
+    folder = BASE / args.family
+    folder.mkdir(parents=True, exist_ok=False)
+    record = dict(commit=os.environ.get('GITHUB_SHA'), family=args.family, status='FAILED',
+                  ddkImage='ghcr.io/ylarod/ddk-min@sha256:' + IMAGES[args.family])
+    try:
+        selection, _ = freeze()
+        record['sourceSelection'] = identity(selection)
+        # Install a pure-Python parser closure, never a developer-machine dependency archive.
+        import elftools
+        deps = BASE / 'python-deps'
+        if not deps.exists():
+            deps.mkdir()
+            shutil.copytree(Path(elftools.__file__).parent, deps / 'elftools',
+                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+            files = [dict(relativePath=p.relative_to(deps).as_posix(), bytes=p.stat().st_size,
+                          sha256=identity(p)['sha256']) for p in sorted(deps.rglob('*')) if p.is_file()]
+            save(BASE / 'PYTHON-DEPENDENCY.json', dict(schema='maplesu-python-dependency-source/1',
+                 distribution='pyelftools', version=elftools.__version__, files=files))
+        run(folder, 'pull', ['docker', 'pull', record['ddkImage']])
+        command = ['docker', 'run', '--rm', '--network', 'none', '--cap-drop', 'ALL',
+            '--mount', f'type=bind,source={ROOT},target={ROOT}',
+            '-e', 'PYTHONPATH=' + str(deps), '-e', 'PYTHONDONTWRITEBYTECODE=1',
+            '-e', 'SOURCE_DATE_EPOCH=1700000000', '--entrypoint', 'python3', record['ddkImage'],
+            '-B', Path(__file__).resolve(), '--family', args.family, '--inside']
+        run(folder, 'module-run', command)
+        record.update(status='COMPILED', bridge=identity(folder / 'module/maplesu_ultra_bridge.ko'),
+                      bundle=identity(folder / 'bundle/manifest.json'))
+    except BaseException:
+        record['error'] = traceback.format_exc()
+        raise
+    finally:
+        save(folder / 'RESULT.json', record)
+        # Source, objects and receipts are kept together; no external workspace inputs.
+        with tarfile.open(BASE / (args.family + '.tar.gz'), 'w:gz') as archive:
+            archive.add(folder, arcname=args.family)
+
+
+if __name__ == '__main__':
+    main()
