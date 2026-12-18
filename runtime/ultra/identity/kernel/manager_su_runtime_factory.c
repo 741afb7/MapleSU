@@ -928,6 +928,27 @@ out:
     return error;
 }
 
+/* A known old service owns its publications until its actual drain receipt.
+ * The factory mutex serializes restart; installation revocation may race it. */
+static int drain_entries(u32 *effects)
+{
+    unsigned long irq;
+    u64 service = READ_ONCE(runtime.service);
+    int error = msu_runtime_service_abort_unexposed(&runtime.host, service, &runtime, effects);
+    runtime.cleanup_error = error;
+    if (error) return error;
+    if (!(*effects & MAPLESU_EFFECT_RELEASED)) return -EINPROGRESS;
+    raw_spin_lock_irqsave(&msu_su_runtime_lock, irq);
+    if (runtime.service != service) error = -ESTALE;
+    else {
+        runtime.service = 0;
+        runtime.started = false;
+        runtime.published = false;
+    }
+    raw_spin_unlock_irqrestore(&msu_su_runtime_lock, irq);
+    return error;
+}
+
 static int msu_su_runtime_start(bool resume)
 {
     u32 *uids = NULL, count = 0, effects = 0;
@@ -935,7 +956,7 @@ static int msu_su_runtime_start(bool resume)
     unsigned long irq;
     u64 fence;
     int error, cleanup;
-    bool trace_opened = false, source_pending = false;
+    bool trace_opened = false, source_pending = false, cleanup_pending = false;
     if (!sleepable()) return -EWOULDBLOCK;
     mutex_lock(&msu_su_runtime_mutex);
     /* A retired timer must not overwrite a later explicit attempt's result. */
@@ -978,6 +999,12 @@ static int msu_su_runtime_start(bool resume)
     }
     raw_spin_unlock_irqrestore(&msu_su_runtime_lock, irq);
     if (error) goto finish;
+    if (runtime.installation_closed && runtime.service) {
+        error = drain_entries(&effects);
+        cleanup_pending = error == -EINPROGRESS && (effects & MAPLESU_EFFECT_PENDING) &&
+            !(effects & MAPLESU_EFFECT_QUARANTINED);
+        if (error) goto finish;
+    }
     source_pending = true;
     uids = kvmalloc_array(MSU_SU_REGISTRY_MAX_UIDS, sizeof(*uids), GFP_KERNEL);
     if (!uids) { error = -ENOMEM; goto finish; }
@@ -1028,10 +1055,9 @@ static int msu_su_runtime_start(bool resume)
     }
     if (error) {
         WRITE_ONCE(runtime.installation_closed, true);
-        cleanup = msu_runtime_service_abort_unexposed(&runtime.host,
-            runtime.service, &runtime, &effects);
-        runtime.cleanup_error = cleanup;
-        if (!cleanup) runtime.service = 0;
+        cleanup = drain_entries(&effects);
+        cleanup_pending = cleanup == -EINPROGRESS && (effects & MAPLESU_EFFECT_PENDING) &&
+            !(effects & MAPLESU_EFFECT_QUARANTINED);
     }
 finish:
     producer_end();
@@ -1042,9 +1068,10 @@ out:
     }
     WRITE_ONCE(runtime.start_error, error);
     raw_spin_lock_irqsave(&msu_su_runtime_lock, irq);
-    if (source_pending && runtime.start_pending && runtime.work_initialized && !runtime.closed &&
+    if (runtime.start_pending && runtime.work_initialized && !runtime.closed &&
         runtime.installation_fence == runtime.start_fence &&
-        (error == -EAGAIN || error == -EINPROGRESS || error == -ENOMEM || error == -ENOENT))
+        (cleanup_pending || (source_pending &&
+         (error == -EAGAIN || error == -EINPROGRESS || error == -ENOMEM || error == -ENOENT))))
         schedule_delayed_work(&runtime.start_work, msecs_to_jiffies(100));
     else runtime.start_pending = false;
     raw_spin_unlock_irqrestore(&msu_su_runtime_lock, irq);
