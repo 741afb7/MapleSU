@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      raw_boot_qemu_test:
+        description: 'Boot and inspect the raw kernel carrier after free_initmem on hardened 6.12 QEMU'
+        type: boolean
+        default: false
       raw_boot_test:
         description: 'Run the exact OPPO 6.12 production boot kernel patch regression'
         type: boolean
@@ -35,10 +39,42 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.ui_regression_test && '-ui' || '' }}${{ inputs.raw_boot_test && '-raw-boot' || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.ui_regression_test && '-ui' || '' }}${{ inputs.raw_boot_test && '-raw-boot' || '' }}${{ inputs.raw_boot_qemu_test && '-qemu-raw' || '' }}
   cancel-in-progress: true
 
 jobs:
+  raw-boot-qemu:
+    if: github.event_name == 'workflow_dispatch' && inputs.raw_boot_qemu_test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GRADLE_USER_HOME: ${{ github.workspace }}/.build/raw-qemu-dependencies
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore exact production inputs and QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-system-arm
+          asset=$(jq -er .asset .github/release-inputs.json)
+          gh release download "$(jq -er .tag .github/release-inputs.json)" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP"
+          python tools/restore_release_inputs.py --archive "$RUNNER_TEMP/$asset" --github-env "$GITHUB_ENV"
+          python tools/prepare_host_dependencies.py
+      - name: Boot raw carrier and inspect READY after init memory release
+        run: python .github/scripts/raw_boot_qemu.py --out .build/raw-boot-qemu
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: raw-boot-qemu-${{ github.sha }}-${{ github.run_attempt }}
+          path: .build/raw-boot-qemu
+          if-no-files-found: error
+          retention-days: 14
   raw-boot:
     if: github.event_name == 'workflow_dispatch' && inputs.raw_boot_test
     runs-on: ubuntu-latest
@@ -298,7 +334,7 @@ jobs:
             .build/ultra-native-cloud/handoff/ULTRA-INIT-BUILD.json
             .build/ultra-native-cloud/handoff/maplesu-ultra-init
   host:
-    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test && !inputs.raw_boot_test
+    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test && !inputs.raw_boot_test && !inputs.raw_boot_qemu_test
     strategy:
       fail-fast: false
       matrix:
@@ -457,7 +493,7 @@ jobs:
         run: python -m unittest discover -s tools/tests -p "test_build_su_jni_shim.py" -v
 
   sdk:
-    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test && !inputs.raw_boot_test
+    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test && !inputs.raw_boot_test && !inputs.raw_boot_qemu_test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

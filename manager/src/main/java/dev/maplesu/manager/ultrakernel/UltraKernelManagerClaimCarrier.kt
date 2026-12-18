@@ -639,6 +639,9 @@ internal object UltraKernelManagerClaimCarrier {
                 if (index == null) false else { contiguousSizes[index] -= align(bytes, 4); true }
             }
             val fragmented = source != null && !contiguous
+            // Reserve the remaining indivisible executable blocks before splitting support.
+            val earlyPermissions = if (fragmented) permissions?.let { allocate(it.size, executable = true).first } else null
+            val earlyContinuation = if (fragmented) continuation?.let { allocate(it.size, executable = true).first } else null
             val contiguousBootstrap: Int?
             val contiguousMaterializer: Int?
             if (fragmented) { contiguousBootstrap = null; contiguousMaterializer = null }
@@ -664,8 +667,8 @@ internal object UltraKernelManagerClaimCarrier {
             val loaderBytes = materializerCode?.let { it.end - it.first } ?: (materializer.size - materializerEntryOffset)
             // v4 retains the original strict loader overlap contract, including every fragment.
             loaderRange = loaderAt until loaderAt + loaderBytes
-            val permissionsAt = permissions?.let { allocate(it.size, executable = true).first }
-            val continuationAt = continuation?.let { allocate(it.size, executable = true).first }
+            val permissionsAt = earlyPermissions ?: permissions?.let { allocate(it.size, executable = true).first }
+            val continuationAt = earlyContinuation ?: continuation?.let { allocate(it.size, executable = true).first }
             val descriptorAt = allocate(descriptorBytes).first
             val anchorAt = allocate(bootPolicy.size).first
             val deploymentAt = deploymentRecord?.let { allocate(it.size).first }
