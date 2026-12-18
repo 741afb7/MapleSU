@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import struct
 import zlib
-from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
+from unicorn import Uc, UcError, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn import arm64_const as R
 
 BASE, SOURCE, TARGET, STACK, STOP = 0x10000000, 0x30000000, 0x40000000, 0x50000000, 0x60000000
@@ -107,6 +107,53 @@ def bootstrap(code, entry, scenario, name=b''):
     return result
 
 
+def retire(code, entry, scenario):
+    uc = machine(code)
+    anchor, slot, job = BASE + 0x10000, BASE + 0x11000, BASE + 0x12000
+    # These are the normalized function type IDs checked by the actual compiled
+    # support. A native ABI change makes the fixture fail at the real KCFI trap.
+    callbacks = {'discard': (0x20100, 0x6fbb3035), 'nx': (0x20200, 0xa6384231),
+                 'rw': (0x20300, 0xa6384231), 'release': (0x20400, 0x0ef81b7d),
+                 'free': (0x20500, 0x9c127894), 'queue': (0x20600, 0xf8d722ad)}
+    calls = []
+    for name, (offset, typeid) in callbacks.items():
+        value = -115 if name == 'discard' and scenario == 'discard-pending' else (
+            -5 if name in ['nx', 'rw'] and scenario == name + '-failed' else (1 if name == 'queue' else 0))
+        instruction = 0x52800000 | ((value & 65535) << 5) if value >= 0 else 0x12800000 | (((~value) & 65535) << 5)
+        uc.mem_write(BASE + offset - 4, struct.pack('<III', typeid ^ (1 if scenario == 'bad-cfi' and name == 'nx' else 0),
+                                                   instruction, 0xd65f03c0))
+    lookup = {BASE + offset: name for name, (offset, _) in callbacks.items()}
+    uc.hook_add(UC_HOOK_CODE, lambda machine, address, size, data: calls.append(lookup[address]) if address in lookup else None)
+    header = bytearray(96)
+    struct.pack_into('<II', header, 8, 0x10000, 12)
+    struct.pack_into('<I', header, 28, callbacks['release'][0])
+    struct.pack_into('<II', header, 32, callbacks['nx'][0], callbacks['rw'][0])
+    uc.mem_write(anchor, bytes(header))
+    memory = TARGET + 0x8000
+    slot_bytes = struct.pack('<IIQQIi4Q', 0x5242534d, 3, memory, 0, 4096, -22, job, 0, 0, 0)
+    job_bytes = struct.pack('<10QIIiIIi', anchor, slot, memory, 4096, 1, 16, BASE + 0x13000,
+                            BASE + callbacks['queue'][0], BASE + callbacks['free'][0], BASE + callbacks['discard'][0],
+                            1 if scenario == 'caller-active' else 0, 0, 0, 0, 0, 0)
+    uc.mem_write(slot, slot_bytes); uc.mem_write(job, job_bytes)
+    try:
+        invoke(uc, entry, [job + 104])
+    except UcError:
+        assert scenario == 'bad-cfi'
+        pc = uc.reg_read(R.UC_ARM64_REG_PC)
+        assert struct.unpack('<I', uc.mem_read(pc, 4))[0] & 0xffe0001f == 0xd4200000, hex(pc)
+        assert 'release' not in calls and 'free' not in calls
+        return 'KCFI_TRAP'
+    assert scenario != 'bad-cfi', 'BAD_CFI_WAS_ACCEPTED'
+    state = struct.unpack('<I', uc.mem_read(slot + 4, 4))[0]
+    if scenario == 'complete':
+        assert state == 0 and calls == ['discard', 'nx', 'rw', 'release', 'free'], calls
+        assert struct.unpack('<i', uc.mem_read(slot + 28, 4))[0] == -22
+    else:
+        assert state == 3 and calls[-1] == 'queue' and 'release' not in calls and 'free' not in calls
+        assert struct.unpack('<I', uc.mem_read(job + 92, 4))[0] == 1
+    return bytes(uc.mem_read(slot, 64)), bytes(uc.mem_read(job, 104)), calls
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('fixtures', type=Path)
@@ -137,6 +184,10 @@ def main():
                 if old == 0 or old == max(entries):
                     continue  # max is the independently typed retirement callback, not a boot entry.
                 assert bootstrap(baseline, original_at + old, 'null') == bootstrap(fragmented, new, 'null') == -22
+                count += 1
+            retirement = max(entries)
+            for scenario in ['complete', 'caller-active', 'discard-pending', 'nx-failed', 'rw-failed', 'bad-cfi']:
+                assert retire(baseline, original_at + retirement, scenario) == retire(fragmented, entries[retirement], scenario), (stem, scenario)
                 count += 1
             boot = min(k for k in entries if k > 0)
             for scenario, expected in [('ready', 0), ('unpublished', -11), ('initializing', -16)]:

@@ -80,9 +80,10 @@ def main():
         kernel = out / 'stock.Image' if name == 'stock' else out / ('kernels/' + name + '.Image')
         with socket.socket() as reservation:
             reservation.bind(('127.0.0.1', 0)); port = reservation.getsockname()[1]
+        monitor = out / ('qemu-' + name + '.qmp')
         command = ['qemu-system-aarch64', '-machine', 'virt,gic-version=3', '-cpu', 'max', '-m', '2048',
             '-smp', '2', '-nographic', '-no-reboot', '-kernel', str(kernel), '-initrd', str(out / 'initramfs.gz'),
-            '-gdb', f'tcp:127.0.0.1:{port}', '-append',
+            '-gdb', f'tcp:127.0.0.1:{port}', '-qmp', f'unix:{monitor},server=on,wait=off', '-append',
             'console=ttyAMA0 earlycon=pl011,0x9000000 nokaslr rdinit=/init panic=-1']
         log = out / ('qemu-' + name + '.log')
         with log.open('wb') as stream:
@@ -100,12 +101,29 @@ def main():
                     raise RuntimeError('QEMU_BOOT_TIMEOUT:' + name)
                 result = dict(name=name, postFreeInitmemExecReached=True, command=command, residentKoLoaded=False)
                 if name != 'stock':
+                    # Halt through QMP first: an unsolicited GDB interrupt before its
+                    # initial protocol handshake is not a reliable stop acknowledgement.
+                    with socket.socket(socket.AF_UNIX) as control:
+                        control.settimeout(10); control.connect(str(monitor))
+                        channel = control.makefile('rwb', buffering=0)
+                        assert 'QMP' in json.loads(channel.readline())
+                        for action in ['qmp_capabilities', 'stop']:
+                            channel.write(json.dumps({'execute': action}).encode() + b'\n')
+                            while True:
+                                reply = json.loads(channel.readline())
+                                if 'return' in reply:
+                                    break
+                                assert 'error' not in reply, reply
                     with socket.create_connection(('127.0.0.1', port), timeout=10) as client:
                         client.settimeout(10)
 
                         def response():
-                            while client.recv(1) != b'$':
-                                pass
+                            while True:
+                                byte = client.recv(1)
+                                if not byte:
+                                    raise EOFError('GDB_CLOSED')
+                                if byte == b'$':
+                                    break
                             body = bytearray()
                             while True:
                                 byte = client.recv(1)
@@ -122,7 +140,8 @@ def main():
                             body = value.encode(); client.sendall(b'$' + body + b'#' + ('%02x' % (sum(body) % 256)).encode())
                             return response()
 
-                        client.sendall(b'\x03'); response()
+                        request('qSupported')
+                        assert request('?').startswith((b'T', b'S'))
                         assert request('Qqemu.PhyMemMode:1') == b'OK'
                         text_offset = struct.unpack_from('<Q', kernel.read_bytes(), 8)[0]
                         physical = 0x40000000 + text_offset + facts['slotOffset']
