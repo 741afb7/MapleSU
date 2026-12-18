@@ -36,7 +36,10 @@ fun main(args:Array<String>) {
    }
   }
  }
- val restored=requireNotNull(UltraKernelOriginalRecovery(assets).recoverImageBoundExactInput(candidate.image,File(out,"exact-recovery")))
+ val recovery=UltraKernelOriginalRecovery(assets)
+ val restored=requireNotNull(if (plan != null)
+  recovery.recoverImageBoundExactInput(candidate.image,File(out,"exact-recovery"))
+ else recovery.recover(candidate.image,File(out,"workspace"),emptyList(),File(out,"exact-recovery")))
  check(restored.image.readBytes().contentEquals(source.readBytes()))
  check(UltraKernelSpec.sha256(source)==originalHash)
  File(out,"RESULT.json").writeText(buildJsonObject {
