@@ -102,6 +102,9 @@ object KsuBackendRegistry {
         fun persistValue(feature: String): Long?
         fun set(feature: String, enabled: Boolean): Boolean
         fun save(): Boolean
+        fun saveOrThrow() {
+            if (!save()) throw KsuFeaturePersistenceFailure("KSU_FEATURE_SAVE_FAILED")
+        }
 
         fun readSettings(includeExtras: Boolean): FeatureReadSnapshot = FeatureReadSnapshot(
             status("su_compat"), KsuSettingsFeatureRead.features(includeExtras).associateWith(::value),
@@ -738,9 +741,22 @@ object KsuBackendRegistry {
 
         override fun set(feature: String, enabled: Boolean): Boolean = write {
             // 即时生效 + 持久化是一对：只 set 不 save 会在重启后丢（审计 §7）。
-            this.feature.set(feature, enabled) && this.feature.save()
+            if (!this.feature.set(feature, enabled)) false else {
+                saveOrThrow()
+                true
+            }
         }
 
         override fun save(): Boolean = write { this.feature.save() }
+
+        override fun saveOrThrow() {
+            val receipt = try { feature.saveReceipt() } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                throw KsuFeaturePersistenceFailure("KSU_FEATURE_SAVE_UNKNOWN: $error", error)
+            }
+            if (receipt.code != 0) throw KsuFeaturePersistenceFailure(
+                "KSU_FEATURE_SAVE_FAILED: code=${receipt.code}; out=${receipt.out}; err=${receipt.err}")
+        }
     }
 }

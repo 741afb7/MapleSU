@@ -195,3 +195,32 @@
 - 选源成功不宣称原厂 baseline，也不改写实际修补成败。镜像基本格式、当前 PRE 的尺寸/摘要、实际源读取、取消/中断及目标槽仍按真实语义处理；精确恢复、跨载体恢复、写入读回与未知提交协调保持原合同。实际恢复记录损坏由真实修补器报告，不吞掉原错误或盲目叠加补丁。
 - 回归覆盖双槽 raw/init_boot 标记、普通 KSU、标记误撞、无备用槽、备用槽输入无效、格式未知、SDK 资产解析失败不挡选源、当前 PRE 变化与实际修补错误。实际修补器的可重修补能力与选源回归分别记账。
 - 历史 raw 修补夹具可能只有外部 catalog/receipt 而没有镜像内 SDK 正标记。验证另一槽偏好时显式构造真实位置的公开镜像标记，并保留无标记旧镜像直接交付的独立正例；精确恢复测试继续使用原夹具。独立 host 回归同时执行实际旧选源测试，提前暴露夹具对已移除资产检查的隐式依赖，不通过恢复软件准入门使旧预期通过。
+
+## 2026-12-17：OEM SU 入口跳转与崩溃证据
+
+- PACIASP 后的 `0x17f4bbaf` 是 AArch64 无条件直接 B，不是 ADRP。支持此类入口时，按实际被替换指令地址解码带符号 imm26，再按 gate 中该指令的新地址重新编码；普通续接和 syscall NULL 快通道都执行同一重定位。禁止只放开 opcode 判定后照抄原指令。保留 PAC 提前返回认证、完整 GPR/NZCV/SP、地址溢出、对齐和跳转范围失败；未实现的 BL/条件跳转/ADR/ADRP/literal load 继续报告真实错误。
+- 回归同时执行真实 gate 生成的 A64 和真实 create_entries，覆盖日志原始 opcode、高位内核地址、正负跳转、NULL/拒绝/普通/提前返回及失败时零有效输出。旧测试若把所有 B 都视为负例，按新的真实支持范围更新，继续覆盖未支持指令在注册/发布前的失败。
+- raw recipe 本身会在保留 PAC 后把 exec 入口写成 B。原生入口回归必须消费真实 Manager 生成后的镜像，并执行原生 gate → 既有 raw NULL guard → 原始 frame 的续接；只读未修补参考 Image 会漏掉两个生产阶段之间的冲突。基础 recipe、完整 Carrier/SpecGenerator 的 ABI 闭包、最终驻留执行及设备效果分别记录。
+- 先定位故障阶段再推断副作用。create_entries 在 service register 前失败不等于钩子部分发布；MSU-BOOT 的 armed 表示 init rc 交付准备，不证明 SU hook 已写入。原始 tombstone 的内存转储可能保留缺失的 abort 消息，应一并解析；qti-testscripts 的 setexeccon EINVAL、Manager RenderThread 的线程创建 EAGAIN、system_server ANR 和历史 PMIC 重启记录分别记账，不凭全机线程数或历史配置拒绝拼接成单一因果链。
+- 原生 gate 属于冻结 SDK/native 输入，源码及 host 回归通过后须新代重编所有实际消费组件，再打包配套 SDK；沿用旧 resident 或只升级 APK 不交付此修复。线程/重启原因尚缺现场配额或前一 boot 栈时，记录证据缺口，不通过禁用硬件渲染、修改全局线程限额、创建 OEM SELinux 域或吞掉原错误冒充修复。
+
+## 2026-12-18：全云端原生重编与交付闭包
+
+- Docker 的 `--user 0:0` 与 `--cap-drop ALL` 同时使用时，root 并不自动拥有 runner 输出目录的写权限。普通编译使用 runner 的实际 UID/GID；OEM 头文件 overlay 仅在一次性容器内部按其真实写入需要配置权限，工作区和产品目录权限保持原值。保留首次权限失败，不以修复编排代表产品已编译。
+- 新云端入口先核对真实消费者读取的所有路径。跨 job 的模块汇总需恢复原路径上的 DDK 私有头、`.config` 和 `utsrelease.h`，并逐字匹配原严格编译回执；6.18 的 ELF 构建使用同一固定 DDK 的实际 vmlinux，不混入退休 raw-Image 的本机 preparation 路径。通用 bootstrap 和每族 retirement bootstrap 使用的编译器镜像保留至最后一个实际消费者结束。
+- 6.18 的严格 Kbuild 要求导出探针存在前置原型；补真实函数声明，不关闭 `-Wmissing-prototypes` 或跳过 reference 阶段。编排脚本与探针改变分别核对实际选源交集；模块源/工具冻结变化后启动新代，未命中选源的云端编排续编保留独立版本和原回执。
+- 最终原生包验证四族 raw 与 OEM 独立候选的 ELF、压缩元数据、完整 ABI/CFI、模块 route、同代源码与最终输入 ZIP；SDK 用户态库/Helper/backend 若继承，保留原 manifest、SDK build ID、编译来源和全部原字节，不称为本轮 SDK 全量新编译。仅在旧 SDK 的 selected_source 清单出现而未被其实际 TU 消费的内核文件，与实际 SDK 编译输入分别核对。
+- 完整 boot Flow、原图精确恢复和 stock/patched QEMU 启动使用同次编译的组件。基础 recipe/native gate 串联通过不代替最终 Carrier。DDK kernel 缺少连续可用 cave 时保留真实生成错误及输入来源，不靠放宽可执行区、覆盖代码或删除 ABI 校验完成测试。主机 boot 容器、参考 Image、故障机原镜像和设备启动分别记账。
+
+
+## 2026-12-18：操作展示、模块批次和同代回执经验
+
+- 展示以执行事实与观察确定性为准。`canQuery` 是动作能力；查询正在执行、查询已停止但结果未知、真实终态仍允许查询三者分开，标题/横幅/进度/按钮消费同一展示结论。标题已有查询或批次结论时，正文只放不同的支持信息；主动恢复与安装失败后的回滚分开，文件导出采用成功反馈，通用安装文案不硬编码模式或分区。
+- Ultra SU、模块启停与卸载的结构化回执沿真实入口传递；`NEEDS_RECONCILIATION`、已提交待应用、原始 `code/errno/effects` 与确认成功分开。协调保留原 operationId/revision 和同一生命周期预算，只观察或完成已知对象；原决定或提交回执未知时保持零盲重放。重启需求消费实际回执，避免从开关变化猜测 Ultra 的重启需求。
+- 批量模块安装在当前模块真实调用之前，同一主线程交接保存 operationId、包摘要、批次位置、剩余项和既有重启需求。当前模块完成仅完成该项；未提交项单独计数，不把局部完成投影为整批成功，也不丢失前项的真实重启需求。页面重建观察原对象，用户后续选择另开新操作。
+- 排队写入在点击时捕获 activation、owner/session 和目标安装生命周期，dispatch 与结果投影使用同一归属。替换安装的开始只退役旧请求归属，不宣称新安装成功；自身启停/移除与替换安装分别记账，避免用页面会话退役计数误伤撤销卸载的最新意图。
+- `BoundedPageRead` 的 generation fence 同时处理成功值与异常；退役旧读取的异常在当前调用的原预算内退役，调用者自身取消继续优先。协程栈恢复可包装原异常，测试核对原 cause、内容与调用次数，不把对象引用包装差异当产品失败。
+- 设置刷新先汇总同次版本/环境等子阶段，再按本次操作身份发布一个主提示；后台进入与恢复读取保持静默。新用户操作即使得到相同错误也保留自己的发生身份。错误字典同时覆盖有定义的单词码和下划线码；状态、路径、构建身份与错误分别解释，禁止任意大写 token 按后缀猜错。Normal 的 su-compat 说明保持其传统入口语义。
+- Normal 持久化先追踪完整适配器：已接线的 `SettingsFeatureAdapter.set` 本来执行 set→save，不以 ViewModel 缺少第二个 save 就推导漏持久化。保存失败保留已确认的当前内核变化和原 save 回执，界面不把它当作提交前全失败；未知保存不自动切另一命令重放。
+- 源码编辑先确认精确锚点和出现次数，保留未改行及原文件尾部。接口、实现、实际消费者与摘录型夹具同步更新；新增测试保留已有顶层 helper。原编译失败、测试断言失败与后续绿例独立留档，禁止以缩小测试集合掩盖原失败。
+- Native PACKAGED/ACCEPTED 与 Manager UI 接纳分开；正式签名步骤前在同一 checkout、同一配套输入和 release variant 执行对应 UI/lifecycle 测试。新 Manager/Kotlin 改动不误触 native 重编，但仍需当前 Manager 编译/测试回执。云端/QEMU 与 Android Helper/独立 UID 标准 SU 验收分别记录。

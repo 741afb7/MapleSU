@@ -25,10 +25,10 @@ internal fun ModuleUiState.withModuleRemovalResult(id: String, attempted: Boolea
 }
 
 /** Failure rolls back only removal fields; unrelated updates and other rows survive. */
-internal fun ModuleUiState.finishModuleRemoval(id: String): ModuleUiState {
+internal fun ModuleUiState.finishModuleRemoval(id: String, pending: Boolean = false): ModuleUiState {
     val change = removalChanges[id] ?: return this
     return copy(removalChanges = removalChanges - id).presentRemoval(id) { module ->
-        module.copy(remove = change.confirmed.remove, runtimeStatus = change.confirmed.runtimeStatus,
+        if (pending) change.present(module) else module.copy(remove = change.confirmed.remove, runtimeStatus = change.confirmed.runtimeStatus,
             canToggle = change.confirmed.canToggle)
     }
 }

@@ -45,13 +45,13 @@
     <string name="install_step4_success">修补成功</string>
     <string name="install_step4_failed">修补失败</string>
     <string name="install_boot_stage_patching">正在修补镜像…</string>
-    <string name="install_boot_stage_writing">正在写入 boot 分区…</string>
+    <string name="install_boot_stage_writing">正在写入目标分区…</string>
     <string name="install_boot_stage_awaiting_reboot">已写入，需要重启</string>
-    <string name="install_boot_outcome_written">修补后的 Ultra boot 已写入 boot 分区。</string>
-    <string name="install_boot_outcome_saved_only">只生成了修补后的 boot 镜像，没有写入任何分区。</string>
-    <string name="install_boot_outcome_already_patched">该 boot 镜像已经包含 Ultra 内核。</string>
-    <string name="install_boot_outcome_restored">写入失败，已还原原始镜像。</string>
-    <string name="install_boot_outcome_recovery_required">写入失败且回滚也失败，需要救援。</string>
+    <string name="install_boot_outcome_written">安装完成，重启后生效。</string>
+    <string name="install_boot_outcome_saved_only">修补完成。</string>
+    <string name="install_boot_outcome_already_patched">镜像已包含所选补丁。</string>
+    <string name="install_boot_outcome_restored">写入失败，已恢复安装前镜像。</string>
+    <string name="install_boot_outcome_recovery_required">安装未完成，请恢复安装前镜像。</string>
     <string name="install_boot_generated_notice">补丁集已在本机生成。</string>
 
     <!-- 步骤 ④ 的两个动作（交付物的用法） -->
@@ -94,4 +94,5 @@
     <string name="install_progress_hint_failed">操作停在当前阶段。</string>
     <string name="install_progress_hint_waiting">正在等待所需的原始镜像。</string>
     <string name="install_progress_hint_pending">正在等待本次操作的真实结果。</string>
+    <string name="install_boot_outcome_restore_complete">原始镜像已恢复，重启后生效。</string>
 </resources>

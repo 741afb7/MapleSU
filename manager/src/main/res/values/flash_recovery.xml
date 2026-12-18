@@ -10,4 +10,5 @@
     <string name="installer_recovery_restore_hint">Restore the pre-install state or check the installation result.</string>
     <string name="flash_log_expand">Show log</string>
     <string name="flash_log_collapse">Hide log</string>
+    <string name="installer_recovery_awaiting_query">Waiting to check installation result</string>
 </resources>

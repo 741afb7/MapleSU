@@ -483,7 +483,7 @@ private fun SuCompatRowMaterial(uiState: SettingsUiState, actions: SettingsScree
         uiState.suCompatStatus == "managed" -> stringResource(R.string.feature_status_managed_summary)
         // This switch looks like a revocation control, so while it is off its own summary has
         // to state that delivered copies stay in place until they are revoked per application.
-        !uiState.isSuEnabled -> stringResource(R.string.maplesu_su_off_keeps_delivered)
+        !uiState.isSuEnabled -> stringResource(R.string.normal_su_compat_disabled)
         else -> stringResource(R.string.settings_sucompat_summary)
     }
     SegmentedDropdownItem(

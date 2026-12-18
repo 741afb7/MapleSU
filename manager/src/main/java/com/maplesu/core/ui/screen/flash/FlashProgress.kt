@@ -114,7 +114,7 @@ private fun activePhaseIndex(flow: FlashInstallFlow, state: FlashUiState): Int =
 
 internal fun installProgressUi(state: FlashUiState): InstallProgressUi? {
     val flow = state.installFlow ?: return null
-    if (state.flashingStatus == FlashingStatus.SUCCESS && state.outcome == FlashOutcome.RESTORED) return null
+    if (state.displayStatus == FlashingStatus.SUCCESS && state.outcome == FlashOutcome.RESTORED) return null
     val environmentStep = when (state.outcome) {
         FlashOutcome.ENVIRONMENT_UPDATED -> true
         FlashOutcome.WRITTEN, FlashOutcome.SAVED_ONLY, FlashOutcome.ALREADY_PATCHED -> false
@@ -133,10 +133,10 @@ internal fun installProgressUi(state: FlashUiState): InstallProgressUi? {
         else -> patchPhases
     }
     // code=0 alone never proves partition writing, exporting, or environment installation.
-    val awaitingResult = state.flashingStatus == FlashingStatus.PENDING || state.querying || state.canQuery
-    val complete = state.flashingStatus == FlashingStatus.SUCCESS && !awaitingResult &&
+    val awaitingResult = state.displayStatus == FlashingStatus.PENDING
+    val complete = state.displayStatus == FlashingStatus.SUCCESS && !awaitingResult &&
         (state.outcome == FlashOutcome.ENVIRONMENT_UPDATED || savedOnly || alreadyPatched)
-    val failed = state.flashingStatus == FlashingStatus.FAILED && !awaitingResult
+    val failed = state.displayStatus == FlashingStatus.FAILED && !awaitingResult
     val active = when {
         complete -> phases.lastIndex
         environmentStep || alreadyPatched -> 0
@@ -161,7 +161,7 @@ internal fun installProgressUi(state: FlashUiState): InstallProgressUi? {
     val headerHintRes = when {
         awaitingResult -> R.string.install_progress_hint_pending
         failed -> R.string.install_progress_hint_failed
-        state.flashingStatus == FlashingStatus.WAITING_INPUT -> R.string.install_progress_hint_waiting
+        state.displayStatus == FlashingStatus.WAITING_INPUT -> R.string.install_progress_hint_waiting
         complete && environmentStep -> R.string.ultra_env_update_complete
         complete && alreadyPatched -> R.string.install_boot_outcome_already_patched
         complete -> R.string.install_progress_hint_complete

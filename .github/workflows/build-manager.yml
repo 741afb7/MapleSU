@@ -97,6 +97,19 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/restore_release_inputs.py --archive (Join-Path $env:RUNNER_TEMP $locked.asset) --github-env $env:GITHUB_ENV
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify accepted native inputs before release signing
+        if: github.event_name == 'workflow_dispatch' && inputs.variant == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $locked = Get-Content -LiteralPath .github/release-inputs.json -Raw | ConvertFrom-Json
+          if (-not $locked.acceptance.asset) { throw 'Native input acceptance receipt is required.' }
+          gh release download $locked.tag --repo FengQiuFQ/MapleSU --pattern $locked.acceptance.asset --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $acceptance = Join-Path $env:RUNNER_TEMP $locked.acceptance.asset
+          python tools/check_release_acceptance.py --archive (Join-Path $env:RUNNER_TEMP $locked.asset) --acceptance $acceptance --output (Join-Path $env:RUNNER_TEMP 'NATIVE-ACCEPTANCE-VERIFIED.json')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "MAPLESU_RELEASE_ACCEPTANCE=$acceptance" >> $env:GITHUB_ENV
       - name: Fetch native extractor Rust dependencies
         run: |
           cargo +1.99.1-x86_64-pc-windows-gnu fetch --locked --manifest-path jailbreak-providers/ghostlock/extractor-native/Cargo.toml
@@ -124,6 +137,42 @@ jobs:
           }
           python tools/publish_nightly.py prepare --identity manager-version.json --github-env $env:GITHUB_ENV
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Regress the exact release Manager before signing
+        if: github.event_name == 'workflow_dispatch' && inputs.variant == 'release'
+        env:
+          MINGW_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          ./gradlew.bat :manager:testReleaseUnitTest `
+            "-PmaplesuNormalPayloadDirectory=$env:MAPLESU_RELEASE_NORMAL_PAYLOAD" `
+            '-PmaplesuRustToolchain=1.99.1-x86_64-pc-windows-gnu' `
+            "-PmaplesuMingwBin=$env:MINGW_ROOT/ucrt64/bin" `
+            --dependency-verification strict --no-daemon --no-build-cache --no-configuration-cache --max-workers=2 --console=plain `
+            --tests 'com.maplesu.core.ui.screen.flash.*' `
+            --tests com.maplesu.core.ui.util.OperationErrorTextTest `
+            --tests com.maplesu.core.ui.component.OperationErrorsTest `
+            --tests dev.maplesu.manager.runtime.BoundedPageReadTest `
+            --tests com.maplesu.core.ui.screen.module.ModuleToggleStateTest `
+            --tests com.maplesu.core.ui.screen.module.ModuleRemovalStateTest `
+            --tests com.maplesu.core.ui.screen.module.ModuleOperationScopeTest `
+            --tests com.maplesu.core.ui.screen.module.FlashRecoveryActionContractTest `
+            --tests 'com.maplesu.core.ui.screen.settings.UltraEnvironmentPanel*' `
+            --tests dev.maplesu.manager.runtime.authorization.SuperuserEnabledOperationTest `
+            --tests dev.maplesu.manager.runtime.authorization.SuperuserSnapshotDetailedTest `
+            --tests dev.maplesu.manager.modules.compat.UltraModuleInstallCompletionTest `
+            --tests dev.maplesu.manager.modules.ModuleMutationFlowTest `
+            --tests dev.maplesu.manager.modules.ModuleInstallObservationTest `
+            --tests dev.maplesu.manager.modules.ModuleOperationWiringTest `
+            --tests dev.maplesu.manager.modules.webui.ModuleWebUiOrchestrationTest `
+            --tests dev.maplesu.manager.workmode.backend.KsuBackendRegistryTest `
+            --tests dev.maplesu.manager.ksu.KsuSettingsFeatureOutputTest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Preserve exact release Manager regression results
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.variant == 'release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: MapleSU-release-junit-${{ github.sha }}
+          path: manager/build/test-results/testReleaseUnitTest/TEST-*.xml
+          if-no-files-found: error
       - name: Build and sign release Manager
         if: github.event_name == 'workflow_dispatch' && inputs.variant == 'release'
         env:
@@ -176,7 +225,7 @@ jobs:
           $apks = @(Get-ChildItem -LiteralPath manager/build/outputs/apk/release -Filter '*.apk')
           if ($apks.Count -ne 1) { throw 'Expected exactly one signed Manager APK.' }
           $locked = Get-Content -LiteralPath .github/release-inputs.json -Raw | ConvertFrom-Json
-          python tools/publish_nightly.py publish --identity manager-version.json --apk $apks[0].FullName --inputs (Join-Path $env:RUNNER_TEMP $locked.asset) --build-tools "$env:ANDROID_HOME/build-tools/37.0.0" --su-shim manager/build/generated/suShimJni/arm64-v8a/libmaplesu_l3_su.so --output manager/build/nightly-publication
+          python tools/publish_nightly.py publish --acceptance $env:MAPLESU_RELEASE_ACCEPTANCE --identity manager-version.json --apk $apks[0].FullName --inputs (Join-Path $env:RUNNER_TEMP $locked.asset) --build-tools "$env:ANDROID_HOME/build-tools/37.0.0" --su-shim manager/build/generated/suShimJni/arm64-v8a/libmaplesu_l3_su.so --output manager/build/nightly-publication
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Upload native logs on build failure
         if: failure()

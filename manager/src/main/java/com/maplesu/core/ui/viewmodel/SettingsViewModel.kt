@@ -727,6 +727,8 @@ class SettingsViewModel(
                     val detail = result.getOrNull()
                     if (failure == null && detail == null) queue.committed = enabled
                     else {
+                        if (failure is dev.maplesu.manager.workmode.backend.KsuFeaturePersistenceFailure)
+                            queue.committed = enabled // Current kernel value changed; saving config is a separate failure.
                         if (generation == queue.generation) _uiState.update { update(it, queue.committed) }
                         if (failure != null) reportSettingFailure(key, failure)
                         else reportSettingFailure(key, requireNotNull(detail))

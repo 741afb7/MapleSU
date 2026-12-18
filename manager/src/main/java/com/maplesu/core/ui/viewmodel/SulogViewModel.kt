@@ -150,8 +150,13 @@ class SulogViewModel(
         val preferredFilePath = _uiState.value.selectedFilePath
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            if (repo.setSulogEnabled(true)) {
-                repo.execKsudFeatureSave()
+            try {
+                if (repo.setSulogEnabled(true)) repo.execKsudFeatureSave()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                com.maplesu.core.ui.component.OperationErrors.report("设置 · SU日志",
+                    dev.maplesu.manager.runtime.ultra.UltraSdkLogging.redact(error.toString()))
             }
             refresh(preferredFilePath)
         }

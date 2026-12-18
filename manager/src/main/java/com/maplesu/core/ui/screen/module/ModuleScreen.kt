@@ -124,9 +124,9 @@ fun ModulePager(
                 title = resource.getString(R.string.module_webui_error_title),
                 content = buildString {
                     append(resource.getString(R.string.module_webui_error_reason,
-                        failure.code))
+                        com.maplesu.core.ui.util.OperationErrorText.format(failure.code)))
                     if (failure.detail.isNotBlank()) append("\n")
-                        .append(failure.detail)
+                        .append(com.maplesu.core.ui.util.OperationErrorText.localize(failure.detail))
                 },
                 confirm = resource.getString(R.string.module_webui_retry),
                 dismiss = resource.getString(R.string.module_webui_close),

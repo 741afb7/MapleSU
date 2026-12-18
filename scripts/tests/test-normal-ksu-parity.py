@@ -69,7 +69,8 @@ def main():
     sources += [ROOT / "manager/src/main/java/dev/maplesu/manager/ksu" / (name + ".kt")
                 for name in ["KsuBootstrap", "KsuInstallProducer", "KsuInstallPolicy",
                              "KsuRootChannel", "NativesFacadeDispatch"]]
-    sources += [ROOT / "manager/src/main/java/dev/maplesu/manager/workmode/backend/KsuBackendRegistry.kt"]
+    sources += [ROOT / "manager/src/main/java/dev/maplesu/manager/workmode/backend" / name for name in
+                ["KsuBackendRegistry.kt", "KsuFeaturePersistenceFailure.kt"]]
     sources += [ROOT / "manager/src/main/java" / name for name in [
         "com/maplesu/core/data/model/Module.kt",
         "com/maplesu/core/data/repository/ModuleRepositoryImpl.kt",

@@ -446,8 +446,20 @@ class SettingsRepositoryImpl : SettingsRepository {
     override fun isSuEnabled(): Boolean =
         ksuFeature?.value(KSU_FEATURE_SU_COMPAT)?.let { it != 0L } ?: Natives.isSuEnabled()
 
-    override fun setSuEnabled(enabled: Boolean): Boolean =
-        ksuFeature?.set(KSU_FEATURE_SU_COMPAT, enabled) ?: Natives.setSuEnabled(enabled)
+    override fun setSuEnabled(enabled: Boolean): Boolean {
+        val port = ksuFeature
+        if (port != null) return port.set(KSU_FEATURE_SU_COMPAT, enabled)
+        val applied = Natives.setSuEnabled(enabled)
+        if (applied && ModeRuntime.active == WorkMode.KSU) execKsudFeatureSave()
+        return applied
+    }
+
+    override suspend fun setSuEnabledResult(enabled: Boolean, current: () -> Boolean,
+        onReceipt: (dev.maplesu.manager.runtime.authorization.SuperuserControl.Result) -> Unit):
+        dev.maplesu.manager.runtime.authorization.SuperuserControl.Result =
+        if (ModeRuntime.active == WorkMode.LITE) {
+            dev.maplesu.manager.runtime.authorization.SuperuserControl.setEnabledAndAwait(ksuApp, enabled, current, onReceipt)
+        } else super<SettingsRepository>.setSuEnabledResult(enabled, current, onReceipt)
 
     override fun setSuCompatModePref(mode: Int) = prefs.edit { putInt("su_compat_mode", mode) }
 
@@ -531,15 +543,17 @@ class SettingsRepositoryImpl : SettingsRepository {
     override fun setDefaultUmountModules(enabled: Boolean): Boolean {
         val ok = Natives.setDefaultUmountModules(enabled)
         // JNI 只改内核里的当前值；Normal 的持久化必须再 `feature save`（否则重启即丢）。
-        if (ok) ksuFeature?.save()
+        if (ok) execKsudFeatureSave()
         return ok
     }
 
     override fun isLkmMode(): Boolean = Natives.isLkmMode
 
     override fun execKsudFeatureSave() {
-        if (ksuFeature?.save() == true) return
-        execKsud("feature save", true)
+        val port = ksuFeature
+        if (port != null) port.saveOrThrow()
+        else if (!execKsud("feature save", true)) throw
+            dev.maplesu.manager.workmode.backend.KsuFeaturePersistenceFailure("KSU_FEATURE_SAVE_FAILED")
     }
 
     /**

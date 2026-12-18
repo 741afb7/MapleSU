@@ -57,6 +57,7 @@ interface KsuSettingsFeature {
     fun persistValue(feature: String): Long?
     fun set(feature: String, enabled: Boolean): Boolean
     fun save(): Boolean
+    fun saveReceipt(): KsuShellResult = KsuShellResult(if (save()) 0 else -1, emptyList(), emptyList())
 
     fun readSettings(includeExtras: Boolean): KsuSettingsFeatureRead = KsuSettingsFeatureRead(
         status(KsuFeature.SU_COMPAT), KsuSettingsFeatureRead.features(includeExtras).associateWith(::value),
@@ -125,15 +126,16 @@ class KsuSettingsFeatureImpl(
         return backend.runCommand(cmd, timeoutMs).code == 0
     }
 
-    override fun save(): Boolean {
+    override fun save(): Boolean = saveReceipt().code == 0
+
+    override fun saveReceipt(): KsuShellResult {
         if (!available()) {
             KsuLog.unavailable("KsuSettingsFeature", "ksud missing")
-            return false
+            return KsuShellResult(-1, emptyList(), listOf("KSU_FEATURE_DAEMON_MISSING"))
         }
-        // `feature save` 不带 feature 参数（ksud CLI：feature save）
         val bare = listOf(KsuCommands.assertDaemon(backend.daemonPath()), "feature", "save")
         KsuCommands.rejectForbidden(bare.drop(1))
-        return backend.runCommand(bare, timeoutMs).code == 0
+        return backend.runCommand(bare, timeoutMs)
     }
 
     private fun readLong(feature: String, mode: String): Long? {

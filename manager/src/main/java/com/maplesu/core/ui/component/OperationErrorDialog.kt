@@ -18,10 +18,13 @@ object OperationErrors {
     private val queue = MutableStateFlow<List<OperationError>>(emptyList())
     internal val pending = queue.asStateFlow()
 
-    fun report(operation: String, detail: String) {
-        val error = OperationError(sequence.incrementAndGet(), operation, detail)
+    fun beginOperation(): Long = sequence.incrementAndGet()
+
+    fun report(operation: String, detail: String, operationId: Long? = null) {
+        val error = OperationError(operationId ?: sequence.incrementAndGet(), operation, detail)
         queue.update { errors ->
-            if (errors.any { it.operation == operation && it.detail == detail }) errors else errors + error
+            if (errors.any { it.id == error.id || operationId == null && it.operation == operation && it.detail == detail }) errors
+            else errors + error
         }
     }
 

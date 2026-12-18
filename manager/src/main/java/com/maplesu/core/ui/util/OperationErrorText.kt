@@ -105,6 +105,26 @@ object OperationErrorText {
     private val sdkNames = sdkErrors.toMap() +
         ("ERR_MAPLESU_ENV_UNPREPARED" to "SDK 工作环境尚未准备完成")
     private val exact = mapOf(
+        "SU_AUTH_APPLY_PENDING" to "授权决策已保存，正在完成应用",
+        "SU_AUTH_REVISION_CHANGED" to "授权记录已被后续操作更新",
+        "SU_AUTH_SCOPE_CHANGED" to "本次授权请求绑定的会话已变更",
+        "ENVIRONMENT_NOT_RUNNING" to "模块运行环境尚未启动",
+        "ULTRA_IDENTITY_UNAVAILABLE" to "模块运行身份读取失败",
+        "SDK_REJECTED" to "SDK 返回模块网页启动失败",
+        "PORT_MISSING" to "模块网页服务未返回有效端口",
+        "PORT_NOT_LISTENING" to "模块网页端口尚未开始监听",
+        "NOT_HTTP" to "模块端口返回的内容不是 HTTP",
+        "ACTIVITY_UNRESOLVED" to "打开模块网页页面失败",
+        "MODULE_ID_INVALID" to "模块标识格式无效",
+        "MODULE_DISABLED" to "模块已停用",
+        "PROXY_UNAVAILABLE" to "模块网页代理当前不可用",
+        "WEBVIEW_ERROR" to "模块网页加载失败",
+        "HTTP_STATUS" to "模块网页返回 HTTP 错误",
+        "BLOCKED_INCOMPATIBLE" to "模块网页兼容性校验未通过",
+        "ALREADY_RUNNING" to "模块网页服务已在运行",
+        "TIMEOUT" to "模块网页启动等待超时",
+        "KSU_FEATURE_SAVE_FAILED" to "当前设置已生效，但保存重启配置失败",
+        "KSU_FEATURE_SAVE_UNKNOWN" to "当前设置已生效，重启配置保存结果尚未确认",
         "SDK_UPGRADE_FAILED" to "SDK 工作环境准备失败",
         "INSTALLER_PREPARE_FAILED" to "准备安装失败",
         "INSTALLER_SOURCE_FAILED" to "读取修补源镜像失败",
@@ -150,12 +170,12 @@ object OperationErrorText {
         "ENOSPC" to "存储空间不足",
         "ENOMEM" to "可用内存不足",
         "EOPNOTSUPP" to "当前实现尚未支持此操作",
-        "ETIMEDOUT" to "操作等待超时，提交结果以原任务回执为准",
+        "ETIMEDOUT" to "操作等待超时",
         "ESTALE" to "本次请求所绑定的身份或数据已过期",
         "ECANCELED" to "操作已取消",
         "ESRCH" to "目标进程不存在", "EINTR" to "系统调用被中断", "ENXIO" to "目标设备或地址不存在",
         "E2BIG" to "参数列表过长", "ENOEXEC" to "可执行文件格式无效", "EBADF" to "文件描述符无效",
-        "ECHILD" to "没有可等待的子进程", "EAGAIN" to "资源暂时不足，请等待原任务结果",
+        "ECHILD" to "没有可等待的子进程", "EAGAIN" to "资源暂时不足，请稍后重试",
         "EFAULT" to "内存地址无效", "ENOTBLK" to "目标不是块设备", "EEXIST" to "目标文件已存在",
         "EXDEV" to "操作跨越了不同文件系统", "ENODEV" to "目标设备不存在", "ENOTDIR" to "目标不是目录",
         "EISDIR" to "目标是目录", "ENFILE" to "系统打开的文件过多", "EMFILE" to "本进程打开的文件过多",
@@ -232,12 +252,21 @@ object OperationErrorText {
         127 to "EKEYEXPIRED", 128 to "EKEYREVOKED", 129 to "EKEYREJECTED", 130 to "EOWNERDEAD",
         131 to "ENOTRECOVERABLE", 132 to "ERFKILL", 133 to "EHWPOISON",
     )
+    private val states = mapOf(
+        "REBOOT_REQUIRED" to "操作已完成，需要重启",
+        "REBOOT_REQUESTED" to "已请求重启",
+        "BOOT_IMAGE_VERIFIED" to "启动镜像验证完成",
+        "BOOT_VERIFIED" to "启动验证完成",
+        "CATALOG_COMMITTED" to "模块记录已保存",
+        "HOST_COMMITTED_CATALOG_PENDING" to "模块已提交，正在完成记录",
+    )
     private val families = listOf(
         "ULTRA_KERNEL_" to "内核修补", "ULTRA_INIT_" to "启动镜像修补", "ULTRA_ENV_" to "SDK 工作环境",
         "LENOVO_AVB_" to "镜像签名", "VR_BOOTSTRAP_" to "Root 服务启动", "MODE_SWITCH_" to "模式切换",
         "INSTALLER_" to "安装", "BASELINE_" to "原图基线", "SWITCH_" to "模式切换",
         "RECOVERY_" to "恢复", "MIGRATION_" to "迁移", "MOVE_" to "数据迁移",
         "HIDDEN_" to "隐藏", "HOST_" to "寄生宿主", "LITE_HIDDEN_" to "寄生隐藏",
+        "SU_AUTH_" to "超级用户授权", "SU_STORE_" to "授权记录", "SU_TRANSPORT_" to "授权通道",
         "SUPERUSER_" to "超级用户授权", "PROFILE_" to "授权配置", "SDK_" to "SDK",
         "MODULE_" to "模块", "WEBUI_" to "模块网页界面", "MARKET_" to "模块市场",
         "KSU_" to "Normal 模式", "PRODUCE_" to "镜像构建", "MAPLESU_" to "MapleSU",
@@ -259,10 +288,11 @@ object OperationErrorText {
         "DENIED" to "本次请求被拒绝", "FAILED" to "操作执行失败",
     )
     private val codes = Regex("(?<![A-Za-z0-9_])(?:SDK_ERROR_-?[0-9]+|[A-Z][A-Z0-9]*(?:_[A-Za-z0-9]+)+|" +
-        errno.values.joinToString("|") + "|PENDING|-19[0-9]{3}|-20000)(?![A-Za-z0-9_])")
+        errno.values.joinToString("|") + "|" + exact.keys.filter { '_' !in it }.joinToString("|", transform = Regex::escape) + "|PENDING|-19[0-9]{3}|-20000)(?![A-Za-z0-9_])")
     private val errnoField = Regex("(?i)\\berrno\\s*[=:]\\s*(-?[0-9]+)\\b")
 
     fun description(code: String): String {
+        states[code]?.let { return it }
         exact[code]?.let { return it }
         if (code.startsWith("ULTRA_KERNEL_CLAIM_LAYOUT_")) return "内核工作队列布局配套校验失败"
         sdkNames[code]?.let { return it }
@@ -283,24 +313,41 @@ object OperationErrorText {
         val number = errnoField.find(detail)?.groupValues?.get(1)?.toIntOrNull()
         val systemReason = number?.let { errno[kotlin.math.abs(it)] }?.let(::description)
         return description(code) + when {
-            systemReason != null -> "：$systemReason（errno=$number）"
+            systemReason != null && systemReason != description(code) -> "：$systemReason（errno=$number）"
             number != null -> "（errno=$number）"
             else -> ""
         }
     }
 
+    /** Only known errors/states or an explicit error field may be expanded, never arbitrary IDs. */
+    private fun translatable(code: String, prefix: String): Boolean =
+        code in exact || code in states || code in sdkNames || code.startsWith("ULTRA_KERNEL_CLAIM_LAYOUT_") ||
+            code.removePrefix("SDK_ERROR_").toIntOrNull() != null ||
+            families.any { code.startsWith(it.first) } && reasons.any {
+                code.endsWith("_" + it.first) || code.endsWith("_FAILURE")
+            } || Regex("(?i)(?:code|sdkError|errorCode|error)\\s*[=:]\\s*$").containsMatchIn(prefix)
+
     fun localize(detail: String): String {
         val marker = "（原始码："
+        val reasonsShown = mutableSetOf<String>()
         val explained = codes.replace(detail) { match ->
             val before = detail.getOrNull(match.range.first - 1)
             val after = detail.getOrNull(match.range.last + 1)
-            if (before in listOf('/', '\\', '.') || after in listOf('/', '\\', '.') ||
-                detail.regionMatches(match.range.first - marker.length, marker, 0, marker.length)) match.value else format(match.value)
+            val alreadyExplained = detail.regionMatches(match.range.first - marker.length, marker, 0, marker.length)
+            if (alreadyExplained) {
+                reasonsShown += description(match.value)
+                match.value
+            } else if (before in listOf('/', '\\', '.') || after in listOf('/', '\\', '.') ||
+                !translatable(match.value, detail.substring(0, match.range.first).takeLast(48))) match.value
+            else {
+                val reason = description(match.value)
+                if (reasonsShown.add(reason)) format(match.value) else "（原始码：${match.value}）"
+            }
         }
         return errnoField.replace(explained) { match ->
             val name = match.groupValues[1].toIntOrNull()?.let { errno[kotlin.math.abs(it)] }
             val end = match.range.last + 1
-            if (name == null || explained.getOrNull(end) == '（') match.value
+            if (name == null || explained.getOrNull(end) == '（' || !reasonsShown.add(description(name))) match.value
             else "${match.value}（${description(name)}）"
         }
     }

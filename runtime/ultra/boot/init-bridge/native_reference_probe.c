@@ -2,6 +2,10 @@
 #include "native_imports.h"
 
 struct file *msu_direct_probe(struct path *root, const char *name,
+    struct filename **filename, struct group_info **groups);
+void *msu_indirect_probe(void *(*callback)(void *), void *argument);
+
+struct file *msu_direct_probe(struct path *root, const char *name,
     struct filename **filename, struct group_info **groups)
 {
     *filename = getname_kernel(name);

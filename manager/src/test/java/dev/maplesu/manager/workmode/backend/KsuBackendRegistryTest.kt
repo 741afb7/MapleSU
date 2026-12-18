@@ -600,6 +600,54 @@ class KsuBackendRegistryTest {
             Thread.sleep(10)
         }
     }
+    @Test fun kernelAcknowledgementAndSaveFailureRemainSeparateWithoutSaveReplay() {
+        var current = false
+        var config = false
+        val calls = mutableListOf<String>()
+        val feature = object : KsuSettingsFeature {
+            override fun status(feature: String) = "supported"
+            override fun value(feature: String) = if (current) 1L else 0L
+            override fun persistValue(feature: String) = if (config) 1L else 0L
+            override fun set(feature: String, enabled: Boolean): Boolean {
+                calls += "set:$enabled"
+                current = enabled
+                return true
+            }
+            override fun save() = error("must use the actual save receipt")
+            override fun saveReceipt(): KsuShellResult {
+                calls += "save"
+                return KsuShellResult(7, listOf("current applied"), listOf("CONFIG_IO_FAILED errno=5"))
+            }
+        }
+        KsuBackendRegistry.install(WorkMode.KSU, FakePort(wired(settings = feature)))
+        val error = runCatching { KsuBackendRegistry.featurePort()!!.set("su_compat", true) }.exceptionOrNull()
+        assertTrue(error is KsuFeaturePersistenceFailure)
+        assertTrue(error!!.message!!.contains("code=7"))
+        assertTrue(error.message!!.contains("CONFIG_IO_FAILED errno=5"))
+        assertTrue(current)
+        assertFalse(config)
+        assertEquals(listOf("set:true", "save"), calls)
+    }
+
+    @Test fun normalSuCompatPersistsBothStatesBeforeSimulatedReboot() {
+        var current = false
+        var config = false
+        val calls = mutableListOf<String>()
+        val feature = object : KsuSettingsFeature {
+            override fun status(feature: String) = "supported"
+            override fun value(feature: String) = if (current) 1L else 0L
+            override fun persistValue(feature: String) = if (config) 1L else 0L
+            override fun set(feature: String, enabled: Boolean): Boolean { calls += "set:$enabled"; current = enabled; return true }
+            override fun save(): Boolean { calls += "save"; config = current; return true }
+        }
+        KsuBackendRegistry.install(WorkMode.KSU, FakePort(wired(settings = feature)))
+        for (enabled in listOf(true, false)) {
+            assertTrue(KsuBackendRegistry.featurePort()!!.set("su_compat", enabled))
+            current = config
+            assertEquals(enabled, current)
+        }
+        assertEquals(listOf("set:true", "save", "set:false", "save"), calls)
+    }
 }
 
 /** 一次"部署成功"的 KSU bootstrap 结果（顶层：嵌套 fake 的默认参数也能用）。 */

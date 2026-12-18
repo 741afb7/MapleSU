@@ -4,7 +4,7 @@ import com.maplesu.core.data.model.Module
 
 data class ModuleToggleChange(val confirmed: Module, val enabled: Boolean) {
     fun present(module: Module): Module = module.copy(enabled = enabled,
-        needsReboot = confirmed.needsReboot || enabled != confirmed.enabled)
+        needsReboot = confirmed.needsReboot || !module.id.startsWith("maplesu:") && enabled != confirmed.enabled)
 }
 
 internal fun ModuleUiState.withModuleToggleRequest(id: String, enabled: Boolean): ModuleUiState {
@@ -13,11 +13,15 @@ internal fun ModuleUiState.withModuleToggleRequest(id: String, enabled: Boolean)
     return copy(toggleChanges = toggleChanges + (id to change)).presentToggle(id, change::present)
 }
 
-internal fun ModuleUiState.finishModuleToggle(id: String, success: Boolean): ModuleUiState {
+internal fun ModuleUiState.finishModuleToggle(id: String, success: Boolean, needsReboot: Boolean? = null,
+                                            pending: Boolean = false): ModuleUiState {
     val change = toggleChanges[id] ?: return this
     return copy(toggleChanges = toggleChanges - id).presentToggle(id) { module ->
-        if (success) change.present(module) else module.copy(enabled = change.confirmed.enabled,
-            needsReboot = change.confirmed.needsReboot)
+        when {
+            pending -> change.present(module)
+            success -> change.present(module).let { if (needsReboot == null) it else it.copy(needsReboot = needsReboot) }
+            else -> module.copy(enabled = change.confirmed.enabled, needsReboot = change.confirmed.needsReboot)
+        }
     }
 }
 

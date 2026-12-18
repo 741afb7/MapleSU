@@ -343,6 +343,37 @@ class ModuleWebUiSdkHostEntryTest {
         assertEquals(1, events.count { it.detail.contains("stage=WEBUI_OPEN_MERGED ") })
     }
 
+    @Test fun changedActivationOwnerAndRevisionDoNotJoinTheOldLauncherFlight() = runBlocking {
+        for (change in 0..2) {
+            reset()
+            context.started.clear()
+            val id = "maplesu:changed-flight-$change"
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val count = AtomicInteger()
+            UltraSdkCredentials.open = {
+                val call = count.incrementAndGet()
+                if (call == 1) { entered.complete(Unit); release.await() }
+                FixtureReceipt(true, port = 39110 + call, opener = "manager", moduleDir = "/fixture/module")
+            }
+            withTimeout(5000) {
+                val old = async { open(id) }
+                entered.await()
+                when (change) {
+                    0 -> ModeRuntime.activation = Any()
+                    1 -> UltraEnvironmentProbe.owner = ModuleWebUiSessions.OwnerScope(10123, 3, "host-new")
+                    2 -> ModuleWebUiSessions.committed(id)
+                }
+                assertNull(open(id))
+                assertEquals(2, count.get())
+                assertEquals(1, context.started.size)
+                release.complete(Unit)
+                assertEquals("SDK_CREDENTIAL_SCOPE_CHANGED", old.await()?.detail)
+            }
+            assertEquals(1, context.started.size)
+        }
+    }
+
     @Test fun sequentialLauncherCallsEachSubmitToTheCurrentSdkClient() = runBlocking {
         assertNull(open("maplesu:sequential-entry"))
         assertNull(open("maplesu:sequential-entry"))

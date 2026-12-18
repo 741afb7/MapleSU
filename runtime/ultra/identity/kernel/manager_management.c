@@ -3439,9 +3439,9 @@ int msu_runtime_service_abort_unexposed(const maplesu_host_instance *host,
     }
     if (exposed) {
         msu_runtime_construction_unlock(service);
-        first_error = msu_runtime_service_revoke(host, id, effects);
-        *effects |= MAPLESU_EFFECT_PENDING;
-        return first_error ? first_error : -EINPROGRESS;
+        /* Reconcile the same exposed service. RELEASED is the real drain
+         * receipt; do not turn that completion back into perpetual PENDING. */
+        return msu_runtime_service_revoke(host, id, effects);
     }
     raw_spin_lock_irqsave(&msu_management_lock, flags);
     service->aborting = true;

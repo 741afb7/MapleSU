@@ -382,6 +382,12 @@ data class WebUiOpenEvent(
  * @param flights 单飞状态。生产必须是**同一个实例**跨调用复用（`ModuleWebUiLauncher` 持有）；
  *   每次调用新建一个实例就退化成「只合并同一实例内的请求」。
  */
+class WebUiFlightScope(private val activation: Any, private val revision: Long, private val owner: Any?) {
+    override fun equals(other: Any?): Boolean = other is WebUiFlightScope &&
+        activation === other.activation && revision == other.revision && owner == other.owner
+    override fun hashCode(): Int = 31 * (31 * System.identityHashCode(activation) + revision.hashCode()) + (owner?.hashCode() ?: 0)
+}
+
 class WebUiOpenCoordinator(
     private val sdkOpen: SdkOpenRunner,
     private val probe: HttpReadyProbe,
@@ -390,6 +396,7 @@ class WebUiOpenCoordinator(
     private val flights: SingleFlight<String, WebUiOpenResult> = SingleFlight(),
     private val pageOpen: suspend (WebUiOpenResult) -> WebUiFailure? = { null },
     private val prepareEnvironment: (suspend () -> WebUiFailure?)? = null,
+    private val flightScope: WebUiFlightScope? = null,
 ) {
 
     suspend fun open(spec: WebUiOpenSpec): WebUiOpenResult = when (spec.route) {
@@ -426,6 +433,7 @@ class WebUiOpenCoordinator(
                 }
             },
             onJoin = { joined = true },
+            scope = flightScope,
         )
         if (joined) {
             // 合并发生在执行者结束之后才可观测：这里记的 operationId 就是被合并的那次操作。
@@ -708,20 +716,22 @@ class WebUiOpenCoordinator(
 class SingleFlight<K : Any, V> {
 
     private val mutex = Mutex()
-    private val inFlight = HashMap<K, CompletableDeferred<V>>()
+    private data class ScopedKey<K>(val module: K, val scope: Any?)
+    private val inFlight = HashMap<ScopedKey<K>, CompletableDeferred<V>>()
 
     /**
      * @param onJoin 本次调用合并到了已有请求时同步调用（执行者路径不会调用它）。
      */
-    suspend fun run(key: K, block: suspend () -> V, onJoin: () -> Unit = {}): V {
+    suspend fun run(key: K, block: suspend () -> V, onJoin: () -> Unit = {}, scope: Any? = null): V {
+        val scopedKey = ScopedKey(key, scope)
         var owned: CompletableDeferred<V>? = null
         val flight = mutex.withLock {
-            val existing = inFlight[key]
+            val existing = inFlight[scopedKey]
             if (existing != null) {
                 existing
             } else {
                 CompletableDeferred<V>().also {
-                    inFlight[key] = it
+                    inFlight[scopedKey] = it
                     owned = it
                 }
             }
@@ -737,13 +747,13 @@ class SingleFlight<K : Any, V> {
             // NonCancellable：执行者在这两步之间被取消时，等待者仍必须拿到结果/异常，
             // 否则它们会永远挂在 deferred 上，键也会留在表里。
             withContext(NonCancellable) {
-                mutex.withLock { if (inFlight[key] === mine) inFlight.remove(key) }
+                mutex.withLock { if (inFlight[scopedKey] === mine) inFlight.remove(scopedKey) }
                 mine.complete(value)
             }
             value
         } catch (error: Throwable) {
             withContext(NonCancellable) {
-                mutex.withLock { if (inFlight[key] === mine) inFlight.remove(key) }
+                mutex.withLock { if (inFlight[scopedKey] === mine) inFlight.remove(scopedKey) }
                 mine.completeExceptionally(error)
             }
             throw error

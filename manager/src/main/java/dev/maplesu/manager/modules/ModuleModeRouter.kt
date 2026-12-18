@@ -17,6 +17,14 @@ import java.io.File
  * 本文件**不 import `dev.maplesu.manager.ksu`**（`KsuSourceIsolationTest.onlyFacadesMayImportKsuBackend`
  * 的白名单只允许门面文件），因此 KSU 端口的构造不上沉到 modules 层。
  */
+data class ModuleMutationResult(
+    val succeeded: Boolean,
+    val pending: Boolean = false,
+    val needsReboot: Boolean? = null,
+    val operationId: String? = null,
+    val receiptJson: String? = null,
+)
+
 interface ModuleOpsPort {
     fun isAvailable(): Boolean
 
@@ -24,10 +32,22 @@ interface ModuleOpsPort {
     fun listJson(): String
 
     fun toggle(id: String, enable: Boolean): Boolean
+    fun toggleResult(id: String, enable: Boolean, current: () -> Boolean = { true }): ModuleMutationResult {
+        if (!current()) throw kotlinx.coroutines.CancellationException("MODULE_OPERATION_SCOPE_CHANGED")
+        return ModuleMutationResult(toggle(id, enable))
+    }
 
     fun uninstall(id: String): Boolean
+    fun uninstallResult(id: String, current: () -> Boolean = { true }): ModuleMutationResult {
+        if (!current()) throw kotlinx.coroutines.CancellationException("MODULE_OPERATION_SCOPE_CHANGED")
+        return ModuleMutationResult(uninstall(id))
+    }
 
     fun undoUninstall(id: String): Boolean
+    fun undoUninstallResult(id: String, current: () -> Boolean = { true }): ModuleMutationResult {
+        if (!current()) throw kotlinx.coroutines.CancellationException("MODULE_OPERATION_SCOPE_CHANGED")
+        return ModuleMutationResult(undoUninstall(id))
+    }
 
     /** KSU：`ksud module install <zip>`；LITE 的安装走 `flashModule` 流水线，不在本端口内。 */
     fun install(zip: File): Boolean
@@ -74,6 +94,9 @@ class ModuleBackendRouter(
     fun listJson(): ModuleRouteResult<String> = dispatch { it.listJson() }
 
     fun toggle(id: String, enable: Boolean): ModuleRouteResult<Boolean> = dispatch { it.toggle(id, enable) }
+    fun toggleResult(id: String, enable: Boolean, current: () -> Boolean = { true }): ModuleRouteResult<ModuleMutationResult> = dispatch { it.toggleResult(id, enable, current) }
+    fun uninstallResult(id: String, current: () -> Boolean = { true }): ModuleRouteResult<ModuleMutationResult> = dispatch { it.uninstallResult(id, current) }
+    fun undoUninstallResult(id: String, current: () -> Boolean = { true }): ModuleRouteResult<ModuleMutationResult> = dispatch { it.undoUninstallResult(id, current) }
 
     fun uninstall(id: String): ModuleRouteResult<Boolean> = dispatch { it.uninstall(id) }
 

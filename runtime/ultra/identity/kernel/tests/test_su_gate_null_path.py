@@ -1,5 +1,6 @@
 """Execute the production native gate for NULL and valid syscall path arguments."""
 import ctypes
+import errno
 import os
 from pathlib import Path
 import re
@@ -43,12 +44,15 @@ class NativeGateTest(unittest.TestCase):
         host = folder / 'gate.c'
         host.write_text(translation)
         library = folder / ('gate.dll' if os.name == 'nt' else 'gate.so')
-        command = [compiler, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-shared',
+        command = [compiler, '-x', 'c', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-shared',
                    '-I' + str(ROOT / 'runtime/ultra/authorization'), str(host), '-o', str(library)]
         command += ['-Wl,--export-all-symbols'] if os.name == 'nt' else ['-fPIC']
         environment = dict(os.environ)
         environment['PATH'] = str(Path(compiler).parent) + os.pathsep + environment.get('PATH', '')
-        subprocess.run(command, check=True, env=environment, capture_output=True)
+        compiled = subprocess.run(command, env=environment, capture_output=True)
+        if compiled.returncode:
+            cls.directory.cleanup()
+            raise RuntimeError(compiled.stderr.decode('utf-8', errors='replace'))
         cls.library = ctypes.CDLL(str(library))
         cls.has_path_gate = 'int msu_su_syscall_gate_build(' in source
 
@@ -59,26 +63,40 @@ class NativeGateTest(unittest.TestCase):
             _ctypes.FreeLibrary(cls.library._handle)
         cls.directory.cleanup()
 
-    def generate(self, path_register, prefix=0, instruction=0xd503201f):
+    def build_result(self, path_register, prefix=0, instruction=0xd503201f, entry=RESUME - 4,
+                     base=BASE):
         words = (ctypes.c_uint32 * 256)()
         written = ctypes.c_uint32()
-        control = Control(73, ENTER, LEAVE, PAYLOAD, RESUME - 4, RESUME, 1, 64, 8, 0)
+        control = Control(73, ENTER, LEAVE, PAYLOAD, entry, (entry + 4) & MASK, 1, 64, 8, 0)
         function = self.library.msu_su_gate_build
-        args = [words, 1024, ctypes.c_uint64(BASE), ctypes.byref(control), instruction, prefix]
+        args = [words, 1024, ctypes.c_uint64(base), ctypes.byref(control), instruction, prefix]
         # The baseline deliberately executes the old production gate, so the
         # NULL assertion fails on the actual expensive path before the fix.
         if path_register is not None and self.has_path_gate:
             function = self.library.msu_su_syscall_gate_build
             args.append(path_register)
         error = function(*args, ctypes.byref(written))
+        return error, written.value, bytes(words)[:written.value]
+
+    def generate(self, path_register, prefix=0, instruction=0xd503201f, entry=RESUME - 4):
+        error, _, code = self.build_result(path_register, prefix, instruction, entry)
         self.assertEqual(error, 0)
-        return bytes(words)[:written.value]
+        return code
 
     def replay(self, path_register, path, *, denied=False, early=False, prefix=0,
-               instruction=0xd503201f, prologue_bytes=0, original_result=-22):
-        code = self.generate(path_register, prefix, instruction)
+               instruction=0xd503201f, prologue_bytes=0, original_result=-22,
+               entry=RESUME - 4, continuation=RESUME, carrier=None):
+        code = self.generate(path_register, prefix, instruction, entry)
         machine = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         machine.mem_map(BASE, 0x40000)
+        if carrier:
+            image_base, image, source_instruction = carrier
+            machine.mem_map(image_base, (len(image) + 4095) & ~4095)
+            machine.mem_write(image_base, image)
+        else:
+            source_instruction = instruction
+        if not BASE <= continuation < BASE + 0x40000 and not carrier:
+            machine.mem_map(continuation & ~0xfff, 0x1000)
         machine.mem_map(FRAME, 0x1000)
         machine.mem_map(STACK - 0x10000, 0x20000)
         machine.mem_write(BASE, code)
@@ -90,6 +108,8 @@ class NativeGateTest(unittest.TestCase):
         machine.mem_write(FRAME, frame)
         initial = [0x70000000 + index * 0x1001 for index in range(31)]
         initial[0], initial[30] = FRAME, RETURN
+        if carrier:
+            initial[1] = 0  # File-backed exec follows the real raw carrier's NULL guard.
         for register, value in zip(REGS, initial):
             machine.reg_write(register, value)
         machine.reg_write(R.UC_ARM64_REG_SP, STACK)
@@ -121,17 +141,19 @@ class NativeGateTest(unittest.TestCase):
                     self.assertEqual(uc.reg_read(REGS[0]), 73)
                     clobber()
                 uc.reg_write(R.UC_ARM64_REG_PC, link)
-            elif address == RESUME:
+            elif address == continuation:
                 resumed.extend(uc.reg_read(register) for register in REGS)
                 self.assertEqual(resumed, initial)
                 self.assertEqual(uc.reg_read(R.UC_ARM64_REG_SP), STACK - prologue_bytes)
                 self.assertEqual(uc.reg_read(R.UC_ARM64_REG_NZCV), 0xa0000000)
-                if instruction == 0xa9bf7bfd:  # Original stp x29,x30,[sp,#-16]!.
-                    stored = uc.mem_read(STACK - 16, 16)
+                if source_instruction & 0xffc07fff == 0xa9807bfd:  # Original stp x29,x30,[sp,#-imm]!.
+                    stored = uc.mem_read(STACK - prologue_bytes, 16)
                     self.assertEqual(stored, b''.join(value.to_bytes(8, 'little') for value in initial[29:31]))
                 uc.reg_write(R.UC_ARM64_REG_SP, STACK)  # Rest of the original syscall fixture.
                 uc.reg_write(REGS[0], original_result & MASK)
                 uc.reg_write(R.UC_ARM64_REG_PC, RETURN)
+            elif address == entry + 4 and continuation != entry + 4:
+                self.fail('A relocated B fell through to the original next instruction')
             elif address == RETURN:
                 uc.emu_stop()
 
@@ -185,6 +207,62 @@ class NativeGateTest(unittest.TestCase):
                 self.assertFalse(resumed)
                 self.assertEqual(code[-8:-4], authentication.to_bytes(4, 'little'))
                 self.replay(1, 0, prefix=prefix)
+
+    def test_captured_oem_branch_and_signed_offsets_keep_original_target_and_registers(self):
+        # PJD110: PACIASP at ...5e68, then B 0x17f4bbaf at ...5e6c.
+        # Preserve the original PC-relative destination, including on NULL paths.
+        for instruction, target in ((0x17f4bbaf, 0x800004 - 0x2d1144),
+                                    (0x14001000, 0x804004), (0x17fff000, 0x7fc004)):
+            for argument, path, denied, early in ((None, 0, False, False),
+                                                  (1, 0, False, False),
+                                                  (1, 0x400000, True, False),
+                                                  (1, 0x400000, False, False),
+                                                  (1, 0x400000, False, True)):
+                with self.subTest(instruction=hex(instruction), argument=argument,
+                                  path=path, denied=denied, early=early):
+                    calls, resumed, _ = self.replay(argument, path, denied=denied, early=early,
+                        prefix=0xd503233f, instruction=instruction, entry=0x800004,
+                        continuation=target)
+                    self.assertEqual(bool(resumed), not early)
+                    self.assertEqual(calls, [] if argument is not None and path == 0 else
+                                     [ENTER] if denied else [ENTER, PAYLOAD, LEAVE])
+
+    def test_branch_relocation_failures_leave_no_publishable_output(self):
+        for entry, instruction in ((0, 0x17ffffff), (MASK - 7, 0x14000002),
+                                   (0x800000, 0x14000000 | 0x1ffffff),
+                                   (0x800002, 0x14000001)):
+            for argument in (None, 1):
+                with self.subTest(entry=hex(entry), instruction=hex(instruction), argument=argument):
+                    error, written, _ = self.build_result(argument, instruction=instruction, entry=entry)
+                    self.assertEqual(error, -errno.ERANGE)
+                    self.assertEqual(written, 0)
+
+    def test_captured_kernel_addresses_use_original_branch_pc(self):
+        for entry in (0xffffffed722b5e6c, 0xffffffd0118b5e6c):
+            base = entry - 0x10000
+            for argument in (None, 1):
+                with self.subTest(entry=hex(entry), argument=argument):
+                    error, _, code = self.build_result(argument, prefix=0xd503233f,
+                        instruction=0x17f4bbaf, entry=entry, base=base)
+                    self.assertEqual(error, 0)
+                    targets = []
+                    for offset in range(0, len(code), 4):
+                        word = int.from_bytes(code[offset:offset + 4], 'little')
+                        if word & 0xfc000000 != 0x14000000:
+                            continue
+                        delta = word & 0x3ffffff
+                        if delta & 0x2000000:
+                            delta -= 0x4000000
+                        targets.append(base + offset + 4 * delta)
+                    self.assertEqual(targets, [entry - 0x2d1144] * (1 if argument is None else 2))
+
+    def test_other_pc_relative_instructions_still_report_unsupported(self):
+        for instruction in (0x94000001, 0x54000020, 0xb4000020, 0x36000020,
+                            0x10000000, 0x90000000, 0x58000000):
+            with self.subTest(instruction=hex(instruction)):
+                error, written, _ = self.build_result(None, instruction=instruction)
+                self.assertNotEqual(error, 0)
+                self.assertEqual(written, 0)
 
 
 if __name__ == '__main__':

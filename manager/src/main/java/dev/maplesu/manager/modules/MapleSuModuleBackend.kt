@@ -289,6 +289,7 @@ class MapleSuModuleBackend(
         stderr: (String) -> Unit,
         action: UltraModuleAction =
             if (devRunOnce) UltraModuleAction.DEV_RUN_ONCE else UltraModuleAction.INSTALL,
+        operationId: String? = null,
     ): UltraReceipt {
         try {
             val failures = LinkedHashMap<String, String>()
@@ -307,6 +308,7 @@ class MapleSuModuleBackend(
                 manifestVersion = report.properties["version"],
                 devRunOnce = devRunOnce,
                 action = action,
+                operationId = operationId,
             ),
             stdout = stdout,
             stderr = stderr,
@@ -401,6 +403,50 @@ class MapleSuModuleBackend(
      * the host list. Cancelling a manager request is not the same as revoking module effect, so
      * this completes matching catalog cleanup without replaying a native mutation.
      */
+    /** Observe this journaled mutation only; never submit set-enabled or uninstall again. */
+    fun reconcileOperation(operationId: String, current: () -> Boolean = { true }): UltraReceipt? {
+        if (!current()) return null
+        val entry = operations.operationEntry(operationId) ?: return null
+        val original = journalInstallReceipt(entry)
+        if (original.outcome != UltraOutcome.NEEDS_RECONCILIATION) return original
+        val id = original.moduleId ?: return original
+        val completed = when (original.operation) {
+            "set_module_enabled" -> {
+                val native = NativeReceipt.parse(original.raw) ?: return original
+                if (native.operation != original.operation || !native.succeeded && !native.operationCompleted) return original
+                val desired = original.data?.opt("requestedEnabled") as? Boolean ?: return original
+                if (!current()) return original
+                val read = host.moduleControl(id)
+                if (!read.succeeded || read.string("id32") != id || read.bool("enabled") != desired ||
+                    read.data?.opt("needsReboot") !is Boolean) return original
+                val reboot = read.bool("needsReboot") == true
+                original.copy(phase = UltraPhase.BUSINESS_PROBED,
+                    outcome = if (reboot) UltraOutcome.PENDING_REBOOT else UltraOutcome.COMPLETED,
+                    needsReboot = reboot, data = JSONObject(original.data.toString()).put("controlReadback", read.raw))
+            }
+            "uninstall_module" -> {
+                val present = verifiedModules(host.moduleList()).map { it.id32 }.toSet()
+                if (!current()) return original
+                if (settleUninstalls(listOf(entry), present, LinkedHashMap()).isEmpty()) return original
+                original.copy(outcome = UltraOutcome.COMPLETED)
+            }
+            else -> return original
+        }
+        if (!current()) return original
+        operations.appendDurably(completed).getOrThrow()
+        return completed
+    }
+
+    fun reconcileInstall(operationId: String, packageSha256: String): UltraReceipt? {
+        val entry = operations.installEntry(operationId, packageSha256) ?: return null
+        if (!entry.optBoolean("reconciled", false)) {
+            // Only a private, known host commit may finish its catalog record. Unknown
+            // installs are observed, never inferred from module-list presence or replayed.
+            settleCommittedInstalls(listOf(entry), LinkedHashMap())
+        }
+        return operations.installEntry(operationId, packageSha256)?.let(::journalInstallReceipt)
+    }
+
     fun reconcile(): UltraReceipt {
         val operationId = UUID.randomUUID().toString()
         val pending = try {
@@ -611,6 +657,20 @@ internal class UltraOperationLog(private val file: File) {
         appendText(receipt.toJson().put("loggedAtMillis", System.currentTimeMillis())
             .put("token", token ?: JSONObject.NULL).toString())
 
+    fun operationEntry(operationId: String): JSONObject? = synchronized(ioLock) {
+        require(operationId.matches(Regex("[0-9a-fA-F-]{36}"))) { "MODULE_OPERATION_ID_INVALID" }
+        latestEntries(operationId)[operationId]
+    }
+
+    fun installEntry(operationId: String, packageSha256: String): JSONObject? = synchronized(ioLock) {
+        require(operationId.matches(Regex("[0-9a-fA-F-]{36}"))) { "MODULE_OPERATION_ID_INVALID" }
+        require(packageSha256.matches(Regex("[0-9a-f]{64}"))) { "MODULE_PACKAGE_DIGEST_INVALID" }
+        latestEntries()[operationId]?.also { entry ->
+            check(entry.optString("operation") in setOf("install_module", "install_module_dev_run_once") &&
+                entry.optString("packageSha256") == packageSha256) { "MODULE_OPERATION_IDENTITY_CHANGED" }
+        }
+    }
+
     fun pending(): List<JSONObject> = synchronized(ioLock) {
         val terminal = setOf(
             UltraOutcome.COMPLETED.name,
@@ -712,4 +772,32 @@ internal class UltraOperationLog(private val file: File) {
             }
         }
     }
+}
+
+/** The native result is preserved even after local catalog cleanup. */
+internal fun journalInstallReceipt(entry: JSONObject): UltraReceipt {
+    fun field(name: String) = entry.optString(name).takeUnless { it.isBlank() || it == "null" }
+    val operation = entry.getString("operation")
+    val native = NativeReceipt.parse(field("rawReceipt"))
+    val phase = UltraPhase.valueOf(entry.getString("phase"))
+    val outcome = UltraOutcome.valueOf(entry.getString("outcome"))
+    val confirmed = native?.let { confirmedUltraModuleInstall(it, operation) } == true
+    val reconciled = entry.optBoolean("reconciled", false) && confirmed &&
+        phase == UltraPhase.HOST_COMMITTED_CATALOG_PENDING
+    return UltraReceipt(
+        operationId = entry.getString("operationId"), backend = entry.getString("backend"), operation = operation,
+        phase = if (reconciled) UltraPhase.CATALOG_COMMITTED else phase,
+        outcome = if (reconciled) {
+            if (entry.optBoolean("needsReboot")) UltraOutcome.PENDING_REBOOT else UltraOutcome.COMPLETED
+        } else outcome,
+        sdkError = entry.getString("sdkError"), sdkErrorCode = entry.getInt("sdkErrorCode"),
+        moduleId = field("moduleId"), packageSha256 = field("packageSha256"), sdkVersion = field("sdkVersion"),
+        environmentVersion = field("environmentVersion"),
+        environmentGeneration = if (entry.isNull("environmentGeneration")) null else entry.getInt("environmentGeneration"),
+        requestedVersion = field("requestedVersion"), installedVersion = field("installedVersion"),
+        activeVersion = field("activeVersion"), needsReboot = entry.optBoolean("needsReboot"),
+        cleanupOutcome = if (reconciled) "catalog_committed" else field("cleanupOutcome"),
+        reason = field("reason"), data = entry.optJSONObject("data"), raw = field("rawReceipt"),
+        unknowns = entry.optJSONObject("unknowns")?.let { json -> json.keys().asSequence().associateWith { json.getString(it) } }.orEmpty(),
+    )
 }

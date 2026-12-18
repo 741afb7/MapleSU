@@ -239,4 +239,29 @@ class ModuleWebUiOrchestrationTest {
         assertNotEquals(WebUiPageLifecycle.PAGE_CLOSED, WebUiPageLifecycle.SERVICE_EXIT)
         assertNotEquals(WebUiPageLifecycle.PAGE_CLOSED, WebUiPageLifecycle.APP_PROCESS_EXIT)
     }
+    @Test fun overlappingNewRevisionOwnerAndActivationUseTheirOwnOpenCallbacks() = runBlocking {
+        for (change in 0..2) {
+            val flights = SingleFlight<String, WebUiOpenResult>()
+            val activation = Any()
+            val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val pages = mutableListOf<String>()
+            val old = WebUiOpenCoordinator(SdkOpenRunner {
+                entered.complete(Unit); release.await(); SdkOpenOutcome(ok = true, port = 32431, sdkError = "OK", pageOpener = WebUiPageOpener.MAPLESU, moduleDir = "/data/old")
+            }, HttpReadyProbe { HttpReadyResult.readyAt(it) }, permitGate(), flights = flights,
+                pageOpen = { pages += "old"; null }, flightScope = WebUiFlightScope(activation, 1, "owner-a"))
+            val newer = WebUiOpenCoordinator(SdkOpenRunner {
+                SdkOpenOutcome(ok = true, port = 32432, sdkError = "OK", pageOpener = WebUiPageOpener.MAPLESU, moduleDir = "/data/new")
+            }, HttpReadyProbe { HttpReadyResult.readyAt(it) }, permitGate(), flights = flights,
+                pageOpen = { pages += "new"; null }, flightScope = WebUiFlightScope(
+                    if (change == 0) Any() else activation, if (change == 1) 2 else 1, if (change == 2) "owner-b" else "owner-a"))
+            val first = async { old.open(ultraSpec("same-module")) }
+            entered.await()
+            val current = newer.open(ultraSpec("same-module"))
+            assertEquals(32432, current.port)
+            assertEquals(listOf("new"), pages)
+            release.complete(Unit)
+            assertNotEquals(first.await().operationId, current.operationId)
+        }
+    }
 }

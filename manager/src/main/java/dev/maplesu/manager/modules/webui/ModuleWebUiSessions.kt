@@ -6,6 +6,14 @@ internal object ModuleWebUiSessions {
     private data class Subscription(val moduleId: String, val owner: OwnerScope?, val onRetired: () -> Unit)
     private val lock = Any()
     private val revisions = HashMap<String, Long>()
+    private val installations = HashMap<String, Long>()
+
+    /** Request lifetime only: starting a replacement does not claim that it committed. */
+    fun beginInstallation(moduleId: String) = synchronized(lock) {
+        installations[moduleId] = (installations[moduleId] ?: 0L) + 1L
+    }
+
+    fun installationRevision(moduleId: String): Long = synchronized(lock) { installations[moduleId] ?: 0L }
     private val listeners = HashMap<String, LinkedHashMap<Any, Subscription>>()
     private val ownerListeners = HashMap<OwnerScope, LinkedHashMap<Any, Subscription>>()
     private var observedOwner: OwnerScope? = null

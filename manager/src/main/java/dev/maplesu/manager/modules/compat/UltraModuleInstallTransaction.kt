@@ -48,6 +48,7 @@ data class UltraModuleInstallRequest(
     val manifestVersion: String?,
     val devRunOnce: Boolean,
     val action: UltraModuleAction,
+    val operationId: String? = null,
 )
 
 /**
@@ -188,7 +189,7 @@ class UltraModuleInstallTransaction(
         stdout: (String) -> Unit,
         stderr: (String) -> Unit,
     ): UltraReceipt {
-        val operationId = newOperationId()
+        val operationId = request.operationId ?: newOperationId()
         val operation = if (request.devRunOnce) "install_module_dev_run_once" else "install_module"
         val identity = request.identity
 

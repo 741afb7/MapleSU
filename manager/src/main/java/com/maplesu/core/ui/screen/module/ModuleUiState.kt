@@ -73,6 +73,7 @@ data class ModuleUiState(
     val moduleList: List<Module> = emptyList(),
     /** In-flight device operations; KSU removal intent is shown immediately in all lists. */
     val pendingModuleIds: Set<String> = emptySet(),
+    internal val operationReceipts: Map<String, dev.maplesu.manager.modules.ModuleMutationResult> = emptyMap(),
     internal val removalChanges: Map<String, ModuleRemovalChange> = emptyMap(),
     internal val toggleChanges: Map<String, ModuleToggleChange> = emptyMap(),
     val updateInfo: Map<String, ModuleUpdateInfo> = emptyMap(),
@@ -149,6 +150,7 @@ internal fun ModuleUiState.withModuleLoadResult(result: Result<List<Module>>): M
 
 /** Rows and update hints belong to one repository read identity, never to its successor. */
 internal fun ModuleUiState.withModuleReadContextReset(): ModuleUiState = copy(
+    operationReceipts = emptyMap(),
     modules = emptyList(),
     moduleList = emptyList(),
     searchResults = emptyList(),

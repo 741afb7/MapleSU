@@ -5,16 +5,253 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      ui_regression_test:
+        description: 'Run the focused Manager operation presentation and continuation regressions'
+        type: boolean
+        default: false
+      native_cleanup_test:
+        description: 'Run the focused native SU cleanup regression'
+        type: boolean
+        default: false
+      native_kmis:
+        description: 'Optional JSON array of Ultra native KMI families to rebuild'
+        type: string
+        default: ''
+      native_source_run:
+        description: 'Completed six-family Ultra native run to aggregate and build raw consumers'
+        type: string
+        default: ''
+      native_publication_run:
+        description: 'Completed raw publication run to package the next native input archive'
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.ui_regression_test && '-ui' || '' }}
   cancel-in-progress: true
 
 jobs:
+  ui:
+    if: github.event_name == 'workflow_dispatch' && inputs.ui_regression_test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore pinned Manager build inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;37.0.0'
+          asset=$(jq -er .asset .github/release-inputs.json)
+          gh release download "$(jq -er .tag .github/release-inputs.json)" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP"
+          python3 tools/restore_release_inputs.py --archive "$RUNNER_TEMP/$asset" --github-env "$GITHUB_ENV"
+      - name: Test actual Manager operation presentation and lifecycle
+        env:
+          MAPLESU_PYTHON: python3
+        run: |
+          bash gradlew :manager:testDebugUnitTest --dependency-verification strict \
+            --no-build-cache --no-configuration-cache --max-workers=2 --console=plain \
+            --tests 'com.maplesu.core.ui.screen.flash.*' \
+            --tests com.maplesu.core.ui.util.OperationErrorTextTest \
+            --tests com.maplesu.core.ui.component.OperationErrorsTest \
+            --tests dev.maplesu.manager.runtime.BoundedPageReadTest \
+            --tests com.maplesu.core.ui.screen.module.ModuleToggleStateTest \
+            --tests com.maplesu.core.ui.screen.module.ModuleRemovalStateTest \
+            --tests com.maplesu.core.ui.screen.module.ModuleOperationScopeTest \
+            --tests com.maplesu.core.ui.screen.module.FlashRecoveryActionContractTest \
+            --tests 'com.maplesu.core.ui.screen.settings.UltraEnvironmentPanel*' \
+            --tests dev.maplesu.manager.runtime.authorization.SuperuserEnabledOperationTest \
+            --tests dev.maplesu.manager.runtime.authorization.SuperuserSnapshotDetailedTest \
+            --tests dev.maplesu.manager.modules.compat.UltraModuleInstallCompletionTest \
+            --tests dev.maplesu.manager.modules.ModuleMutationFlowTest \
+            --tests dev.maplesu.manager.modules.ModuleInstallObservationTest \
+            --tests dev.maplesu.manager.modules.ModuleOperationWiringTest \
+            --tests dev.maplesu.manager.modules.webui.ModuleWebUiOrchestrationTest \
+            --tests dev.maplesu.manager.workmode.backend.KsuBackendRegistryTest \
+            --tests dev.maplesu.manager.ksu.KsuSettingsFeatureOutputTest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: manager-ui-junit-${{ github.sha }}-${{ github.run_attempt }}
+          path: manager/build/test-results/testDebugUnitTest/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 7
+  cleanup:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_cleanup_test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Fault-inject partial SU publication and asynchronous cleanup
+        run: python .github/scripts/test_su_cleanup.py --out .build/su-cleanup
+      - name: Verify release acceptance and retained-input failure boundaries
+        run: python -m unittest discover -s tools/tests -p test_release_acceptance.py -v
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: su-cleanup-${{ github.sha }}
+          path: .build/su-cleanup
+          if-no-files-found: error
+  ultra-package:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_publication_run != ''
+    runs-on: ubuntu-latest
+    env:
+      GRADLE_USER_HOME: ${{ github.workspace }}/.build/native-host-dependencies
+      NATIVE_PUBLICATION_RUN: ${{ inputs.native_publication_run }}
+      GH_TOKEN: ${{ github.token }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare full boot regression dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-system-arm
+          python -m pip install -r requirements-native.txt
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;37.0.0'
+          python tools/prepare_host_dependencies.py
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: ultra-native-publication-*
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.native_publication_run }}
+          path: ${{ runner.temp }}/native-publication
+          merge-multiple: true
+      - name: Restore exact native publication and inherited userspace inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tar -xzf "$RUNNER_TEMP/native-publication/ultra-native-publication.tar.gz"
+          gh release download "$(jq -er .tag .github/release-inputs.json)" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$(jq -er .asset .github/release-inputs.json)" --dir "$RUNNER_TEMP"
+          python .github/scripts/package_ultra_native_inputs.py \
+            --base "$RUNNER_TEMP/$(jq -er .asset .github/release-inputs.json)" --revision 47
+      - name: Verify final Carrier, boot builder and byte-exact recovery
+        run: python .github/scripts/verify_native_delivery.py
+      - name: Recheck SU publication cleanup against final source
+        run: python .github/scripts/test_su_cleanup.py --out .build/su-cleanup
+      - name: Accept the exact delivered native archive
+        run: python .github/scripts/accept_ultra_native_inputs.py
+      - name: Preserve full boot regression receipts
+        if: always()
+        run: |
+          if [ -d .build/native-delivery-regression ]; then
+            mkdir -p .build/native-input-package
+            tar -czf .build/native-input-package/full-boot-regression.tar.gz .build/native-delivery-regression
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ultra-native-manager-inputs-${{ github.sha }}
+          path: .build/native-input-package/*
+          if-no-files-found: error
+          retention-days: 14
+  ultra-raw:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_source_run != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Install native analysis dependencies
+        run: python -m pip install -r requirements-native.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: ultra-native-*
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.native_source_run }}
+          path: .build/native-components-incoming
+      - name: Build all raw consumers and the OEM workqueue candidate
+        env:
+          NATIVE_SOURCE_RUN: ${{ inputs.native_source_run }}
+        run: python .github/scripts/ultra_native_cloud.py --raw-from .build/native-components-incoming
+      - name: Preserve native publication and original build receipts
+        if: always()
+        run: |
+          tar -czf "$RUNNER_TEMP/ultra-native-publication.tar.gz" .build/ultra-native-cloud
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ultra-native-publication-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ultra-native-publication.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+  ultra-native:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_kmis != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        kmi: ${{ fromJSON(inputs.native_kmis) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Prepare source build dependencies
+        run: |
+          python -m pip install -r requirements-native.txt
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;26.1.10909125' 'cmake;3.22.1'
+      - name: Build the shared first-stage handoff from source
+        run: |
+          python runtime/ultra/boot/ultra-init/build.py --ndk "$ANDROID_HOME/ndk/26.1.10909125" \
+            --cmake "$ANDROID_HOME/cmake/3.22.1/bin/cmake" --ninja "$ANDROID_HOME/cmake/3.22.1/bin/ninja" \
+            --build-dir .build/ultra-native-cloud/handoff
+      - name: Compile and package the current native KMI component
+        run: python .github/scripts/ultra_native_cloud.py --family '${{ matrix.kmi }}'
+      - name: Preserve native objects and original receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ultra-native-${{ matrix.kmi }}-${{ github.sha }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
+          include-hidden-files: true
+          path: |
+            .build/ultra-native-cloud/${{ matrix.kmi }}.tar.gz
+            .build/ultra-native-cloud/CURRENT-SOURCE-SELECTION.json
+            .build/ultra-native-cloud/PYTHON-DEPENDENCY.json
+            .build/ultra-native-cloud/handoff/ULTRA-INIT-BUILD.json
+            .build/ultra-native-cloud/handoff/maplesu-ultra-init
   host:
+    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test
     strategy:
       fail-fast: false
       matrix:
@@ -54,6 +291,9 @@ jobs:
           python scripts/tests/test-module-permission-bits.py --shell /bin/mksh
       - name: Install native test dependencies
         run: python -m pip install -r requirements-native.txt
+      - name: Execute native SU gates with captured OEM branch veneers
+        if: runner.os == 'Linux'
+        run: python runtime/ultra/identity/kernel/tests/test_su_gate_null_path.py -v
       - name: Prepare pinned host JVM dependencies
         shell: bash
         env:
@@ -63,6 +303,9 @@ jobs:
           printf 'GRADLE_USER_HOME=%s\n' "$GRADLE_USER_HOME" >> "$GITHUB_ENV"
       - name: Verify module boot foreground lifecycle
         run: python manager/src/test/resources/module-foreground-jvm/run.py --out "${{ runner.temp }}/module-foreground"
+      - name: Verify patched raw carrier and native SU gate together
+        if: runner.os == 'Linux'
+        run: python scripts/tests/test-su-gate-carrier-chain.py --compiler /usr/bin/g++ --out "${{ runner.temp }}/su-gate-carrier-chain"
       - name: Verify installer preparation errors and flash feedback
         run: python scripts/tests/test-installer-prepare-feedback.py --out "${{ runner.temp }}/installer-prepare-feedback"
       - name: Verify direct-install source preference and current-slot fallback
@@ -167,6 +410,7 @@ jobs:
         run: python -m unittest discover -s tools/tests -p "test_build_su_jni_shim.py" -v
 
   sdk:
+    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

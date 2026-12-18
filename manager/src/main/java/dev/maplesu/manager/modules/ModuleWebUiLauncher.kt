@@ -161,17 +161,21 @@ object ModuleWebUiLauncher {
         val coordinator = WebUiOpenCoordinator(
             sdkOpen = SdkOpenRunner { target ->
                 openContext.ensureActive()
-                if (ModeRuntime.activation !== activation) SdkOpenOutcome(false, errorCode = "SDK_CREDENTIAL_SCOPE_CHANGED")
+                if (ModeRuntime.activation !== activation || ModuleWebUiSessions.revision(sessionId) != sessionRevision ||
+                    ownerScope != null && UltraEnvironmentProbe.webUiOwnerScope(app) != ownerScope)
+                    SdkOpenOutcome(false, errorCode = "SDK_CREDENTIAL_SCOPE_CHANGED")
                 else (sdkOpenRunner ?: defaultSdkOpenRunner(app)).open(target)
             },
             probe = httpReadyProbe ?: defaultHttpReadyProbe(probeBudgetMillis, probeIntervalMillis),
             gate = compatibilityCheck ?: defaultCompatibilityCheck(),
             onStage = { event -> recordStage(sink, event) },
             flights = openFlights,
+            flightScope = dev.maplesu.manager.modules.webui.WebUiFlightScope(activation, sessionRevision, ownerScope),
             pageOpen = { ready ->
                 val url = ModuleWebUiPlan.loopbackUrl(ready.port)
                 val currentOwner = UltraEnvironmentProbe.webUiOwnerScope(app)
-                if (ModeRuntime.activation !== activation || (ownerScope != null && currentOwner != ownerScope)) {
+                if (ModeRuntime.activation !== activation || ModuleWebUiSessions.revision(sessionId) != sessionRevision ||
+                    (ownerScope != null && currentOwner != ownerScope)) {
                     fail(WebUiFailureReason.SDK_REJECTED, "SDK_CREDENTIAL_SCOPE_CHANGED")
                 } else if (url == null) fail(WebUiFailureReason.PORT_MISSING, "port=${ready.port}")
                 else launch(app, url, id32, moduleName, route, ready.moduleDir, moduleInfoJson, sessionRevision, currentOwner)

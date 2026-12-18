@@ -5,6 +5,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OperationErrorTextTest {
+    @Test fun normalStatesAndBuildIdentityAreNotGuessedToBeErrors() {
+        assertEquals("SDK_BUILD_ID=maplesu-test-123", OperationErrorText.localize("SDK_BUILD_ID=maplesu-test-123"))
+        assertTrue(OperationErrorText.description("REBOOT_REQUIRED").contains("重启"))
+        assertFalse(OperationErrorText.description("REBOOT_REQUIRED").contains("缺少"))
+        assertTrue(OperationErrorText.description("BOOT_IMAGE_VERIFIED").contains("验证"))
+        assertEquals("TRACE_OBJECT_NAME", OperationErrorText.localize("TRACE_OBJECT_NAME"))
+    }
+
+    @Test fun ordinaryTimeoutAndRetryDoNotInventASubmittedTask() {
+        assertFalse(OperationErrorText.description("ETIMEDOUT").contains("原任务"))
+        assertFalse(OperationErrorText.description("EAGAIN").contains("原任务"))
+    }
+
     @Test fun sdkUpgradeFailureNamesPreparationAndNeverMeansPendingOrSuccess() {
         val code = "SDK_UPGRADE_FAILED"
         assertEquals("SDK 工作环境准备失败", OperationErrorText.description(code))
@@ -143,7 +156,7 @@ class OperationErrorTextTest {
             assertFalse(text, text.contains("未安装"))
         }
         assertTrue(OperationErrorText.localize("errno=115").contains("等待原任务回执"))
-        assertTrue(OperationErrorText.description("ETIMEDOUT").contains("原任务回执"))
+        assertEquals("操作等待超时", OperationErrorText.description("ETIMEDOUT"))
         assertTrue(OperationErrorText.description("SDK_CREDENTIAL_SCOPE_CHANGED").contains("会话已变更"))
     }
 
@@ -195,6 +208,14 @@ class OperationErrorTextTest {
             val label = OperationErrorText.description(name)
             assertFalse(name, label.contains("具体原因请查看日志"))
             assertEquals(name, "errno=$number（$label）", OperationErrorText.localize("errno=$number"))
+        }
+    }
+    @Test fun everyWebUiFailureHasAnExactChineseReasonAndKeepsItsRawCode() {
+        dev.maplesu.manager.modules.webui.WebUiFailureReason.entries.forEach { reason ->
+            val label = OperationErrorText.description(reason.code)
+            assertFalse(reason.code, label.contains("具体原因请查看日志"))
+            assertTrue(reason.code, label.any { it in '\u4e00'..'\u9fff' })
+            assertTrue(OperationErrorText.localize(reason.code).contains("原始码：${reason.code}"))
         }
     }
 }
