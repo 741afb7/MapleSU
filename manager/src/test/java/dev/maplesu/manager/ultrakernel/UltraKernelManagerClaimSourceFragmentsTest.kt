@@ -56,7 +56,7 @@ class UltraKernelManagerClaimSourceFragmentsTest {
             sourceSupport = if (compressed) UltraKernelManagerClaimPayload.SourceSupport(
                 0, 0, 5, 96, 56, 88, 24, 4, 56, 52, 8) else null)
 
-    @Test fun denseTextPlacesActualSupportAcrossPermanentCavesAndReservesAdaptersFirst() {
+    @Test fun denseTextPlacesSupportAcrossPermanentCavesAndReservesAdaptersFirst() {
         val image = kernel(4).apply {
             fill(0x55, 1028, 17412)
             repeat(10) { fill(0, 1028 + it * 1400, 2228 + it * 1400) }

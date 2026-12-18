@@ -39,7 +39,8 @@ def main():
     subprocess.run([java, '-Xmx768m', '-cp', os.pathsep.join([str(compiler), str(coroutines), cp]),
                     'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', *product.JVM_FLAGS,
                     '-Xfriend-paths=' + str(host), '-classpath', cp, '-d', str(jar),
-                    str(Path(__file__).with_name('FragmentedSupportTest.kt'))], check=True)
+                    str(Path(__file__).with_name('FragmentedSupportTest.kt')),
+                    str(Path(__file__).with_name('RawBootRecoveryTest.kt'))], check=True)
     subprocess.run([java, '-Xmx768m', '-cp', str(jar) + os.pathsep + cp,
                     'dev.maplesu.manager.ultrakernel.FragmentedSupportTestKt',
                     'manager/src/main/assets', str(out / 'fragment-tests')], check=True)
@@ -56,6 +57,10 @@ def main():
                    inputSha256=BOOT_SHA, inputUnchanged=hashlib.sha256(boot.read_bytes()).hexdigest() == BOOT_SHA,
                    productionGenerator=True, usesResidentKo=False, deviceExecuted=False)
     (out / 'RECEIPT.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    if result.returncode == 0:
+        subprocess.run([java, '-Xmx1400m', '-cp', str(jar) + os.pathsep + cp,
+                        'dev.maplesu.manager.ultrakernel.RawBootRecoveryTestKt', str(boot),
+                        str(out / 'candidate-boot.img'), 'manager/src/main/assets', str(out / 'recovery-check')], check=True)
     boot.unlink()
     print(result.stdout + result.stderr)
     return result.returncode

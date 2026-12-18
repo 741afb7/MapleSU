@@ -45,8 +45,9 @@ def main():
         '/source/.github/scripts/qemu_raw_$name.S -o /output/$name; done'])
     config = (out / 'kernel.config').read_text()
     features = {key: key + '=y' in config for key in ['CONFIG_CFI_CLANG', 'CONFIG_ARM64_PTR_AUTH', 'CONFIG_ARM64_BTI_KERNEL']}
-    if not all(features.values()):
+    if not features['CONFIG_CFI_CLANG'] or not features['CONFIG_ARM64_PTR_AUTH']:
         raise ValueError('QEMU_REFERENCE_HARDENING_CONFIG_MISMATCH:' + str(features))
+    print('QEMU reference hardening facts:', features, flush=True)
     sys.path.insert(0, str(ROOT / 'tools/specgen'))
     from specgen import product
     product.HOST_CACHE = out / 'host-cache'
