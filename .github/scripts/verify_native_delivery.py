@@ -29,7 +29,7 @@ def main():
     spec = importlib.util.spec_from_file_location('native_cloud', Path(__file__).with_name('ultra_native_cloud.py'))
     cloud = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cloud)
-    family = 'android14-6.1'
+    family = 'android16-6.12'
     image = 'ghcr.io/ylarod/ddk-min@sha256:' + cloud.IMAGES[family]
     run('pull', ['docker', 'pull', image])
     run('reference-image', ['docker', 'run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}',
