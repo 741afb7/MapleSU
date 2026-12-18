@@ -14,7 +14,21 @@ _start:
     mov x8, #56
     svc #0
     tbnz x0, #63, poweroff
-    adr x1, empty
+    mov x19, x0
+    mov x0, #-100
+    adr x1, parameter_path
+    mov x2, #0
+    mov x3, #0
+    mov x8, #56
+    svc #0
+    tbnz x0, #63, module_failed
+    adr x1, parameters
+    mov x2, #63
+    mov x8, #63
+    svc #0
+    tbnz x0, #63, module_failed
+    mov x0, x19
+    adr x1, parameters
     mov x2, #0
     mov x8, #273
     svc #0
@@ -47,11 +61,16 @@ message:
 message_end:
 bridge_path:
     .asciz "/bridge.ko"
-empty:
-    .asciz ""
+parameter_path:
+    .asciz "/parameters"
 module_ok:
     .ascii "MAPLESU_QEMU_MODULE_LOADED\n"
 module_ok_end:
 module_error:
     .ascii "MAPLESU_QEMU_MODULE_FAILED\n"
 module_error_end:
+
+.bss
+.balign 16
+parameters:
+    .skip 64

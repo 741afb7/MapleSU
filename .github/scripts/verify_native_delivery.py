@@ -92,7 +92,7 @@ def main():
     member('TRAILER!!!', 0)
     packed_ramdisk = (OUT / 'flow/candidate.ramdisk').read_bytes()
     ramdisk = gzip.decompress(packed_ramdisk) if packed_ramdisk.startswith(b'\x1f\x8b') else packed_ramdisk
-    cursor, bridge = 0, None
+    cursor, bridge, deployment = 0, None, None
     while cursor + 110 <= len(ramdisk):
         if ramdisk[cursor:cursor+6] not in (b'070701', b'070702'):
             raise ValueError('Candidate ramdisk CPIO format differs')
@@ -102,10 +102,12 @@ def main():
         start = (cursor + 110 + namesize + 3) & -4
         if name == '.maplesu_ultra/bridge.ko':
             bridge = ramdisk[start:start+length]
+        elif name == '.maplesu_ultra/deployment':
+            deployment = ramdisk[start:start+length]
         cursor = (start + length + 3) & -4
         if name == 'TRAILER!!!':
             break
-    if not bridge or not bridge.startswith(b'\x7fELF'):
+    if not bridge or not bridge.startswith(b'\x7fELF') or not deployment or len(deployment) != 24:
         raise ValueError('Final boot bridge bytes missing')
     initrd = OUT / 'initramfs.cpio.gz'
     initrd.write_bytes(gzip.compress(cpio, mtime=0))
@@ -113,6 +115,7 @@ def main():
     trailer = bytes(cpio).rfind(b'070701')
     del cpio[trailer:]
     member('bridge.ko', 0o100600, bridge)
+    member('parameters', 0o100600, b'deployment_namespace=' + deployment[8:24])
     member('TRAILER!!!', 0)
     patched_initrd.write_bytes(gzip.compress(cpio, mtime=0))
     for name, target in (('stock', OUT / 'reference.Image'), ('patched', OUT / 'flow/candidate.kernel')):
