@@ -221,6 +221,8 @@ def raw_build(incoming):
 
     builder.kernel_environment = hosted_environment
     builder.KERNEL_618_OBJTREE = Path('/opt/ddk/kdir/android17-6.18')
+    # This generation references the pinned DDK ELF, not retired raw-Image preparation inputs.
+    builder.RAW_REFERENCE_INPUTS = []
     inputs = {str(path.relative_to(ROOT)): builder.sha(path)
               for path in builder.current_sources.build_inputs(builder)}
     output = BASE / 'raw'
