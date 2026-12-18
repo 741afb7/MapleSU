@@ -3,6 +3,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -27,6 +28,21 @@ def main():
         raise ValueError('OPPO_BOOT_INPUT_CHANGED')
     boot = out / 'input-boot.img'
     boot.write_bytes(raw)
+    sys.path.insert(0, str(ROOT / 'tools/specgen'))
+    from specgen import product
+    product.HOST_CACHE = out / 'host-cache'
+    java, host, dependencies = product._host_runtime()
+    compiler = product.cached_jar('org.jetbrains.kotlin', 'kotlin-compiler-embeddable', '2.4.20')
+    coroutines = product.cached_jar('org.jetbrains.kotlinx', 'kotlinx-coroutines-core-jvm', '1.11.0')
+    cp = str(host) + os.pathsep + dependencies
+    jar = out / 'fragment-tests.jar'
+    subprocess.run([java, '-Xmx768m', '-cp', os.pathsep.join([str(compiler), str(coroutines), cp]),
+                    'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', *product.JVM_FLAGS,
+                    '-Xfriend-paths=' + str(host), '-classpath', cp, '-d', str(jar),
+                    str(Path(__file__).with_name('FragmentedSupportTest.kt'))], check=True)
+    subprocess.run([java, '-Xmx768m', '-cp', str(jar) + os.pathsep + cp,
+                    'dev.maplesu.manager.ultrakernel.FragmentedSupportTestKt',
+                    'manager/src/main/assets', str(out / 'fragment-tests')], check=True)
     command = [sys.executable, 'tools/specgen/make_spec.py', '--boot', str(boot),
                '--assets', 'manager/src/main/assets', '--out', str(out / 'patch.spec'),
                '--receipt', str(out / 'production.json'), '--patched-kernel', str(out / 'candidate.Image'),

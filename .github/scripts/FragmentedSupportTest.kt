@@ -1,0 +1,51 @@
+package dev.maplesu.manager.ultrakernel
+
+import java.io.File
+import kotlinx.serialization.json.*
+
+fun main(args: Array<String>) {
+    val assets = UltraKernelFileAssets(File(args[0]))
+    val out = File(args[1]).also { check(it.mkdirs()) }
+    var count = 0
+    for (release in listOf("6.1.1", "6.6.1", "6.12.1", "6.18.1")) {
+        val payload = UltraKernelManagerClaimPayload.load(assets, release)
+        val roots = setOfNotNull(0, payload.bootEntryOffset, payload.deploymentBootEntryOffset,
+            payload.sourceSupport?.deploymentSourceBootEntryOffset, payload.retireWorkOffset)
+        for ((name, binary, entries) in listOf(Triple("bootstrap", payload.bootstrap, roots),
+            Triple("materializer", payload.materializer, setOf(0, requireNotNull(payload.sourceSupport).materializerSourceEntryOffset)))) {
+            for (capacity in listOf(1024, 256, 128)) {
+                val before = binary.copyOf()
+                var cursor = 0x100000
+                val placed = UltraKernelFragmentedCode.place(binary, entries) { size ->
+                    (cursor.also { cursor += 0x11000 }) to minOf(size, capacity)
+                }
+                check(binary.contentEquals(before))
+                check(placed.fragments.all { it.bytes.size <= capacity })
+                for (entry in entries) {
+                    check(placed.address(entry) >= 0)
+                    if (entry > 0) {
+                        val prefix = placed.address(entry - 4)
+                        check(placed.address(entry) == prefix + 4)
+                        val fragment = placed.fragments.single { prefix >= it.offset && prefix + 4 <= it.offset + it.bytes.size }
+                        check(fragment.bytes.copyOfRange(prefix - fragment.offset, prefix - fragment.offset + 4)
+                            .contentEquals(binary.copyOfRange(entry - 4, entry)))
+                    }
+                }
+                val stem = "$release-$name-$capacity"
+                File(out, "$stem.original.bin").writeBytes(binary)
+                val image = ByteArray(placed.end)
+                placed.fragments.forEach { it.bytes.copyInto(image, it.offset) }
+                File(out, "$stem.fragmented.bin").writeBytes(image)
+                File(out, "$stem.json").writeText(buildJsonObject {
+                    put("name", name); put("capacity", capacity); put("first", placed.first); put("end", placed.end)
+                    put("entries", buildJsonObject { entries.forEach { put(it.toString(), placed.address(it)) } })
+                    put("fragments", buildJsonArray { placed.fragments.forEach { fragment -> add(buildJsonObject {
+                        put("offset", fragment.offset); put("bytes", fragment.bytes.size)
+                    }) } })
+                }.toString())
+                count++
+            }
+        }
+    }
+    println("PASS fragmented support: $count actual compiled blobs; entries, KCFI prefixes, input bytes")
+}
