@@ -203,3 +203,11 @@
 - raw recipe 本身会在保留 PAC 后把 exec 入口写成 B。原生入口回归必须消费真实 Manager 生成后的镜像，并执行原生 gate → 既有 raw NULL guard → 原始 frame 的续接；只读未修补参考 Image 会漏掉两个生产阶段之间的冲突。基础 recipe、完整 Carrier/SpecGenerator 的 ABI 闭包、最终驻留执行及设备效果分别记录。
 - 先定位故障阶段再推断副作用。create_entries 在 service register 前失败不等于钩子部分发布；MSU-BOOT 的 armed 表示 init rc 交付准备，不证明 SU hook 已写入。原始 tombstone 的内存转储可能保留缺失的 abort 消息，应一并解析；qti-testscripts 的 setexeccon EINVAL、Manager RenderThread 的线程创建 EAGAIN、system_server ANR 和历史 PMIC 重启记录分别记账，不凭全机线程数或历史配置拒绝拼接成单一因果链。
 - 原生 gate 属于冻结 SDK/native 输入，源码及 host 回归通过后须新代重编所有实际消费组件，再打包配套 SDK；沿用旧 resident 或只升级 APK 不交付此修复。线程/重启原因尚缺现场配额或前一 boot 栈时，记录证据缺口，不通过禁用硬件渲染、修改全局线程限额、创建 OEM SELinux 域或吞掉原错误冒充修复。
+
+## 2026-12-18：全云端原生重编与交付闭包
+
+- Docker 的 `--user 0:0` 与 `--cap-drop ALL` 同时使用时，root 并不自动拥有 runner 输出目录的写权限。普通编译使用 runner 的实际 UID/GID；OEM 头文件 overlay 仅在一次性容器内部按其真实写入需要配置权限，工作区和产品目录权限保持原值。保留首次权限失败，不以修复编排代表产品已编译。
+- 新云端入口先核对真实消费者读取的所有路径。跨 job 的模块汇总需恢复原路径上的 DDK 私有头、`.config` 和 `utsrelease.h`，并逐字匹配原严格编译回执；6.18 的 ELF 构建使用同一固定 DDK 的实际 vmlinux，不混入退休 raw-Image 的本机 preparation 路径。通用 bootstrap 和每族 retirement bootstrap 使用的编译器镜像保留至最后一个实际消费者结束。
+- 6.18 的严格 Kbuild 要求导出探针存在前置原型；补真实函数声明，不关闭 `-Wmissing-prototypes` 或跳过 reference 阶段。编排脚本与探针改变分别核对实际选源交集；模块源/工具冻结变化后启动新代，未命中选源的云端编排续编保留独立版本和原回执。
+- 最终原生包验证四族 raw 与 OEM 独立候选的 ELF、压缩元数据、完整 ABI/CFI、模块 route、同代源码与最终输入 ZIP；SDK 用户态库/Helper/backend 若继承，保留原 manifest、SDK build ID、编译来源和全部原字节，不称为本轮 SDK 全量新编译。仅在旧 SDK 的 selected_source 清单出现而未被其实际 TU 消费的内核文件，与实际 SDK 编译输入分别核对。
+- 完整 boot Flow、原图精确恢复和 stock/patched QEMU 启动使用同次编译的组件。基础 recipe/native gate 串联通过不代替最终 Carrier。DDK kernel 缺少连续可用 cave 时保留真实生成错误及输入来源，不靠放宽可执行区、覆盖代码或删除 ABI 校验完成测试。主机 boot 容器、参考 Image、故障机原镜像和设备启动分别记账。
