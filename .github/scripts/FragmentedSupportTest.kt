@@ -52,5 +52,5 @@ fun main(args: Array<String>) {
             }
         }
     }
-    println("PASS fragmented support: $count actual compiled blobs; entries, KCFI prefixes, input bytes")
+    println("PASS fragmented support: $count actual support placements; entries, KCFI prefixes, input bytes")
 }
