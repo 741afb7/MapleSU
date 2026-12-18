@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      native_cleanup_test:
+        description: 'Run the focused native SU cleanup regression'
+        type: boolean
+        default: false
       native_kmis:
         description: 'Optional JSON array of Ultra native KMI families to rebuild'
         type: string
@@ -27,6 +31,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  cleanup:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_cleanup_test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Fault-inject partial SU publication and asynchronous cleanup
+        run: python .github/scripts/test_su_cleanup.py --out .build/su-cleanup
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: su-cleanup-${{ github.sha }}
+          path: .build/su-cleanup
+          if-no-files-found: error
   ultra-package:
     if: github.event_name == 'workflow_dispatch' && inputs.native_publication_run != ''
     runs-on: ubuntu-latest
@@ -163,7 +186,7 @@ jobs:
             .build/ultra-native-cloud/handoff/ULTRA-INIT-BUILD.json
             .build/ultra-native-cloud/handoff/maplesu-ultra-init
   host:
-    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == ''
+    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test
     strategy:
       fail-fast: false
       matrix:
@@ -322,7 +345,7 @@ jobs:
         run: python -m unittest discover -s tools/tests -p "test_build_su_jni_shim.py" -v
 
   sdk:
-    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == ''
+    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
