@@ -57,6 +57,7 @@ interface KsuSettingsFeature {
     fun persistValue(feature: String): Long?
     fun set(feature: String, enabled: Boolean): Boolean
     fun save(): Boolean
+    fun saveReceipt(): KsuShellResult = KsuShellResult(if (save()) 0 else -1, emptyList(), emptyList())
 
     fun readSettings(includeExtras: Boolean): KsuSettingsFeatureRead = KsuSettingsFeatureRead(
         status(KsuFeature.SU_COMPAT), KsuSettingsFeatureRead.features(includeExtras).associateWith(::value),

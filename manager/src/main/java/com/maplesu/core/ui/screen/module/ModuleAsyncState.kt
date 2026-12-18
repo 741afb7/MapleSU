@@ -1,5 +1,6 @@
 package com.maplesu.core.ui.screen.module
 
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -46,5 +47,9 @@ internal class PendingModuleOperations {
         ids = ids - id
     }
 
-    suspend fun <T> execute(action: suspend () -> T): T = execution.withLock { action() }
+    suspend fun <T> execute(current: () -> Boolean = { true }, action: suspend () -> T): T = execution.withLock {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (!current()) throw kotlinx.coroutines.CancellationException("MODULE_OPERATION_SCOPE_CHANGED")
+        action()
+    }
 }

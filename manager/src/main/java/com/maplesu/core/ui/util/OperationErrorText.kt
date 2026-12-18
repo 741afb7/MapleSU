@@ -288,7 +288,7 @@ object OperationErrorText {
         "DENIED" to "本次请求被拒绝", "FAILED" to "操作执行失败",
     )
     private val codes = Regex("(?<![A-Za-z0-9_])(?:SDK_ERROR_-?[0-9]+|[A-Z][A-Z0-9]*(?:_[A-Za-z0-9]+)+|" +
-        errno.values.joinToString("|") + "|PENDING|-19[0-9]{3}|-20000)(?![A-Za-z0-9_])")
+        errno.values.joinToString("|") + "|" + exact.keys.filter { '_' !in it }.joinToString("|", transform = Regex::escape) + "|PENDING|-19[0-9]{3}|-20000)(?![A-Za-z0-9_])")
     private val errnoField = Regex("(?i)\\berrno\\s*[=:]\\s*(-?[0-9]+)\\b")
 
     fun description(code: String): String {

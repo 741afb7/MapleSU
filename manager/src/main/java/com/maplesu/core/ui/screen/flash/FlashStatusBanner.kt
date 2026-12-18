@@ -60,7 +60,7 @@ internal fun FlashStatusBanner(state: FlashUiState, modifier: Modifier = Modifie
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = when {
-                        pending -> MaterialTheme.colorScheme.onSurfaceVariant
+                        pending || state.displayStatus == FlashingStatus.PARTIAL -> MaterialTheme.colorScheme.onSurfaceVariant
                         positive -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.error
                     },
@@ -102,7 +102,7 @@ internal fun FlashStatusBanner(state: FlashUiState, modifier: Modifier = Modifie
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     fontSize = 14.sp,
                     color = when {
-                        pending -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        pending || state.displayStatus == FlashingStatus.PARTIAL -> MiuixTheme.colorScheme.onSurfaceVariantSummary
                         positive -> MiuixTheme.colorScheme.primary
                         else -> MiuixTheme.colorScheme.error
                     },

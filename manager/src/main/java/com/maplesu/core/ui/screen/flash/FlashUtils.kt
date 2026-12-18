@@ -56,6 +56,7 @@ import kotlin.time.Duration.Companion.milliseconds
 enum class FlashingStatus {
     FLASHING,
     WAITING_INPUT,
+    PARTIAL,
     PENDING,
     SUCCESS,
     FAILED
@@ -66,6 +67,10 @@ internal fun UltraOutcome.moduleFlashingStatus(): FlashingStatus = when (this) {
     UltraOutcome.COMPLETED, UltraOutcome.PENDING_REBOOT -> FlashingStatus.SUCCESS
     UltraOutcome.FAILED, UltraOutcome.CONDITION_UNMET -> FlashingStatus.FAILED
 }
+
+internal fun moduleBatchStatus(outcome: UltraOutcome, remaining: Int): FlashingStatus =
+    if (outcome.moduleFlashingStatus() == FlashingStatus.SUCCESS && remaining > 0) FlashingStatus.PARTIAL
+    else outcome.moduleFlashingStatus()
 
 enum class UninstallType(val icon: ImageVector, val title: Int, val message: Int) {
     TEMPORARY(
@@ -187,10 +192,11 @@ suspend fun flashModulesSequentially(
     }
     var needsReboot = false
     var moduleOutcome: UltraOutcome? = null
-    for (uri in uris) {
+    for ((index, uri) in uris.withIndex()) {
         val result = flashModule(uri, onStdout, onStderr, confirmModuleType, action, onModuleOperation)
         if (result.moduleOutcome == UltraOutcome.NEEDS_RECONCILIATION) {
-            return result.copy(showReboot = false)
+            return result.copy(showReboot = false, moduleRemaining = uris.size - index - 1,
+                moduleCompleted = index, modulePreviousReboot = needsReboot)
         }
         needsReboot = needsReboot || result.showReboot
         if (result.code != 0) return result.copy(showReboot = needsReboot)
@@ -298,6 +304,9 @@ fun FlashEffect(
     var moduleOperationId by rememberSaveable(flashIt) { mutableStateOf<String?>(null) }
     var modulePackageSha256 by rememberSaveable(flashIt) { mutableStateOf<String?>(null) }
     var moduleOriginalReceipt by rememberSaveable(flashIt) { mutableStateOf<String?>(null) }
+    var moduleBatchRemaining by rememberSaveable(flashIt) { mutableIntStateOf(0) }
+    var moduleBatchCompleted by rememberSaveable(flashIt) { mutableIntStateOf(0) }
+    var moduleBatchPriorReboot by rememberSaveable(flashIt) { mutableStateOf(false) }
     suspend fun observeOriginalModule() {
         val operationId = moduleOperationId ?: return
         val packageSha256 = modulePackageSha256 ?: return
@@ -318,10 +327,11 @@ fun FlashEffect(
             }
             if (dev.maplesu.manager.workmode.ModeRuntime.activation !== activation || !owner() || !session()) return
             if (receipt != null) {
-                val status = receipt.outcome.moduleFlashingStatus()
+                val status = moduleBatchStatus(receipt.outcome, moduleBatchRemaining)
                 moduleOutcomeName = receipt.outcome.name
                 onFlashingStatusChange(status)
-                onShowRebootChange(status == FlashingStatus.SUCCESS && receipt.needsReboot)
+                onShowRebootChange(status in setOf(FlashingStatus.SUCCESS, FlashingStatus.PARTIAL) &&
+                    (moduleBatchPriorReboot || receipt.needsReboot))
                 val raw = receipt.toJson().toString()
                 if (raw != moduleOriginalReceipt) {
                     logContent.append("\nmoduleContinuation=").append(raw).append('\n')
@@ -329,6 +339,8 @@ fun FlashEffect(
                 }
                 if (status != FlashingStatus.PENDING) {
                     moduleOperationCompleted = true
+                    if (status == FlashingStatus.PARTIAL) logContent.append("\n").append(
+                        ksuApp.getString(R.string.module_batch_partial_detail, moduleBatchCompleted + 1, moduleBatchRemaining)).append('\n')
                     if (status == FlashingStatus.FAILED) {
                         val detail = "code=${receipt.sdkError}; sdkErrorCode=${receipt.sdkErrorCode}\n${receipt.reason.orEmpty()}"
                         com.maplesu.core.ui.component.OperationErrors.report(ksuApp.getString(R.string.module_install), detail)
@@ -344,7 +356,7 @@ fun FlashEffect(
         if (!enabled) return@LaunchedEffect
         if (flashIt is FlashIt.FlashModules && moduleOperationStarted) {
             val restoredOutcome = UltraOutcome.entries.firstOrNull { it.name == moduleOutcomeName }
-            val restoredStatus = restoredOutcome?.moduleFlashingStatus()
+            val restoredStatus = restoredOutcome?.let { moduleBatchStatus(it, moduleBatchRemaining) }
             if (restoredStatus != null) {
                 if (restoredStatus == FlashingStatus.PENDING) onShowRebootChange(false)
                 onFlashingStatusChange(restoredStatus)
@@ -409,6 +421,9 @@ fun FlashEffect(
                 withContext(Dispatchers.Main) {
                     if (flashIt is FlashIt.FlashModules) {
                         moduleOperationCompleted = !pending
+                        moduleBatchRemaining = this@apply.moduleRemaining
+                        moduleBatchCompleted = this@apply.moduleCompleted
+                        moduleBatchPriorReboot = this@apply.modulePreviousReboot
                         moduleOutcomeName = (moduleOutcome ?: if (code == 0) UltraOutcome.COMPLETED else UltraOutcome.FAILED).name
                         moduleReceipt?.let {
                             moduleOriginalReceipt = it.toJson().toString()

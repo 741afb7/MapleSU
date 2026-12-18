@@ -674,6 +674,20 @@ class ModuleViewModel(
         ) { repo.undoUninstallModule(current.id) }
     }
 
+    /** Capture request lifetime at the tap, not after waiting behind another mutation. */
+    private fun moduleOperationScope(module: Module): Pair<() -> Boolean, () -> Boolean> {
+        val activation = ModeRuntime.activation
+        val mode = ModeRuntime.active
+        val owner = if (mode == WorkMode.LITE)
+            dev.maplesu.manager.modules.UltraRootKeyStore.captureOwnerMarker(ksuApp) else ({ true })
+        val session = if (mode == WorkMode.LITE)
+            dev.maplesu.manager.runtime.ultra.UltraSdkSession.captureOwnerMarker(ksuApp) else ({ true })
+        val revision = dev.maplesu.manager.modules.webui.ModuleWebUiSessions.revision(module.id)
+        val lifetime = { ModeRuntime.activation === activation && ModeRuntime.active == mode && owner() && session() }
+        val dispatch = { lifetime() && dev.maplesu.manager.modules.webui.ModuleWebUiSessions.revision(module.id) == revision }
+        return dispatch to lifetime
+    }
+
     private fun setModuleRemoval(module: Module, remove: Boolean) {
         val running = module.id in _uiState.value.removalChanges
         if (!running && !moduleOperations.begin(module.id)) return
@@ -687,11 +701,12 @@ class ModuleViewModel(
         }
         // An undo can replace the desired state while a previous write is still running.
         if (running) return
+        val (dispatchCurrent, lifetimeCurrent) = moduleOperationScope(module)
         viewModelScope.launch {
             try {
                 while (true) {
                     val target = _uiState.value.removalChanges[module.id]?.remove ?: break
-                    val success = moduleOperations.execute {
+                    val success = moduleOperations.execute(dispatchCurrent) {
                         withContext(Dispatchers.IO) {
                             try {
                                 (if (target) repo.uninstallModule(module.id) else repo.undoUninstallModule(module.id)).getOrThrow()
@@ -703,6 +718,7 @@ class ModuleViewModel(
                             }
                         }
                     }
+                    if (!lifetimeCurrent()) return@launch
                     moduleOperationGeneration++
                     _uiState.update { it.withModuleRemovalResult(module.id, target, success) }
                     val latest = _uiState.value.removalChanges[module.id] ?: break
@@ -717,7 +733,10 @@ class ModuleViewModel(
             } finally {
                 moduleOperations.finish(module.id)
                 moduleOperationGeneration++
-                _uiState.update { it.finishModuleRemoval(module.id).copy(pendingModuleIds = moduleOperations.ids) }
+                _uiState.update {
+                    if (lifetimeCurrent()) it.finishModuleRemoval(module.id).copy(pendingModuleIds = moduleOperations.ids)
+                    else it.copy(removalChanges = it.removalChanges - module.id, pendingModuleIds = moduleOperations.ids)
+                }
                 readbackAfterModuleOperations()
             }
         }
@@ -732,6 +751,7 @@ class ModuleViewModel(
         operation: suspend () -> Result<Boolean>,
     ) {
         if (!moduleOperations.begin(module.id)) return
+        val (dispatchCurrent, lifetimeCurrent) = moduleOperationScope(module)
         moduleOperationGeneration++
         // Publish before launching: the very first tap both responds and prevents duplicates.
         _uiState.update {
@@ -750,7 +770,7 @@ class ModuleViewModel(
         viewModelScope.launch {
             var success = false
             try {
-                success = moduleOperations.execute {
+                success = moduleOperations.execute(dispatchCurrent) {
                     withContext(Dispatchers.IO) {
                         try {
                             operation().getOrThrow()
@@ -762,6 +782,7 @@ class ModuleViewModel(
                         }
                     }
                 }
+                if (!lifetimeCurrent()) return@launch
                 if (remove != null) _uiState.update { it.withModuleRemovalResult(module.id, remove, success) }
                 if (remove != null && module.id.startsWith("maplesu:")) moduleOperationReadbackNeeded = true
                 if (!success) {
@@ -774,8 +795,10 @@ class ModuleViewModel(
                 moduleOperations.finish(module.id)
                 moduleOperationGeneration++
                 _uiState.update {
-                    it.finishModuleToggle(module.id, success).finishModuleRemoval(module.id)
+                    if (lifetimeCurrent()) it.finishModuleToggle(module.id, success).finishModuleRemoval(module.id)
                         .copy(pendingModuleIds = moduleOperations.ids)
+                    else it.copy(toggleChanges = it.toggleChanges - module.id, removalChanges = it.removalChanges - module.id,
+                        pendingModuleIds = moduleOperations.ids)
                 }
                 readbackAfterModuleOperations()
             }

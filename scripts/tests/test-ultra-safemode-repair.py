@@ -108,7 +108,7 @@ class UltraEnvironmentPanel(val context: Context, var recoveryAction: UltraEnvir
  var actionFailureDetail: String? = null
  fun runAction(location: String, block: suspend () -> String) { runBlocking { block() } }
  fun readFacts() = Unit
- fun applyFacts(facts: Unit) {}
+ fun applyFacts(facts: Unit): String? = null
 ''' + panel_method + "\n}\n" + confirm + '''
 fun openRecovery(panel: UltraEnvironmentPanel) = rememberFaultRepairAction(panel)()
 fun confirmPendingRecovery() { val action = checkNotNull(pendingConfirmation); pendingConfirmation = null; action() }

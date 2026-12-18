@@ -65,6 +65,7 @@ jobs:
             --tests com.maplesu.core.ui.util.OperationErrorTextTest \
             --tests com.maplesu.core.ui.component.OperationErrorsTest \
             --tests dev.maplesu.manager.runtime.BoundedPageReadTest \
+            --tests com.maplesu.core.ui.screen.module.ModuleOperationScopeTest \
             --tests com.maplesu.core.ui.screen.module.FlashRecoveryActionContractTest \
             --tests 'com.maplesu.core.ui.screen.settings.UltraEnvironmentPanel*' \
             --tests dev.maplesu.manager.runtime.authorization.SuperuserEnabledOperationTest \

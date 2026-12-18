@@ -124,6 +124,13 @@ object SuPathWiring {
 }
 object SuPublication {fun publish(c:Context)=true}
 ''',
+"OwnerMarker.kt":r'''package dev.maplesu.manager.modules
+import android.content.Context
+import dev.maplesu.manager.runtime.authorization.EntryFixture
+object UltraRootKeyStore {
+ fun captureOwnerMarker(c:Context):()->Boolean { val generation=EntryFixture.installGeneration; return { EntryFixture.installGeneration==generation } }
+}
+''',
 "Sdk.kt":r'''package dev.maplesu.manager.runtime.ultra
 import android.content.Context
 import dev.maplesu.manager.runtime.authorization.*
@@ -154,7 +161,9 @@ class UltraRuntimeClient(val scopeId:Int=0) {
  }
 }
 class UltraBootSdkSession(val bootId:String="boot")
+object UltraEnvironmentAutoSetup { fun currentBootId():String?="boot" }
 object UltraSdkSession {
+ fun captureOwnerMarker(c:Context):()->Boolean { val generation=EntryFixture.installGeneration; return { EntryFixture.installGeneration==generation } }
  fun current(c:Context)=if(EntryFixture.bootSession)UltraBootSdkSession()else null
  fun client(c:Context,s:UltraBootSdkSession?)=UltraRuntimeClient(900)
 }
@@ -600,7 +609,7 @@ def main():
     for name, path in (("ManagerAuthorizations.kt", args.manager_source or auth / "ManagerAuthorizations.kt"),
                        ("SuperuserControl.kt", args.control_source or auth / "SuperuserControl.kt")):
         emit(name, read(path))
-    for name in ("ManagerSuProfiles.kt", "ManagerSuperuserPolicy.kt", "DirectPolicy.kt", "RootToolOutcome.kt", "SuperuserMigration.kt"):
+    for name in ("ManagerSuProfiles.kt", "ManagerSuperuserPolicy.kt", "DirectPolicy.kt", "RootToolOutcome.kt", "SuperuserMigration.kt", "SuperuserEnabledOperation.kt"):
         emit(name, read(auth / name))
     identity = emit("ApplicationIdentity.java", read(auth / "ApplicationIdentity.java"))
     profile = read(auth / "SuProfile.kt")

@@ -79,6 +79,7 @@ internal val FlashUiState.outcomeRes: Int?
         FlashingStatus.PENDING -> if (querying) R.string.installer_recovery_querying
             else if (canQuery) R.string.installer_recovery_awaiting_query else R.string.module_install_pending_message
         FlashingStatus.FLASHING -> null
+        FlashingStatus.PARTIAL -> R.string.module_batch_partial_title
         FlashingStatus.WAITING_INPUT -> R.string.work_mode_images_title
         else -> when (outcome) {
             FlashOutcome.ENVIRONMENT_UPDATED -> R.string.ultra_env_update_complete
@@ -96,6 +97,7 @@ internal val FlashUiState.outcomeRes: Int?
 @get:StringRes
 internal val FlashUiState.titleRes: Int
     get() = when (displayStatus) {
+        FlashingStatus.PARTIAL -> R.string.module_batch_partial_title
         FlashingStatus.WAITING_INPUT -> R.string.work_mode_images_title
         FlashingStatus.PENDING -> if (querying) R.string.installer_recovery_querying
             else if (canQuery) R.string.installer_recovery_awaiting_query else R.string.module_install_pending_title

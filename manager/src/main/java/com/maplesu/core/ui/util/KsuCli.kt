@@ -195,6 +195,9 @@ data class FlashResult(
     /** False only when this installation has not called prepare; null retains unknown/other paths. */
     val installationSubmitted: Boolean? = null,
     val moduleReceipt: dev.maplesu.manager.runtime.ultra.UltraReceipt? = null,
+    val moduleRemaining: Int = 0,
+    val moduleCompleted: Int = 0,
+    val modulePreviousReboot: Boolean = false,
 ) {
     constructor(result: Shell.Result, showReboot: Boolean) : this(result.code, result.err.joinToString("\n"), showReboot)
     constructor(result: Shell.Result) : this(result, result.isSuccess)
