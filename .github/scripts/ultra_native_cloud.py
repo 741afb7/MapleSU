@@ -175,7 +175,10 @@ def raw_build(incoming):
         actual = list(command)
         if actual and Path(str(actual[0])).name == 'docker' and 'run' in actual:
             position = actual.index('run') + 1
-            actual[position:position] = ['--user', f'{os.getuid()}:{os.getgid()}']
+            # Only the OEM compiler overlay writes its own ephemeral DDK header.
+            # Standard builds keep the host output owner's UID/GID.
+            actual[position:position] = (['--user', '0:0', '--cap-add', 'DAC_OVERRIDE']
+                if builder.WORK_LAYOUT_VARIANT else ['--user', f'{os.getuid()}:{os.getgid()}'])
             for family, digest in IMAGES.items():
                 actual = [str(value).replace('ghcr.io/ylarod/ddk-min:' + family + '-20260828',
                           'ghcr.io/ylarod/ddk-min@sha256:' + digest) for value in actual]
@@ -195,6 +198,7 @@ def raw_build(incoming):
             f'/opt/ddk/src/{family}/include/linux/fs_struct.h', f'/opt/ddk/kdir/{family}/vmlinux')
 
     builder.kernel_environment = hosted_environment
+    builder.KERNEL_618_OBJTREE = Path('/opt/ddk/kdir/android17-6.18')
     inputs = {str(path.relative_to(ROOT)): builder.sha(path)
               for path in builder.current_sources.build_inputs(builder)}
     output = BASE / 'raw'
