@@ -14,6 +14,7 @@ fun main(args: Array<String>) {
         for ((name, binary, entries) in listOf(Triple("bootstrap", payload.bootstrap, roots),
             Triple("materializer", payload.materializer, setOf(0, requireNotNull(payload.sourceSupport).materializerSourceEntryOffset)))) {
             for (capacity in listOf(1024, 256, 128)) {
+                println("TEST $release $name $capacity entries=$entries")
                 val before = binary.copyOf()
                 var cursor = 0x100000
                 val placed = UltraKernelFragmentedCode.place(binary, entries) { size ->

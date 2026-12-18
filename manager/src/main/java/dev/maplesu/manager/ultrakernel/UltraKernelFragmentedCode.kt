@@ -94,7 +94,7 @@ internal object UltraKernelFragmentedCode {
                 }
                 index++
             }
-            require(selected.isNotEmpty()) { "ULTRA_KERNEL_SUPPORT_FRAGMENT_OBJECT_SIZE" }
+            require(selected.isNotEmpty()) { "ULTRA_KERNEL_SUPPORT_FRAGMENT_OBJECT_SIZE:at=${groups[index].first().start}:need=${groups[index].sumOf { it.outputBytes }}:capacity=$capacity" }
             blocks += Block(offset, capacity, selected)
         }
         fun mapped(old: Int): Int {
