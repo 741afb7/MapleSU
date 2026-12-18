@@ -621,7 +621,8 @@ internal object UltraKernelManagerClaimCarrier {
                 val index = (fitting.minWithOrNull(compareBy<Int> { if (it < textCaves.size) 1 else 0 }
                     .thenBy { free[it][1] - free[it][0] }.thenBy { it })
                     ?: if (split) eligible.filter { free[it][1] > free[it][0] }
-                        .maxWithOrNull(compareBy<Int> { free[it][1] - free[it][0] }.thenBy { it }) else null)
+                        .maxWithOrNull(compareBy<Int> { free[it][1] - free[it][0] }
+                            .thenBy { if (executable) -it else it }) else null)
                     ?: throw UltraKernelGenerateException(UltraKernelGenerateCodes.CAVE_UNAVAILABLE,
                         "MANAGER_CLAIM:need=$size:largest=${eligible.maxOfOrNull { free[it][1] - free[it][0] } ?: 0}" +
                             ":purpose=${if (executable) "executable" else if (bootSource) "boot_source" else "retained_data"}")
