@@ -32,7 +32,12 @@ internal object UltraKernelFragmentedCode {
             if (at < 0 || at % 4 != 0 || at > binary.size - 4) fail()
             if (!code.add(at)) continue
             val w = word(at)
-            if (UltraKernelA64.isAdrp(w) || w and 0x3b000000 == 0x18000000) fail()
+            if (UltraKernelA64.isAdrp(w) || w and 0x3b000000 == 0x18000000 ||
+                w and 0xff000010.toInt() == 0x54000010) fail()
+            // Do not infer fallthrough for unfamiliar authenticated branches or exception returns.
+            if (w and 0xfe000000.toInt() == 0xd6000000.toInt() &&
+                w and 0xfffffc1f.toInt() !in setOf(0xd61f0000.toInt(), 0xd63f0000.toInt(), 0xd65f0000.toInt()) &&
+                w != 0xd65f0bff.toInt() && w != 0xd65f0fff.toInt()) fail()
             when {
                 branch(w) -> {
                     pending.add(at + displacement(w, 26, 0))

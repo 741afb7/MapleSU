@@ -37,7 +37,7 @@ class UltraKernelFragmentedCodeTest {
     }
 
     @Test fun unsupportedLiteralLoadsAndExternalBranchesRemainRealFailures() {
-        for (first in listOf(0x58000000, UltraKernelA64.encodeB(0, 0x10000))) {
+        for (first in listOf(0x58000000, 0xd69f03e0.toInt(), 0x54000010, UltraKernelA64.encodeB(0, 0x10000))) {
             val bytes = ByteArray(8).also { word(it, 0, first); word(it, 4, UltraKernelA64.RET) }
             assertThrows(IllegalStateException::class.java) {
                 UltraKernelFragmentedCode.place(bytes, setOf(0)) { 0x10000 to it }
