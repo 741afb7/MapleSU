@@ -82,13 +82,12 @@ def main():
         sdk = json.loads(products['sdk/SDK-RELEASE.json'])
         sdk_archive = products['sdk/lib/arm64-v8a/libkernel_module_kit_static.a']
         checked(sdk_archive, sdk['archive'])
-        changed_selected_only = []
-        for row in sdk['sourceBuild']['inputs']:
-            path = ROOT / row['path']
-            if path.is_file() and sha(path.read_bytes()) != row['sha256']:
-                if row['roles'] != ['selected_source']:
-                    raise ValueError('Inherited SDK compilation input changed: ' + row['path'])
-                changed_selected_only.append(row['path'])
+        import sys
+        sys.path.insert(0, str(ROOT / 'tools'))
+        from check_retained_sdk_lineage import verify as verify_lineage
+        lineage_path = ROOT / '.github/retained-sdk-lineage.json'
+        changed_selected_only, inherited_input_states = verify_lineage(
+            products['sdk/SDK-RELEASE.json'], load(lineage_path), ROOT)
         products.update(assets)
     out = ROOT / '.build/native-input-package'
     out.mkdir(parents=True, exist_ok=False)
@@ -109,11 +108,14 @@ def main():
                 raise ValueError('Packaged bytes differ: ' + name)
     new_lock = dict(schema=lock['schema'], tag='manager-inputs-5.2.1-r' + args.revision,
                     asset=archive.name, bytes=archive.stat().st_size, sha256=sha(archive.read_bytes()))
-    receipt = dict(passed=True, originalLock=lock, newLock=new_lock,
+    receipt = dict(status='PACKAGED', deliverableAccepted=False, originalLock=lock, newLock=new_lock,
                    freshNativePublication=publication, descriptors=descriptors,
                    inheritedSdkBuildId=sdk['sdkBuildId'], inheritedSdkArchive=sdk['archive'],
                    sdkHelperBackendUnchanged=True, sdkRecompiled=False,
                    changedSelectionOnlyInputs=changed_selected_only,
+                   inheritedCompileLineage=dict(path='.github/retained-sdk-lineage.json',
+                       bytes=lineage_path.stat().st_size, sha256=sha(lineage_path.read_bytes())),
+                   inheritedInputStates=inherited_input_states,
                    inheritedMembers=len(products)-len(assets), freshNativeAssets=len(assets))
     for name, value in (('release-inputs.json', new_lock), ('PACKAGE.json', receipt)):
         (out / name).write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')

@@ -343,6 +343,7 @@ def main():
     parser.add_argument('--build-tools', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--inputs', type=Path)
+    parser.add_argument('--acceptance', type=Path)
     parser.add_argument('--su-shim', type=Path,
                         help='source-built L3 SU JNI shim from the same Gradle build as --apk '
                              '(manager/build/generated/suShimJni/arm64-v8a/libmaplesu_l3_su.so)')
@@ -354,13 +355,17 @@ def main():
         require_newer(GitHub().current(), value)
     else:
         if any(value is None for value in (args.apk, args.build_tools, args.output, args.inputs,
-                                           args.su_shim)):
+                                           args.su_shim, args.acceptance)):
             parser.error('publish requires --apk, --build-tools, --inputs, --su-shim and --output')
+        from check_release_acceptance import verify as verify_acceptance
+        acceptance = verify_acceptance(args.inputs, args.acceptance,
+            json.loads(Path('.github/release-inputs.json').read_bytes()))
         value = json.loads(args.identity.read_text(encoding='utf-8'))
         verify_apk(args.apk, value, args.build_tools)
         closure = verify_packaged_inputs(args.apk, args.inputs, su_shim_reference=args.su_shim)
         args.output.mkdir(parents=True, exist_ok=False)
         write_json(args.output / 'PACKAGED-INPUTS.json', closure)
+        write_json(args.output / 'ACCEPTED-INPUTS.json', acceptance)
         publish(GitHub(), value, args.apk, args.output)
 
 

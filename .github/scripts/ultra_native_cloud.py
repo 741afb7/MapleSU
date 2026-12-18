@@ -276,7 +276,8 @@ def raw_build(incoming):
         raise RuntimeError('OEM workqueue candidate build failed')
     builder.work_layout.publish_variant(builder, variant, assets, inputs)
     save(BASE / 'NATIVE-PUBLICATION.json', dict(passed=True, sourceSelection=identity(selection),
-         manifest=identity(assets / 'manifest.json'), catalog=identity(catalog), commit=os.environ['GITHUB_SHA']))
+         manifest=identity(assets / 'manifest.json'), catalog=identity(catalog), commit=os.environ['GITHUB_SHA'],
+         moduleSourceRun=os.environ['NATIVE_SOURCE_RUN']))
 
 
 def main():

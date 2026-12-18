@@ -44,6 +44,8 @@ jobs:
           python-version: '3.12'
       - name: Fault-inject partial SU publication and asynchronous cleanup
         run: python .github/scripts/test_su_cleanup.py --out .build/su-cleanup
+      - name: Verify release acceptance and retained-input failure boundaries
+        run: python -m unittest discover -s tools/tests -p test_release_acceptance.py -v
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -55,6 +57,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GRADLE_USER_HOME: ${{ github.workspace }}/.build/native-host-dependencies
+      NATIVE_PUBLICATION_RUN: ${{ inputs.native_publication_run }}
+      GH_TOKEN: ${{ github.token }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -92,9 +96,13 @@ jobs:
           gh release download "$(jq -er .tag .github/release-inputs.json)" --repo "$GITHUB_REPOSITORY" \
             --pattern "$(jq -er .asset .github/release-inputs.json)" --dir "$RUNNER_TEMP"
           python .github/scripts/package_ultra_native_inputs.py \
-            --base "$RUNNER_TEMP/$(jq -er .asset .github/release-inputs.json)" --revision 46
+            --base "$RUNNER_TEMP/$(jq -er .asset .github/release-inputs.json)" --revision 47
       - name: Verify final Carrier, boot builder and byte-exact recovery
         run: python .github/scripts/verify_native_delivery.py
+      - name: Recheck SU publication cleanup against final source
+        run: python .github/scripts/test_su_cleanup.py --out .build/su-cleanup
+      - name: Accept the exact delivered native archive
+        run: python .github/scripts/accept_ultra_native_inputs.py
       - name: Preserve full boot regression receipts
         if: always()
         run: |
@@ -132,6 +140,8 @@ jobs:
           run-id: ${{ inputs.native_source_run }}
           path: .build/native-components-incoming
       - name: Build all raw consumers and the OEM workqueue candidate
+        env:
+          NATIVE_SOURCE_RUN: ${{ inputs.native_source_run }}
         run: python .github/scripts/ultra_native_cloud.py --raw-from .build/native-components-incoming
       - name: Preserve native publication and original build receipts
         if: always()
