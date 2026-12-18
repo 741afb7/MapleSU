@@ -257,7 +257,9 @@ class SuperUserViewModel(
         val activation = ModeRuntime.activation
         val request = suStateRevision.incrementAndGet()
         val previous = _uiState.value.suEnabled
-        fun current() = ModeRuntime.active == mode && ModeRuntime.activation === activation &&
+        val owner = dev.maplesu.manager.modules.UltraRootKeyStore.captureOwnerMarker(ksuApp)
+        val session = dev.maplesu.manager.runtime.ultra.UltraSdkSession.captureOwnerMarker(ksuApp)
+        fun current() = ModeRuntime.active == mode && ModeRuntime.activation === activation && owner() && session() &&
             suStateRevision.get() == request
         _uiState.update { it.copy(suEnabled = true) }
         var receipt: dev.maplesu.manager.runtime.authorization.SuperuserControl.Result? = null
@@ -300,7 +302,7 @@ class SuperUserViewModel(
                 enableSuJob = null
                 enableSuActivation = null
             }
-            if (ModeRuntime.activation === activation && receipt?.succeeded == true) refreshSuState()
+            if (ModeRuntime.activation === activation && owner() && session() && receipt?.succeeded == true) refreshSuState()
         }
         job.start()
     }

@@ -415,6 +415,7 @@ class MapleSuModuleBackend(
                 val native = NativeReceipt.parse(original.raw) ?: return original
                 if (native.operation != original.operation || !native.succeeded && !native.operationCompleted) return original
                 val desired = original.data?.opt("requestedEnabled") as? Boolean ?: return original
+                if (!current()) return original
                 val read = host.moduleControl(id)
                 if (!read.succeeded || read.string("id32") != id || read.bool("enabled") != desired ||
                     read.data?.opt("needsReboot") !is Boolean) return original
@@ -425,6 +426,7 @@ class MapleSuModuleBackend(
             }
             "uninstall_module" -> {
                 val present = verifiedModules(host.moduleList()).map { it.id32 }.toSet()
+                if (!current()) return original
                 if (settleUninstalls(listOf(entry), present, LinkedHashMap()).isEmpty()) return original
                 original.copy(outcome = UltraOutcome.COMPLETED)
             }

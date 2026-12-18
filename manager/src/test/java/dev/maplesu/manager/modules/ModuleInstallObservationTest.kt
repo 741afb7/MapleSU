@@ -25,7 +25,7 @@ class ModuleInstallObservationTest {
         val original = receipt(false)
         UltraOperationLog(file).appendDurably(original, "token").getOrThrow()
         val restored = journalInstallReceipt(UltraOperationLog(file).installEntry(id, hash)!!)
-        assertEquals(original, restored)
+        assertEquals(original.toJson().toString(), restored.toJson().toString())
         assertEquals(UltraOutcome.NEEDS_RECONCILIATION, restored.outcome)
     }
 
