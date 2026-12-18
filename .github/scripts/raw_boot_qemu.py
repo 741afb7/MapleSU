@@ -41,7 +41,7 @@ def main():
     run('prepare', docker + ['set -eu; llvm-objcopy -O binary -R .note -R .note.gnu.build-id -R .comment -S '
         '/opt/ddk/kdir/android16-6.12/vmlinux /output/stock.Image; '
         'cp /opt/ddk/kdir/android16-6.12/.config /output/kernel.config; '
-        'for name in init probe; do clang --target=aarch64-linux-gnu -fuse-ld=lld -nostdlib -static -Wl,-e,_start '
+        'for name in init probe child; do clang --target=aarch64-linux-gnu -fuse-ld=lld -nostdlib -static -Wl,-e,_start '
         '/source/.github/scripts/qemu_raw_$name.S -o /output/$name; done'])
     config = (out / 'kernel.config').read_text()
     features = {key: key + '=y' in config for key in ['CONFIG_CFI_CLANG', 'CONFIG_ARM64_PTR_AUTH', 'CONFIG_ARM64_BTI_KERNEL']}
@@ -71,7 +71,7 @@ def main():
         cpio.extend(bytes((-len(cpio)) % 4)); cpio.extend(raw); cpio.extend(bytes((-len(cpio)) % 4))
 
     member('dev', 0o40755); member('dev/console', 0o20600, major=5, minor=1)
-    for name in ['init', 'probe']:
+    for name in ['init', 'probe', 'child']:
         member(name, 0o100755, (out / name).read_bytes())
     member('TRAILER!!!', 0)
     (out / 'initramfs.gz').write_bytes(gzip.compress(cpio, mtime=0))
@@ -92,14 +92,14 @@ def main():
                 deadline = time.monotonic() + 180
                 while time.monotonic() < deadline:
                     data = log.read_bytes()
-                    if b'MAPLESU_RAW_POST_INIT_EXEC_REACHED' in data:
+                    if b'MAPLESU_RAW_POST_INIT_EXEC_STRESS_OK count=128' in data:
                         break
-                    if process.poll() is not None or b'Kernel panic' in data:
+                    if process.poll() is not None or b'Kernel panic' in data or b'MAPLESU_RAW_EXEC_STRESS_FAILED' in data:
                         raise RuntimeError('QEMU_BOOT_FAILED:' + name)
                     time.sleep(0.25)
                 else:
                     raise RuntimeError('QEMU_BOOT_TIMEOUT:' + name)
-                result = dict(name=name, postFreeInitmemExecReached=True, command=command, residentKoLoaded=False)
+                result = dict(name=name, postFreeInitmemExecReached=True, postFreeInitmemChildExecs=128, command=command, residentKoLoaded=False)
                 if name != 'stock':
                     # Halt through QMP first: an unsolicited GDB interrupt before its
                     # initial protocol handshake is not a reliable stop acknowledgement.
