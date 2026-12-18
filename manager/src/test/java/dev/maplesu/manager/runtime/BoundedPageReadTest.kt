@@ -308,4 +308,25 @@ class BoundedPageReadTest {
         })
         assertEquals(1, calls)
     }
+    @Test fun invalidatedSameKeyFailureCannotPoisonTheNewRead() = runBlocking {
+        kotlinx.coroutines.supervisorScope {
+            val queue = BoundedPageRead<String>(2_000)
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var freshCalls = 0
+            val first = async(start = CoroutineStart.UNDISPATCHED) {
+                runCatching { queue.read("K") { entered.complete(Unit); release.await(); error("OLD_ERROR") } }
+            }
+            entered.await()
+            queue.invalidate()
+            val next = async(start = CoroutineStart.UNDISPATCHED) {
+                queue.read("K") { freshCalls++; "fresh" }
+            }
+            release.complete(Unit)
+            assertEquals("fresh", next.await())
+            first.await()
+            assertTrue(freshCalls > 0)
+        }
+        Unit
+    }
 }

@@ -260,22 +260,31 @@ class SuperUserViewModel(
         fun current() = ModeRuntime.active == mode && ModeRuntime.activation === activation &&
             suStateRevision.get() == request
         _uiState.update { it.copy(suEnabled = true) }
+        var receipt: dev.maplesu.manager.runtime.authorization.SuperuserControl.Result? = null
+        fun revertIfUnsubmitted() {
+            if (current() && receipt?.rejectedBeforeSubmission == true) _uiState.update { it.copy(suEnabled = previous) }
+        }
         val job = viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
                 currentCoroutineContext().ensureActive()
                 if (!current()) return@launch
-                val succeeded = settingsRepo.setSuEnabled(true)
+                val result = settingsRepo.setSuEnabledResult(true, ::current) { receipt = it }
+                receipt = result
                 currentCoroutineContext().ensureActive()
                 if (!current()) return@launch
-                _uiState.update { it.copy(suEnabled = if (succeeded) true else previous) }
-                if (!succeeded) OperationErrors.report(ksuApp.getString(R.string.superuser_operation_enable),
-                    "SettingsRepository.setSuEnabled(true) returned false")
+                if (result.succeeded) _uiState.update { it.copy(suEnabled = true) }
+                else {
+                    revertIfUnsubmitted()
+                    OperationErrors.report(ksuApp.getString(R.string.superuser_operation_enable),
+                        UltraSdkLogging.redact("code=${result.code}; rev=${result.rev}; pendingApply=${result.pendingApply}; " +
+                            "sessionDrainPending=${result.sessionDrainPending}\n${result.detail}"))
+                }
             } catch (cancelled: CancellationException) {
-                if (current()) _uiState.update { it.copy(suEnabled = previous) }
+                revertIfUnsubmitted()
                 throw cancelled
             } catch (error: Exception) {
                 if (current()) {
-                    _uiState.update { it.copy(suEnabled = previous) }
+                    revertIfUnsubmitted()
                     OperationErrors.report(ksuApp.getString(R.string.superuser_operation_enable),
                         UltraSdkLogging.redact("SettingsRepository.setSuEnabled(true): $error"))
                 }
@@ -284,13 +293,14 @@ class SuperUserViewModel(
         enableSuActivation = activation
         enableSuJob = job
         job.invokeOnCompletion { error ->
-            if (error is CancellationException && current()) _uiState.update { it.copy(suEnabled = previous) }
+            if (error is CancellationException) revertIfUnsubmitted()
             // Invalidate every read begun before or during this write, including failed writes.
             suStateRevision.compareAndSet(request, request + 1)
             if (enableSuJob === job) {
                 enableSuJob = null
                 enableSuActivation = null
             }
+            if (ModeRuntime.activation === activation && receipt?.succeeded == true) refreshSuState()
         }
         job.start()
     }

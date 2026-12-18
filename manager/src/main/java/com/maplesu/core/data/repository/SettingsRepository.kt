@@ -150,6 +150,14 @@ interface SettingsRepository {
     suspend fun getSuCompatPersistValue(): Long?
     fun isSuEnabled(): Boolean
     fun setSuEnabled(enabled: Boolean): Boolean
+    suspend fun setSuEnabledResult(enabled: Boolean, current: () -> Boolean,
+                                   onReceipt: (dev.maplesu.manager.runtime.authorization.SuperuserControl.Result) -> Unit):
+        dev.maplesu.manager.runtime.authorization.SuperuserControl.Result {
+        val result = dev.maplesu.manager.runtime.authorization.SuperuserControl.Result(setSuEnabled(enabled),
+            code = "SU_SWITCH_WRITE_FAILED")
+        onReceipt(result)
+        return result
+    }
     fun setSuCompatModePref(mode: Int)
     fun getSuCompatModePref(): Int
 

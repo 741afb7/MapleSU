@@ -51,13 +51,13 @@
     <string name="install_step4_success">Patch succeeded</string>
     <string name="install_step4_failed">Patch failed</string>
     <string name="install_boot_stage_patching">Patching the image…</string>
-    <string name="install_boot_stage_writing">Writing the boot partition…</string>
+    <string name="install_boot_stage_writing">Writing the target partition…</string>
     <string name="install_boot_stage_awaiting_reboot">Written; a restart is required</string>
-    <string name="install_boot_outcome_written">The patched Ultra boot was written to the boot partition.</string>
-    <string name="install_boot_outcome_saved_only">Only the patched boot image was produced; nothing was written to a partition.</string>
-    <string name="install_boot_outcome_already_patched">This boot image already carries the Ultra kernel.</string>
-    <string name="install_boot_outcome_restored">The write failed; the original image was restored.</string>
-    <string name="install_boot_outcome_recovery_required">The write failed and the rollback failed too; recovery is required.</string>
+    <string name="install_boot_outcome_written">Installation complete. Restart to apply.</string>
+    <string name="install_boot_outcome_saved_only">Patching complete.</string>
+    <string name="install_boot_outcome_already_patched">The image already contains the selected patch.</string>
+    <string name="install_boot_outcome_restored">The write failed. The pre-installation image was restored.</string>
+    <string name="install_boot_outcome_recovery_required">Installation did not complete. Restore the pre-installation image.</string>
     <string name="install_boot_generated_notice">Patch set generated on this device.</string>
 
     <!-- 步骤 ④ 的两个动作（交付物的用法） -->
@@ -100,4 +100,5 @@
     <string name="install_progress_hint_failed">Stopped at this step.</string>
     <string name="install_progress_hint_waiting">Waiting for the requested original images.</string>
     <string name="install_progress_hint_pending">Waiting for the result of this operation.</string>
+    <string name="install_boot_outcome_restore_complete">Original image restored. Restart to apply.</string>
 </resources>

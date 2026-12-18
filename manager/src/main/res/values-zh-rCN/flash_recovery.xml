@@ -10,4 +10,5 @@
     <string name="installer_recovery_restore_hint">恢复安装前状态，或查询安装结果。</string>
     <string name="flash_log_expand">查看日志</string>
     <string name="flash_log_collapse">收起日志</string>
+    <string name="installer_recovery_awaiting_query">等待查询安装结果</string>
 </resources>

@@ -132,7 +132,7 @@ fun FlashScreenMiuix(
                     )
                 )
             }
-            if (state.directInstall && state.flashingStatus == FlashingStatus.SUCCESS) {
+            if (state.directInstall && state.displayStatus == FlashingStatus.SUCCESS) {
                 DirectInstallActions(state, actions, Modifier.align(Alignment.BottomCenter))
             }
         }
@@ -186,9 +186,9 @@ private fun DirectInstallActions(
 /** 非直装成功态与失败恢复动作，与 Material 使用同一判据。 */
 @Composable
 private fun FlashResultActions(state: FlashUiState, actions: FlashScreenActions) {
-    if (state.flashingStatus == FlashingStatus.FLASHING) return
-    if (state.directInstall && state.flashingStatus == FlashingStatus.SUCCESS) return
-    state.recoveryMessage?.let {
+    if (state.displayStatus == FlashingStatus.FLASHING) return
+    if (state.directInstall && state.displayStatus == FlashingStatus.SUCCESS) return
+    state.recoveryMessage?.takeUnless { state.displayStatus == FlashingStatus.PENDING }?.let {
         Text(com.maplesu.core.ui.util.OperationErrorText.localize(it), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
     }
     if (state.canQuery) {
@@ -200,7 +200,9 @@ private fun FlashResultActions(state: FlashUiState, actions: FlashScreenActions)
             onClick = actions.onQueryOriginalTask,
         )
     }
-    if (state.canReturnToPreparation && state.flashingStatus == FlashingStatus.FAILED) {
+    // Awaiting the original operation exposes only its query action, never restore/reboot.
+    if (state.displayStatus == FlashingStatus.PENDING) return
+    if (state.canReturnToPreparation && state.displayStatus == FlashingStatus.FAILED) {
         TextButton(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             text = stringResource(R.string.installer_recovery_return),

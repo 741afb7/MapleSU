@@ -61,4 +61,13 @@ class OperationErrorsTest {
         for (worker in 1..8) assertEquals(1, errors.count { it.operation == "worker-$worker" })
         assertEquals(errors.size, errors.map { it.id }.toSet().size)
     }
+    @Test fun separateUserRefreshesKeepTheirOwnOccurrenceEvenWithIdenticalFailures() {
+        val detail = "SDK版本：code=-19999\n工作环境：code=-19999"
+        val first = OperationErrors.beginOperation()
+        OperationErrors.report("工作环境刷新", detail, first)
+        OperationErrors.report("工作环境刷新", detail, first)
+        OperationErrors.report("工作环境刷新", detail, OperationErrors.beginOperation())
+        assertEquals(2, OperationErrors.pending.value.size)
+        assertNotEquals(OperationErrors.pending.value[0].id, OperationErrors.pending.value[1].id)
+    }
 }

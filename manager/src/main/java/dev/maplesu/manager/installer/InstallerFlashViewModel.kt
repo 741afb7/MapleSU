@@ -27,6 +27,7 @@ internal class InstallerFlashViewModel : ViewModel() {
         val canRestore: Boolean = false,
         val canQuery: Boolean = false,
         val querying: Boolean = false,
+        val resultConfirmed: Boolean = false,
         val canReturnToPreparation: Boolean = false,
         val recoveryMessage: String? = null,
     )
@@ -48,7 +49,7 @@ internal class InstallerFlashViewModel : ViewModel() {
                     context.getString(com.maplesu.core.R.string.installer_patch_interrupted), false,
                     if (transactional) com.maplesu.core.ui.util.FlashOutcome.RECOVERY_REQUIRED
                     else com.maplesu.core.ui.util.FlashOutcome.FAILED),
-                canRestore = false, canQuery = transactional, querying = false,
+                canRestore = false, canQuery = transactional, querying = false, resultConfirmed = false,
                 canReturnToPreparation = !transactional,
                 recoveryMessage = if (transactional) context.getString(com.maplesu.core.R.string.installer_recovery_unknown)
                     else null,
@@ -63,7 +64,7 @@ internal class InstallerFlashViewModel : ViewModel() {
         val taskId = attachedTask ?: return
         if (!mutable.value.canRestore || mutable.value.result == null || mutable.value.querying) return
         restoring = true
-        mutable.value = mutable.value.copy(result = null, canRestore = false, canQuery = false,
+        mutable.value = mutable.value.copy(result = null, canRestore = false, canQuery = false, resultConfirmed = false,
             canReturnToPreparation = false, stage = InstallStage.WRITING)
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -102,7 +103,7 @@ internal class InstallerFlashViewModel : ViewModel() {
         val resolved = if (result.code != 0 && result.installationSubmitted == false)
             result.copy(outcome = com.maplesu.core.ui.util.FlashOutcome.FAILED, showReboot = false) else result
         mutable.value = mutable.value.copy(result = resolved, canRestore = canRestore, canQuery = false,
-            querying = false, canReturnToPreparation = true,
+            querying = false, resultConfirmed = true, canReturnToPreparation = true,
             recoveryMessage = null)
     }
 
@@ -190,7 +191,7 @@ internal class InstallerFlashViewModel : ViewModel() {
             context.getString(com.maplesu.core.R.string.installer_patch_interrupted), false,
             com.maplesu.core.ui.util.FlashOutcome.RECOVERY_REQUIRED)
         mutable.value = mutable.value.copy(result = previous, canRestore = false, canQuery = true,
-            querying = true, canReturnToPreparation = false,
+            querying = true, resultConfirmed = false, canReturnToPreparation = false,
             recoveryMessage = context.getString(com.maplesu.core.R.string.installer_recovery_querying))
         try {
             repeat(6) { attempt ->
@@ -249,6 +250,9 @@ internal class InstallerFlashViewModel : ViewModel() {
                             err = if (recordedFailure.isBlank()) previous.err else
                                 installerFailureDetails(null, previous.err + "\n" + recordedFailure)) else resolved,
                     canRestore = canRestore, canQuery = !retry && resolved.code != 0, querying = false,
+                    resultConfirmed = current in setOf("RECOVERY_REQUIRED", "RESTORED", "ROLLED_BACK", "STOCK_RESTORED",
+                        "OWNED_WRITES_REMOVED", "REBOOT_REQUIRED", "REBOOT_REQUESTED", "BOOT_IMAGE_VERIFIED", "BOOT_VERIFIED",
+                        "VERIFIED", "FAILED_BEFORE_WRITE", "FAILED_PRE_WRITE", "CANCELLED"),
                     canReturnToPreparation = retry || resolved.code == 0,
                     recoveryMessage = when {
                         retry -> null
@@ -263,7 +267,7 @@ internal class InstallerFlashViewModel : ViewModel() {
         } catch (error: Exception) {
             rethrowCancellation(context, error)
             mutable.value = mutable.value.copy(result = previous, canRestore = false, canQuery = true,
-                querying = false, canReturnToPreparation = false,
+                querying = false, resultConfirmed = false, canReturnToPreparation = false,
                 recoveryMessage = context.getString(com.maplesu.core.R.string.installer_recovery_unknown))
         }
     }

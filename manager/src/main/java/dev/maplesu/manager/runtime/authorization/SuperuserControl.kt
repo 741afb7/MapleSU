@@ -178,6 +178,11 @@ object SuperuserControl {
     @JvmStatic
     fun setEnabled(context: Context, enabled: Boolean): Result {
         val (result, scope) = commitWithScope(context, null, "set-enabled:$enabled")
+        return finishEnabledSessions(context, enabled, result, scope)
+    }
+
+    private fun finishEnabledSessions(context: Context, enabled: Boolean, result: Result,
+                                      scope: UltraAuthorization.Scope?): Result {
         if (enabled || result.rejectedBeforeSubmission) return result
         if (!scopeCurrent(scope)) return withSessionReceipt(result,
             SessionRevocation(false, 0, null, "global-session-uids-unknown:scope-changed"))
@@ -187,6 +192,29 @@ object SuperuserControl {
         val uids = current.grants.keys + current.profiles.keys + current.tombs.map { it.uid }
         return uids.sorted().fold(result) { receipt, uid -> completeSessionRevocation(context, uid, receipt, scope) }
     }
+
+    internal suspend fun setEnabledAndAwait(context: Context, enabled: Boolean,
+                                            current: () -> Boolean, onReceipt: (Result) -> Unit): Result =
+        kotlinx.coroutines.withContext(PageReadDeadline.context(5_000L)) {
+            val activation = dev.maplesu.manager.workmode.ModeRuntime.activation
+            val owner = dev.maplesu.manager.modules.UltraRootKeyStore.captureOwnerMarker(context)
+            val session = UltraSdkSession.captureOwnerMarker(context)
+            var scope: UltraAuthorization.Scope? = null
+            fun active() = current() && dev.maplesu.manager.workmode.ModeRuntime.activation === activation &&
+                owner() && session() && scopeCurrent(scope)
+            SuperuserEnabledOperation.await(
+                submit = {
+                    val submitted = commitWithScope(context, null, "set-enabled:$enabled")
+                    scope = submitted.second
+                    finishEnabledSessions(context, enabled, submitted.first, scope)
+                },
+                reconcile = { revision -> finishEnabledSessions(context, enabled,
+                    reconcilePendingResult(context, scope, false, revision), scope) },
+                read = { snapshotDetailed(context, scope) },
+                enabled = enabled, current = ::active, onReceipt = onReceipt,
+                deadlineNanos = checkNotNull(PageReadDeadline.currentNanos()),
+            )
+        }
 
     /**
      * One-shot import of the legacy stores (design §3.1). Sources that are not present

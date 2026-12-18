@@ -31,13 +31,7 @@ data class FlashUiState(
     val errorCode: String? = null,
     /** 本次直装成功，且提交候选的尺寸和摘要仍相符时提供「保存 boot」。 */
     val canSaveBoot: Boolean = false,
-    /**
-     * 这次修补的目标由**本机现场生成**（目录里没有它的补丁集）。
-     *
-     * 2026-11-01（用户口径）之后它**只**驱动失败/只出镜像页的一句出处说明；成功页（真的写进
-     * boot 分区 / 该镜像本来就已修补）不显示它；直装成功显示日志 + 「保存 boot / 重启」。它不是"未验证"
-     * 提示，也从不参与"能不能写"的判断。
-     */
+    /** Provenance is retained in the operation record, not repeated as result-page advice. */
     val generatedOnDevice: Boolean = false,
     /** 后台确认存在安装前副本时，结果页允许发起恢复。 */
     val canRestore: Boolean = false,
@@ -50,6 +44,7 @@ data class FlashUiState(
     /** Recovery always queries the original task; it does not submit another installation. */
     val canQuery: Boolean = false,
     val querying: Boolean = false,
+    val resultConfirmed: Boolean = false,
     val canReturnToPreparation: Boolean = false,
     val recoveryMessage: String? = null,
 )
@@ -71,15 +66,39 @@ data class FlashScreenActions(
     val onReturnToPreparation: () -> Unit = {},
 )
 
-/**
- * 步骤 ④ 的页面标题：四步流程说「正在修补 / 修补成功 / 修补失败」，
- * 其它入口（模块安装、还原）沿用原有的「刷写中 / 刷写完成 / 刷写失败」。
- */
+/** One display conclusion for both themes; the original receipt remains in the state/log. */
+internal val FlashUiState.displayStatus: FlashingStatus
+    get() = if (querying || canQuery && !resultConfirmed) FlashingStatus.PENDING else flashingStatus
+
+internal val FlashUiState.positive: Boolean
+    get() = displayStatus == FlashingStatus.SUCCESS
+
+@get:StringRes
+internal val FlashUiState.outcomeRes: Int?
+    get() = when (displayStatus) {
+        FlashingStatus.PENDING -> if (querying) R.string.installer_recovery_querying
+            else if (canQuery) R.string.installer_recovery_awaiting_query else R.string.module_install_pending_message
+        FlashingStatus.FLASHING -> null
+        FlashingStatus.WAITING_INPUT -> R.string.work_mode_images_title
+        else -> when (outcome) {
+            FlashOutcome.ENVIRONMENT_UPDATED -> R.string.ultra_env_update_complete
+            FlashOutcome.WRITTEN -> R.string.install_boot_outcome_written
+            FlashOutcome.SAVED_ONLY -> null // The output path is the sole supporting line.
+            FlashOutcome.ALREADY_PATCHED -> R.string.install_boot_outcome_already_patched
+            FlashOutcome.RESTORED -> if (positive) R.string.install_boot_outcome_restore_complete
+                else R.string.install_boot_outcome_restored
+            FlashOutcome.RECOVERY_REQUIRED -> R.string.install_boot_outcome_recovery_required
+            FlashOutcome.IMAGES_REQUIRED -> R.string.work_mode_images_title
+            FlashOutcome.FAILED, null -> null
+        }
+    }
+
 @get:StringRes
 internal val FlashUiState.titleRes: Int
-    get() = when (flashingStatus) {
+    get() = when (displayStatus) {
         FlashingStatus.WAITING_INPUT -> R.string.work_mode_images_title
-        FlashingStatus.PENDING -> R.string.module_install_pending_title
+        FlashingStatus.PENDING -> if (querying) R.string.installer_recovery_querying
+            else if (canQuery) R.string.installer_recovery_awaiting_query else R.string.module_install_pending_title
         FlashingStatus.FLASHING -> when {
             stage == InstallStage.UPGRADING_ENVIRONMENT -> R.string.ultra_env_update_running
             showLog -> R.string.flashing

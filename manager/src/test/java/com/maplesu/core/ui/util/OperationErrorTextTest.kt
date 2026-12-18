@@ -156,7 +156,7 @@ class OperationErrorTextTest {
             assertFalse(text, text.contains("未安装"))
         }
         assertTrue(OperationErrorText.localize("errno=115").contains("等待原任务回执"))
-        assertTrue(OperationErrorText.description("ETIMEDOUT").contains("原任务回执"))
+        assertEquals("操作等待超时", OperationErrorText.description("ETIMEDOUT"))
         assertTrue(OperationErrorText.description("SDK_CREDENTIAL_SCOPE_CHANGED").contains("会话已变更"))
     }
 

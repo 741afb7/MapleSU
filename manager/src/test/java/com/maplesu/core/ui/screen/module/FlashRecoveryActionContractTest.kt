@@ -22,7 +22,7 @@ class FlashRecoveryActionContractTest {
     @Test fun bothThemesRenderRecoveryOnlyAfterRunningOperationsFinish() {
         listOf("FlashMaterial.kt", "FlashMiuix.kt").forEach { name ->
             val source = source(name).substringAfter("private fun FlashResultActions")
-            val running = source.indexOf("if (state.flashingStatus == FlashingStatus.FLASHING) return")
+            val running = source.indexOf("if (state.displayStatus == FlashingStatus.FLASHING) return")
             val recovery = source.indexOf("if (state.canRestore)")
             val otherActions = source.indexOf("if (!state.canSaveBoot && !state.showRebootAction && !state.showCloseAction) return")
             assertTrue(name, running >= 0 && recovery > running && otherActions > recovery)

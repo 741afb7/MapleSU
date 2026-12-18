@@ -127,6 +127,12 @@ internal fun environmentDiagnosticDetail(
 internal fun environmentRepairActionFailure(error: Exception, completed: Boolean): String =
     if (completed) "repairReadback=$error" else "repairAction=$error"
 
+/** One foreground refresh owns both reads; keep their original details under one notice. */
+internal fun environmentReadFailures(versionDetail: String?, stateDetail: String?): String? =
+    listOfNotNull(versionDetail?.takeIf(String::isNotBlank)?.let { "SDK版本：\n$it" },
+        stateDetail?.takeIf(String::isNotBlank)?.let { "工作环境：\n$it" })
+        .joinToString("\n\n").takeIf(String::isNotBlank)
+
 internal enum class UltraEnvironmentRecoveryAction { NONE, RESTORE, REPAIR }
 
 /** Fresh admission failures have no publication; they only retire unchanged cached UI evidence. */
@@ -442,7 +448,7 @@ class UltraEnvironmentPanel internal constructor(
                 throw error
             } catch (error: Exception) {
                 Log.w(TAG, "initial environment read failed", error)
-                OperationErrors.report("设置 · SDK版本", UltraSdkLogging.redact(error.toString()))
+                // Background entry/resume reads remain silent; explicit refresh reports once.
             } finally {
                 busy = false
             }
@@ -450,18 +456,19 @@ class UltraEnvironmentPanel internal constructor(
     }
 
     /** 静默刷新：界面直接反映新状态，不弹 Toast。 */
-    fun refresh() = runAction("设置 · SDK版本") {
+    fun refresh() = runAction("设置 · 工作环境") {
         if (diagnosticsOnly) {
             withContext(Dispatchers.IO) { currentDiagnosticObservation() }
                 ?.let(UltraComponentDiagnosticRequests::retry)
-        } else applyFacts(readFacts())
-        ""
+            ""
+        } else applyFacts(readFacts()).orEmpty()
     }
 
     fun repairEnvironment(fullInstall: Boolean = false) {
         runAction("SDK安装／恢复") {
             actionFailureDetail = null
             var completed: UltraEnvironmentUpgrade.Result? = null
+            var readbackFailure: String? = null
             try {
                 runUltraEnvironmentAction {
                     completed = runInterruptible(Dispatchers.IO) {
@@ -469,7 +476,7 @@ class UltraEnvironmentPanel internal constructor(
                         else UltraEnvironmentUpgrade.repairEnvironment(context)
                     }
                     runUltraEnvironmentAction(PageReadDeadline.context(ULTRA_ENVIRONMENT_ACTION_TIMEOUT_MILLIS)) {
-                        applyFacts(readFacts())
+                        readbackFailure = applyFacts(readFacts())
                     }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -477,15 +484,16 @@ class UltraEnvironmentPanel internal constructor(
             } catch (error: Exception) {
                 actionFailureDetail = environmentRepairActionFailure(error, completed != null)
                 if (completed == null) throw error
-                OperationErrors.report("SDK安装／恢复 · 结果读回", UltraSdkLogging.redact(actionFailureDetail.orEmpty()))
+                readbackFailure = actionFailureDetail
             }
-            when (checkNotNull(completed)) {
+            val actionFailure = when (checkNotNull(completed)) {
                 UltraEnvironmentUpgrade.Result.SUBMITTED -> ""
                 UltraEnvironmentUpgrade.Result.REFUSED -> listOfNotNull(
                     context.getString(R.string.ui_d_env_repair_refused), UltraEnvironmentUpgrade.lastFailureReason).joinToString("\n")
                 UltraEnvironmentUpgrade.Result.FAILED -> listOfNotNull(
                     context.getString(R.string.ui_d_env_repair_failed), UltraEnvironmentUpgrade.lastFailureReason).joinToString("\n")
             }
+            listOfNotNull(actionFailure.takeIf(String::isNotBlank), readbackFailure).joinToString("\n\n")
         }
     }
 
@@ -501,10 +509,7 @@ class UltraEnvironmentPanel internal constructor(
             Log.w(TAG, UltraSdkLogging.redact(
                 "uninstall failed sdkError=${result.sdkError} sdkErrorCode=${result.sdkErrorCode}"))
             "${context.getString(R.string.ui_d_env_remove_failed)}\nsdkError=${result.sdkError}; sdkErrorCode=${result.sdkErrorCode}"
-        } else {
-            applyFacts(readFacts())
-            ""
-        }
+        } else applyFacts(readFacts()).orEmpty()
     }
 
     private fun currentDiagnosticObservation(): UltraEnvironmentProbe.Snapshot? =
@@ -598,8 +603,8 @@ class UltraEnvironmentPanel internal constructor(
         )
     }
 
-    private fun applyFacts(facts: Facts) {
-        if (!facts.current()) return
+    private fun applyFacts(facts: Facts): String? {
+        if (!facts.current()) return null
         val merged = facts.copy(
             state = if (facts.hookEnvironment || facts.stateReadCompleted) facts.state else state,
             version = if (facts.hookEnvironment) null else
@@ -617,17 +622,16 @@ class UltraEnvironmentPanel internal constructor(
         hookEnvironment = merged.hookEnvironment
         jailbreakRuntime = merged.jailbreakRuntime
         versionObservedNow = merged.versionObservedNow
-        if (facts.versionReadCompleted && facts.version == null && !facts.hookEnvironment && !facts.detail.isNullOrBlank()) {
-            OperationErrors.report("设置 · SDK版本", UltraSdkLogging.redact(facts.detail))
-        }
-        if (!facts.stateFailureDetail.isNullOrBlank()) {
-            OperationErrors.report("设置 · 工作环境", UltraSdkLogging.redact(facts.stateFailureDetail))
-        }
+        return environmentReadFailures(
+            facts.detail?.takeIf { facts.versionReadCompleted && facts.version == null && !facts.hookEnvironment },
+            facts.stateFailureDetail,
+        )
     }
 
     private fun runAction(operation: String, block: suspend () -> String) {
         if (busy) return
         busy = true
+        val operationId = OperationErrors.beginOperation()
         scope.launch {
             val text = try {
                 block()
@@ -639,7 +643,7 @@ class UltraEnvironmentPanel internal constructor(
             } finally {
                 busy = false
             }
-            if (text.isNotBlank()) OperationErrors.report(operation, UltraSdkLogging.redact(text))
+            if (text.isNotBlank()) OperationErrors.report(operation, UltraSdkLogging.redact(text), operationId)
         }
     }
 

@@ -71,6 +71,7 @@ fun FlashScreen(flashIt: FlashIt, onBackEnabledChange: (Boolean) -> Unit) {
     var canRestore by remember { mutableStateOf(false) }
     var canQuery by remember { mutableStateOf(false) }
     var querying by remember { mutableStateOf(false) }
+    var resultConfirmed by remember { mutableStateOf(false) }
     var canReturnToPreparation by remember { mutableStateOf(false) }
     var recoveryMessage by remember { mutableStateOf<String?>(null) }
     var restoreAction: (() -> Unit)? = null
@@ -141,6 +142,7 @@ fun FlashScreen(flashIt: FlashIt, onBackEnabledChange: (Boolean) -> Unit) {
             canRestore = !patchOnly && progress.canRestore
             canQuery = progress.canQuery
             querying = progress.querying
+            resultConfirmed = progress.resultConfirmed
             canReturnToPreparation = progress.canReturnToPreparation
             recoveryMessage = progress.recoveryMessage
             if (progress.result == null) flashingStatus = FlashingStatus.FLASHING
@@ -310,6 +312,7 @@ fun FlashScreen(flashIt: FlashIt, onBackEnabledChange: (Boolean) -> Unit) {
         generatedOnDevice = (flashIt as? FlashIt.FlashBoot)?.generatedOnDevice == true,
         canQuery = canQuery,
         querying = querying,
+        resultConfirmed = resultConfirmed,
         canReturnToPreparation = canReturnToPreparation,
         recoveryMessage = recoveryMessage,
     )

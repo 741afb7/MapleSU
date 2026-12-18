@@ -449,6 +449,13 @@ class SettingsRepositoryImpl : SettingsRepository {
     override fun setSuEnabled(enabled: Boolean): Boolean =
         ksuFeature?.set(KSU_FEATURE_SU_COMPAT, enabled) ?: Natives.setSuEnabled(enabled)
 
+    override suspend fun setSuEnabledResult(enabled: Boolean, current: () -> Boolean,
+        onReceipt: (dev.maplesu.manager.runtime.authorization.SuperuserControl.Result) -> Unit):
+        dev.maplesu.manager.runtime.authorization.SuperuserControl.Result =
+        if (ModeRuntime.active == WorkMode.LITE) {
+            dev.maplesu.manager.runtime.authorization.SuperuserControl.setEnabledAndAwait(ksuApp, enabled, current, onReceipt)
+        } else super<SettingsRepository>.setSuEnabledResult(enabled, current, onReceipt)
+
     override fun setSuCompatModePref(mode: Int) = prefs.edit { putInt("su_compat_mode", mode) }
 
     override fun getSuCompatModePref(): Int = prefs.getInt("su_compat_mode", 0)
