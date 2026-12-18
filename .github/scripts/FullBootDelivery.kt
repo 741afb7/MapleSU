@@ -11,15 +11,31 @@ fun main(args:Array<String>) {
  }
  val prepared=flow.prepareTarget(source,"generated",null,null) {println(it)}
  val candidate=flow.candidateForInstall(source,prepared)
- val plan=requireNotNull((prepared.variant as? UltraKernelGeneratedAsset)?.plan)
  val raw=UltraKernelPlan.readKernel(source)
  val actual=UltraKernelPlan.readKernel(candidate.image)
- check(plan.apply(raw).kernel.contentEquals(actual)) {"FINAL_BOOT_KERNEL_DIFFERS_FROM_GENERATED_PLAN"}
+ val plan=(prepared.variant as? UltraKernelGeneratedAsset)?.plan
+ if (plan != null) {
+  check(plan.apply(raw).kernel.contentEquals(actual)) {"FINAL_BOOT_KERNEL_DIFFERS_FROM_GENERATED_PLAN"}
+  File(out,"PLAN.spec").writeText(plan.specText())
+ } else {
+  check(prepared.planOrigin == "KMI_BOOT_MODULE")
+  check(raw.contentEquals(actual)) {"MODULE_ROUTE_CHANGED_KERNEL"}
+  val disk=dev.maplesu.image.RamdiskInspector.inspect(candidate.image)
+  check(!disk.malformed && disk.entries.any {it.path == ".maplesu_ultra/bridge.ko"})
+ }
  File(out,"candidate.kernel").writeBytes(actual)
- File(out,"PLAN.spec").writeText(plan.specText())
- File(out,"PLAN-RECORDS.json").writeText(buildJsonArray {
-  plan.records.forEach { r ->add(buildJsonObject{put("role",r.role);put("offset",r.offset);put("bytes",r.length)})}
- }.toString())
+ val packed=dev.maplesu.image.BootImageInspector.inspect(candidate.image)
+ candidate.image.inputStream().use {input ->
+  check(input.skip(packed.ramdiskOffset)==packed.ramdiskOffset)
+  File(out,"candidate.ramdisk").outputStream().use {output ->
+   var remaining=packed.ramdiskSize
+   val buffer=ByteArray(65536)
+   while(remaining>0) {
+    val count=input.read(buffer,0,minOf(remaining,buffer.size.toLong()).toInt())
+    check(count>0);output.write(buffer,0,count);remaining-=count
+   }
+  }
+ }
  val restored=requireNotNull(UltraKernelOriginalRecovery(assets).recoverImageBoundExactInput(candidate.image,File(out,"exact-recovery")))
  check(restored.image.readBytes().contentEquals(source.readBytes()))
  check(UltraKernelSpec.sha256(source)==originalHash)

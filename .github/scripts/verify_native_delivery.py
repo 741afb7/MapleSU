@@ -39,13 +39,24 @@ def main():
     kernel = (OUT / 'reference.Image').read_bytes()
     if kernel[56:60] != b'ARM\x64':
         raise ValueError('DDK kernel extraction has no arm64 header')
+    def cpio_archive(entries):
+        data = bytearray()
+        for name, mode, raw in [*entries, ('TRAILER!!!', 0, b'')]:
+            encoded = name.encode() + b'\0'
+            fields = [1, mode, 0, 0, 1, 0, len(raw), 0, 0, 0, 0, len(encoded), 0]
+            data.extend(b'070701' + b''.join(('%08x' % value).encode() for value in fields) + encoded)
+            data.extend(bytes((-len(data)) % 4)); data.extend(raw); data.extend(bytes((-len(data)) % 4))
+        return gzip.compress(data, mtime=0)
+    stock_ramdisk = cpio_archive([('init', 0o100755, b'stock-init-fixture')])
     header = bytearray(4096)
     header[:8] = b'ANDROID!'
     struct.pack_into('<I', header, 8, len(kernel))
+    struct.pack_into('<I', header, 12, len(stock_ramdisk))
     struct.pack_into('<I', header, 20, 1584)
     struct.pack_into('<I', header, 40, 4)
     boot = OUT / 'reference-boot.img'
-    boot.write_bytes(header + kernel + bytes((-len(kernel)) % 4096))
+    boot.write_bytes(header + kernel + bytes((-len(kernel)) % 4096) +
+                     stock_ramdisk + bytes((-len(stock_ramdisk)) % 4096))
     assets = BASE / 'assets'
     shutil.copytree(BASE / 'catalog', assets / 'ultra-init-bridge')
     sys.path.insert(0, str(ROOT / 'tools/specgen'))
