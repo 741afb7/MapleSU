@@ -36,6 +36,17 @@ class UltraKernelFragmentedCodeTest {
         assertEquals(0x34000000, placed(8) and 0x7f000000)
     }
 
+    @Test fun alwaysAndNvBranchesKeepTheirArchitecturalAlwaysTakenSemantics() {
+        for (condition in 14..15) {
+            val bytes = ByteArray(16)
+            word(bytes, 0, UltraKernelA64.encodeBCond(condition, 0, 12))
+            word(bytes, 12, UltraKernelA64.RET)
+            val result = UltraKernelFragmentedCode.place(bytes, setOf(0)) { 0x1f0000 to it }
+            assertEquals(UltraKernelA64.encodeB(result.address(0).toLong(), result.address(12).toLong()),
+                UltraKernelA64.le32Bits(result.fragments.single().bytes, 0))
+        }
+    }
+
     @Test fun unsupportedLiteralLoadsAndExternalBranchesRemainRealFailures() {
         for (first in listOf(0x58000000, 0xd69f03e0.toInt(), 0x54000010, UltraKernelA64.encodeB(0, 0x10000))) {
             val bytes = ByteArray(8).also { word(it, 0, first); word(it, 4, UltraKernelA64.RET) }

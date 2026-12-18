@@ -13,12 +13,15 @@ fun main(args: Array<String>) {
             payload.sourceSupport?.deploymentSourceBootEntryOffset, payload.retireWorkOffset, payload.retirementCallbackOffset)
         for ((name, binary, entries) in listOf(Triple("bootstrap", payload.bootstrap, roots),
             Triple("materializer", payload.materializer, setOf(0, requireNotNull(payload.sourceSupport).materializerSourceEntryOffset)))) {
-            for (capacity in listOf(1024, 256, 128)) {
+            for (capacity in listOf(1024, 256, 128)) for (layout in 0..2) {
                 println("TEST $release $name $capacity entries=$entries")
                 val before = binary.copyOf()
-                var cursor = 0x100000
+                val slots = (0 until 96).map { 0x100000 + it * 0x11004 }.toMutableList()
+                if (layout == 1) slots.reverse()
+                if (layout == 2) java.util.Collections.shuffle(slots, java.util.Random(20261218))
+                var cursor = 0
                 val placed = UltraKernelFragmentedCode.place(binary, entries) { size ->
-                    (cursor.also { cursor += 0x11000 }) to minOf(size, capacity)
+                    slots[cursor++] to minOf(size, capacity)
                 }
                 check(binary.contentEquals(before))
                 check(placed.fragments.all { it.bytes.size <= capacity })
@@ -33,7 +36,7 @@ fun main(args: Array<String>) {
                                 .contentEquals(binary.copyOfRange(entry - 4, entry)))
                     }
                 }
-                val stem = "$release-$name-$capacity"
+                val stem = "$release-$name-$capacity-$layout"
                 File(out, "$stem.original.bin").writeBytes(binary)
                 val image = ByteArray(placed.end)
                 placed.fragments.forEach { it.bytes.copyInto(image, it.offset) }

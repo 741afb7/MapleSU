@@ -44,7 +44,8 @@ internal object UltraKernelFragmentedCode {
                     if (UltraKernelA64.isBl(w)) pending.add(at + 4)
                 }
                 conditional(w) || compare(w) || test(w) -> {
-                    pending.add(at + displacement(w, if (test(w)) 14 else 19)); pending.add(at + 4)
+                    pending.add(at + displacement(w, if (test(w)) 14 else 19))
+                    if (!conditional(w) || w and 15 < 14) pending.add(at + 4)
                 }
                 w and 0xfffffc1f.toInt() == 0xd65f0000.toInt() || // RET
                     w == 0xd65f0bff.toInt() || w == 0xd65f0fff.toInt() || // RETAA/RETAB
@@ -122,6 +123,11 @@ internal object UltraKernelFragmentedCode {
                         branch(w) -> put(at, if (UltraKernelA64.isBl(w)) UltraKernelA64.encodeBl(at.toLong(),
                             mapped(unit.start + displacement(w, 26, 0)).toLong()) else UltraKernelA64.encodeB(at.toLong(),
                             mapped(unit.start + displacement(w, 26, 0)).toLong()))
+                        conditional(w) && w and 15 >= 14 -> {
+                            // AL and NV both mean always in A64 conditional branches.
+                            put(at, UltraKernelA64.encodeB(at.toLong(), mapped(unit.start + displacement(w, 19)).toLong()))
+                            put(at + 4, UltraKernelA64.NOP)
+                        }
                         conditional(w) || compare(w) || test(w) -> {
                             val inverted = if (conditional(w)) (w xor 1) and 0xff00001f.toInt() or (2 shl 5)
                                 else (w xor (1 shl 24)) and (if (test(w)) 0xfff8001f.toInt() else 0xff00001f.toInt()) or (2 shl 5)
