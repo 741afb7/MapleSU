@@ -1,5 +1,6 @@
 """Exercise the full production boot Flow using the freshly built native assets."""
 import hashlib
+import gzip
 import importlib.util
 import json
 import os
@@ -61,8 +62,40 @@ def main():
         Path(__file__).with_name('FullBootDelivery.kt')])
     run('full-boot', [java, '-Xmx1400m', '-cp', str(jar) + os.pathsep + cp,
         'dev.maplesu.manager.ultrakernel.FullBootDeliveryKt', boot, assets, OUT / 'flow'])
+    run('compile-init', ['docker', 'run', '--rm', '--user', f'{os.getuid()}:{os.getgid()}',
+        '--network', 'none', '--cap-drop', 'ALL', '--mount', f'type=bind,source={ROOT},target=/source,readonly',
+        '--mount', f'type=bind,source={OUT},target=/output', '--entrypoint', 'sh', image, '-c',
+        'clang --target=aarch64-linux-gnu -fuse-ld=lld -nostdlib -static -Wl,-e,_start '
+        '/source/.github/scripts/qemu_boot_init.S -o /output/init'])
+    cpio = bytearray()
+    def member(name, mode, raw=b'', major=0, minor=0):
+        encoded = name.encode() + b'\0'
+        fields = [1, mode, 0, 0, 1, 0, len(raw), 0, 0, major, minor, len(encoded), 0]
+        cpio.extend(b'070701' + b''.join(('%08x' % value).encode() for value in fields) + encoded)
+        cpio.extend(bytes((-len(cpio)) % 4))
+        cpio.extend(raw)
+        cpio.extend(bytes((-len(cpio)) % 4))
+    member('dev', 0o40755)
+    member('dev/console', 0o20600, major=5, minor=1)
+    member('init', 0o100755, (OUT / 'init').read_bytes())
+    member('TRAILER!!!', 0)
+    initrd = OUT / 'initramfs.cpio.gz'
+    initrd.write_bytes(gzip.compress(cpio, mtime=0))
+    for name, target in (('stock', OUT / 'reference.Image'), ('patched', OUT / 'flow/candidate.kernel')):
+        command = ['qemu-system-aarch64', '-machine', 'virt,gic-version=3', '-cpu', 'max',
+            '-m', '2048', '-smp', '2', '-nographic', '-no-reboot', '-kernel', str(target),
+            '-initrd', str(initrd), '-append', 'console=ttyAMA0 earlycon=pl011,0x9000000 '
+            'nokaslr rdinit=/init panic=-1']
+        with (OUT / ('qemu-' + name + '.log')).open('xb') as log:
+            result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=180)
+        data = (OUT / ('qemu-' + name + '.log')).read_bytes()
+        (OUT / ('qemu-' + name + '.command.json')).write_text(json.dumps(dict(command=command,
+            exitCode=result.returncode, initReached=b'MAPLESU_QEMU_INIT_REACHED' in data), indent=2)+'\n')
+        if result.returncode or b'MAPLESU_QEMU_INIT_REACHED' not in data:
+            print(data[-18000:].decode(errors='replace'))
+            raise RuntimeError('Kernel did not reach test init: ' + name)
     report = json.loads((OUT / 'flow/RESULT.json').read_bytes())
-    report.update(referenceKind='DDK-vmlinux-objcopy-kernel-in-host-boot-container',
+    report.update(stockAndPatchedQemuInitReached=True, referenceKind='DDK-vmlinux-objcopy-kernel-in-host-boot-container',
                   ddkImage=image, kernelSha256=hashlib.sha256(kernel).hexdigest(),
                   nativePublication=cloud.identity(BASE / 'NATIVE-PUBLICATION.json'))
     (OUT / 'RESULT.json').write_text(json.dumps(report,indent=2)+'\n')

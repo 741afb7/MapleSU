@@ -47,6 +47,8 @@ jobs:
           java-version: '21'
       - name: Prepare full boot regression dependencies
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-system-arm
           python -m pip install -r requirements-native.txt
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;37.0.0'
           python tools/prepare_host_dependencies.py
