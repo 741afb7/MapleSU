@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      ui_regression_test:
+        description: 'Run the focused Manager operation presentation and continuation regressions'
+        type: boolean
+        default: false
       native_cleanup_test:
         description: 'Run the focused native SU cleanup regression'
         type: boolean
@@ -27,10 +31,50 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.ui_regression_test && '-ui' || '' }}
   cancel-in-progress: true
 
 jobs:
+  ui:
+    if: github.event_name == 'workflow_dispatch' && inputs.ui_regression_test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore pinned Manager build inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;37.0.0'
+          asset=$(jq -er .asset .github/release-inputs.json)
+          gh release download "$(jq -er .tag .github/release-inputs.json)" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP"
+          python3 tools/restore_release_inputs.py --archive "$RUNNER_TEMP/$asset" --github-env "$GITHUB_ENV"
+      - name: Test actual Manager operation presentation and lifecycle
+        env:
+          MAPLESU_PYTHON: python3
+        run: |
+          bash gradlew :manager:testDebugUnitTest --dependency-verification strict \
+            --no-build-cache --no-configuration-cache --max-workers=2 --console=plain \
+            --tests 'com.maplesu.core.ui.screen.flash.*' \
+            --tests com.maplesu.core.ui.util.OperationErrorTextTest \
+            --tests com.maplesu.core.ui.component.OperationErrorsTest \
+            --tests com.maplesu.core.ui.screen.module.FlashRecoveryActionContractTest \
+            --tests 'com.maplesu.core.ui.screen.settings.UltraEnvironmentPanel*' \
+            --tests 'dev.maplesu.manager.runtime.authorization.*' \
+            --tests 'dev.maplesu.manager.modules.compat.UltraModuleInstallCompletionTest'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: manager-ui-junit-${{ github.sha }}-${{ github.run_attempt }}
+          path: manager/build/test-results/testDebugUnitTest/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 7
   cleanup:
     if: github.event_name == 'workflow_dispatch' && inputs.native_cleanup_test
     runs-on: ubuntu-latest
@@ -196,7 +240,7 @@ jobs:
             .build/ultra-native-cloud/handoff/ULTRA-INIT-BUILD.json
             .build/ultra-native-cloud/handoff/maplesu-ultra-init
   host:
-    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test
+    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test
     strategy:
       fail-fast: false
       matrix:
@@ -355,7 +399,7 @@ jobs:
         run: python -m unittest discover -s tools/tests -p "test_build_su_jni_shim.py" -v
 
   sdk:
-    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test
+    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
