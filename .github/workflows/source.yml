@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      raw_boot_test:
+        description: 'Run the exact OPPO 6.12 production boot kernel patch regression'
+        type: boolean
+        default: false
       ui_regression_test:
         description: 'Run the focused Manager operation presentation and continuation regressions'
         type: boolean
@@ -31,10 +35,44 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.ui_regression_test && '-ui' || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.ui_regression_test && '-ui' || '' }}${{ inputs.raw_boot_test && '-raw-boot' || '' }}
   cancel-in-progress: true
 
 jobs:
+  raw-boot:
+    if: github.event_name == 'workflow_dispatch' && inputs.raw_boot_test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GRADLE_USER_HOME: ${{ github.workspace }}/.build/raw-boot-dependencies
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Restore exact boot fixture and production inputs
+        run: |
+          gh release download regression-oppo-pad5pro-20261218 --repo "$GITHUB_REPOSITORY" --pattern OPPO_Pad5_Pro_17.0.1.200_boot.img.gz --dir "$RUNNER_TEMP"
+          asset=$(jq -er .asset .github/release-inputs.json)
+          gh release download "$(jq -er .tag .github/release-inputs.json)" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP"
+          python tools/restore_release_inputs.py --archive "$RUNNER_TEMP/$asset" --github-env "$GITHUB_ENV"
+          python tools/prepare_host_dependencies.py
+      - name: Patch the exact boot using the production kernel generator
+        run: python .github/scripts/oppo_raw_boot_regression.py --fixture "$RUNNER_TEMP/OPPO_Pad5_Pro_17.0.1.200_boot.img.gz" --out .build/oppo-raw-boot
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: oppo-raw-boot-${{ github.sha }}-${{ github.run_attempt }}
+          path: .build/oppo-raw-boot
+          if-no-files-found: error
+          retention-days: 14
   ui:
     if: github.event_name == 'workflow_dispatch' && inputs.ui_regression_test
     runs-on: ubuntu-latest
@@ -252,7 +290,7 @@ jobs:
             .build/ultra-native-cloud/handoff/ULTRA-INIT-BUILD.json
             .build/ultra-native-cloud/handoff/maplesu-ultra-init
   host:
-    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test
+    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test && !inputs.raw_boot_test
     strategy:
       fail-fast: false
       matrix:
@@ -411,7 +449,7 @@ jobs:
         run: python -m unittest discover -s tools/tests -p "test_build_su_jni_shim.py" -v
 
   sdk:
-    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test
+    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test && !inputs.raw_boot_test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
