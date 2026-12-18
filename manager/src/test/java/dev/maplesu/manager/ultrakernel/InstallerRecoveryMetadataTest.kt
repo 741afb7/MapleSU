@@ -34,7 +34,8 @@ class InstallerRecoveryMetadataTest {
     }
 
     @Test fun aStaleRecordWithoutSdkPayloadDoesNotBlockTheActualPatcher() {
-        val f = fixture()
+        for (withKernel in listOf(false, true)) {
+        val f = fixture(withKernel)
         val record = File(temporary.newFolder(), "record.bin")
         assertTrue(BootImageRebuilder.extractRecoveryRecord(f.installed, record, policy))
         val stockRamdisk = File(temporary.newFolder(), "stock.cpio").apply { writeBytes(f.stockRamdisk) }
@@ -51,6 +52,7 @@ class InstallerRecoveryMetadataTest {
         UltraInitBootProducer.restore(next, restored)
         assertArrayEquals(before, restored.readBytes())
         assertArrayEquals(before, image.readBytes())
+        }
     }
 
     @Test fun anOwnedPayloadWithBrokenInverseStillFailsTheRealRestoreAndRepatch() {
@@ -69,7 +71,7 @@ class InstallerRecoveryMetadataTest {
     private data class Fixture(val installed: File, val ramdisk: File, val stockRamdisk: ByteArray,
         val artifact: UltraInitBootProducer.Artifact, val namespace: UltraKernelDeploymentNamespace)
 
-    private fun fixture(): Fixture {
+    private fun fixture(withKernel: Boolean = false): Fixture {
         val classes = listOf(File("../image-core/build/classes/java/test"),
             File("image-core/build/classes/java/test")).first { it.isDirectory }
         return URLClassLoader(arrayOf(classes.toURI().toURL()), javaClass.classLoader).use { loader ->
@@ -91,7 +93,7 @@ class InstallerRecoveryMetadataTest {
         val artifact = UltraInitBootProducer.readArtifact(File(directory, "manifest.json"))
             .withDeploymentNamespace(namespace.record())
         val stockRamdisk = bytes("stock", false, false)
-        val source = File(directory, "source.img").apply { writeBytes(bytes("image", ByteArray(0), stockRamdisk)) }
+        val source = File(directory, "source.img").apply { writeBytes(bytes("image", if (withKernel) bytes("kernel") else ByteArray(0), stockRamdisk)) }
         val installed = File(directory, "installed.img")
         UltraInitBootProducer.produce(source, installed, artifact)
         val ramdisk = File(directory, "installed.cpio")

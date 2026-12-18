@@ -59,7 +59,7 @@ jobs:
         env:
           MAPLESU_PYTHON: python3
         run: |
-          bash gradlew :image-core:testClasses :manager:testDebugUnitTest --dependency-verification strict \
+          bash gradlew :image-core:checkUltraInitBootProducerFixtures :image-core:checkBootRecoveryFixtures :image-core:checkRamdiskRecoveryFileFixtures :manager:testDebugUnitTest --dependency-verification strict \
             --no-build-cache --no-configuration-cache --max-workers=2 --console=plain \
             --tests 'com.maplesu.core.ui.screen.flash.*' \
             --tests com.maplesu.core.ui.util.OperationErrorTextTest \
@@ -440,7 +440,7 @@ jobs:
         env:
           MAPLESU_PYTHON: python3
         run: |
-          bash gradlew :image-core:testClasses :manager:testDebugUnitTest --dependency-verification strict \
+          bash gradlew :image-core:checkUltraInitBootProducerFixtures :image-core:checkBootRecoveryFixtures :image-core:checkRamdiskRecoveryFileFixtures :manager:testDebugUnitTest --dependency-verification strict \
             --no-build-cache --no-configuration-cache --max-workers=2 --console=plain \
             --tests dev.maplesu.manager.runtime.ultra.UltraStatelessEnvironmentRecoveryTest \
             --tests dev.maplesu.manager.runtime.ultra.UltraKnownUnsubmittedGuardTest \
