@@ -644,7 +644,7 @@ class ModuleViewModel(
             module = current,
             failureMessage = if (current.enabled) R.string.module_failed_to_disable else R.string.module_failed_to_enable,
             enabled = !current.enabled,
-        ) { repo.toggleModule(current.id, !current.enabled) }
+        ) { repo.toggleModuleResult(current.id, !current.enabled) }
     }
 
     fun uninstallModule(module: Module) {
@@ -658,7 +658,7 @@ class ModuleViewModel(
             failureMessage = R.string.module_uninstall_failed,
             dismissConfirmation = true,
             remove = true,
-        ) { repo.uninstallModule(current.id) }
+        ) { repo.uninstallModuleResult(current.id) }
     }
 
     fun undoUninstallModule(module: Module) {
@@ -671,7 +671,7 @@ class ModuleViewModel(
             module = current,
             failureMessage = R.string.module_undo_uninstall_failed,
             remove = false,
-        ) { repo.undoUninstallModule(current.id) }
+        ) { repo.undoUninstallModuleResult(current.id) }
     }
 
     /** Capture request lifetime at the tap, not after waiting behind another mutation. */
@@ -682,10 +682,11 @@ class ModuleViewModel(
             dev.maplesu.manager.modules.UltraRootKeyStore.captureOwnerMarker(ksuApp) else ({ true })
         val session = if (mode == WorkMode.LITE)
             dev.maplesu.manager.runtime.ultra.UltraSdkSession.captureOwnerMarker(ksuApp) else ({ true })
-        val revision = dev.maplesu.manager.modules.webui.ModuleWebUiSessions.revision(module.id)
-        val lifetime = { ModeRuntime.activation === activation && ModeRuntime.active == mode && owner() && session() }
-        val dispatch = { lifetime() && dev.maplesu.manager.modules.webui.ModuleWebUiSessions.revision(module.id) == revision }
-        return dispatch to lifetime
+        val target = com.maplesu.core.ui.screen.module.ModuleMutationScope(
+            activation, { ModeRuntime.activation },
+            dev.maplesu.manager.modules.webui.ModuleWebUiSessions.installationRevision(module.id),
+            { dev.maplesu.manager.modules.webui.ModuleWebUiSessions.installationRevision(module.id) }, owner, session)
+        return target::current to target::current
     }
 
     private fun setModuleRemoval(module: Module, remove: Boolean) {
@@ -748,7 +749,7 @@ class ModuleViewModel(
         dismissConfirmation: Boolean = false,
         enabled: Boolean? = null,
         remove: Boolean? = null,
-        operation: suspend () -> Result<Boolean>,
+        operation: suspend () -> Result<dev.maplesu.manager.modules.ModuleMutationResult>,
     ) {
         if (!moduleOperations.begin(module.id)) return
         val (dispatchCurrent, lifetimeCurrent) = moduleOperationScope(module)
@@ -768,37 +769,50 @@ class ModuleViewModel(
             )
         }
         viewModelScope.launch {
-            var success = false
+            var result = dev.maplesu.manager.modules.ModuleMutationResult(false)
+            var failure: Exception? = null
             try {
-                success = moduleOperations.execute(dispatchCurrent) {
-                    withContext(Dispatchers.IO) {
-                        try {
-                            operation().getOrThrow()
-                        } catch (error: CancellationException) {
-                            throw error
-                        } catch (error: Exception) {
-                            Log.w(TAG, "Module operation failed for ${module.id}", error)
-                            false
+                result = moduleOperations.execute(dispatchCurrent) {
+                    withContext(Dispatchers.IO + dev.maplesu.manager.runtime.PageReadDeadline.context(5_000L)) {
+                        var observed = try { operation().getOrThrow() }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (error: Exception) {
+                            failure = error
+                            dev.maplesu.manager.modules.ModuleMutationResult(false)
                         }
+                        val deadline = checkNotNull(dev.maplesu.manager.runtime.PageReadDeadline.currentNanos())
+                        while (observed.pending && lifetimeCurrent() && System.nanoTime() < deadline) {
+                            _uiState.update { it.copy(operationReceipts = it.operationReceipts + (module.id to observed)) }
+                            delay(100)
+                            if (!lifetimeCurrent()) break
+                            val next = repo.observeModuleMutation(observed, lifetimeCurrent)
+                            next.exceptionOrNull()?.let { error ->
+                                if (error is CancellationException) throw error
+                                Log.w(TAG, "Module operation readback failed for ${module.id}", error)
+                            }
+                            if (next.isFailure) break // Keep the original pending receipt and operation ID.
+                            observed = next.getOrThrow()
+                        }
+                        observed
                     }
                 }
                 if (!lifetimeCurrent()) return@launch
-                if (remove != null) _uiState.update { it.withModuleRemovalResult(module.id, remove, success) }
-                if (remove != null && module.id.startsWith("maplesu:")) moduleOperationReadbackNeeded = true
-                if (!success) {
-                    // Native mutations can commit before their receipt is lost. Reconcile
-                    // after the queue drains, without list loading or holding any card.
-                    if (module.id.startsWith("maplesu:")) moduleOperationReadbackNeeded = true
-                    emitEffect(ModuleEffect.SnackBar(ksuApp.getString(failureMessage).format(module.name)))
+                _uiState.update { it.copy(operationReceipts = it.operationReceipts + (module.id to result)) }
+                if (remove != null) _uiState.update { it.withModuleRemovalResult(module.id, remove, result.succeeded) }
+                if (module.id.startsWith("maplesu:")) moduleOperationReadbackNeeded = true
+                if (!result.succeeded && !result.pending) {
+                    com.maplesu.core.ui.component.OperationErrors.report(
+                        ksuApp.getString(failureMessage).format(module.name),
+                        result.receiptJson ?: failure?.toString() ?: "MODULE_OPERATION_FAILED")
                 }
             } finally {
                 moduleOperations.finish(module.id)
                 moduleOperationGeneration++
                 _uiState.update {
-                    if (lifetimeCurrent()) it.finishModuleToggle(module.id, success).finishModuleRemoval(module.id)
-                        .copy(pendingModuleIds = moduleOperations.ids)
+                    if (lifetimeCurrent()) it.finishModuleToggle(module.id, result.succeeded, result.needsReboot, result.pending)
+                        .finishModuleRemoval(module.id, result.pending).copy(pendingModuleIds = moduleOperations.ids)
                     else it.copy(toggleChanges = it.toggleChanges - module.id, removalChanges = it.removalChanges - module.id,
-                        pendingModuleIds = moduleOperations.ids)
+                        operationReceipts = it.operationReceipts - module.id, pendingModuleIds = moduleOperations.ids)
                 }
                 readbackAfterModuleOperations()
             }

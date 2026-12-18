@@ -403,6 +403,38 @@ class MapleSuModuleBackend(
      * the host list. Cancelling a manager request is not the same as revoking module effect, so
      * this completes matching catalog cleanup without replaying a native mutation.
      */
+    /** Observe this journaled mutation only; never submit set-enabled or uninstall again. */
+    fun reconcileOperation(operationId: String, current: () -> Boolean = { true }): UltraReceipt? {
+        if (!current()) return null
+        val entry = operations.operationEntry(operationId) ?: return null
+        val original = journalInstallReceipt(entry)
+        if (original.outcome != UltraOutcome.NEEDS_RECONCILIATION) return original
+        val id = original.moduleId ?: return original
+        val completed = when (original.operation) {
+            "set_module_enabled" -> {
+                val native = NativeReceipt.parse(original.raw) ?: return original
+                if (native.operation != original.operation || !native.succeeded && !native.operationCompleted) return original
+                val desired = original.data?.opt("requestedEnabled") as? Boolean ?: return original
+                val read = host.moduleControl(id)
+                if (!read.succeeded || read.string("id32") != id || read.bool("enabled") != desired ||
+                    read.data?.opt("needsReboot") !is Boolean) return original
+                val reboot = read.bool("needsReboot") == true
+                original.copy(phase = UltraPhase.BUSINESS_PROBED,
+                    outcome = if (reboot) UltraOutcome.PENDING_REBOOT else UltraOutcome.COMPLETED,
+                    needsReboot = reboot, data = JSONObject(original.data.toString()).put("controlReadback", read.raw))
+            }
+            "uninstall_module" -> {
+                val present = verifiedModules(host.moduleList()).map { it.id32 }.toSet()
+                if (settleUninstalls(listOf(entry), present, LinkedHashMap()).isEmpty()) return original
+                original.copy(outcome = UltraOutcome.COMPLETED)
+            }
+            else -> return original
+        }
+        if (!current()) return original
+        operations.appendDurably(completed).getOrThrow()
+        return completed
+    }
+
     fun reconcileInstall(operationId: String, packageSha256: String): UltraReceipt? {
         val entry = operations.installEntry(operationId, packageSha256) ?: return null
         if (!entry.optBoolean("reconciled", false)) {
@@ -622,6 +654,11 @@ internal class UltraOperationLog(private val file: File) {
     fun appendDurably(receipt: UltraReceipt, token: String? = null): Result<Unit> =
         appendText(receipt.toJson().put("loggedAtMillis", System.currentTimeMillis())
             .put("token", token ?: JSONObject.NULL).toString())
+
+    fun operationEntry(operationId: String): JSONObject? = synchronized(ioLock) {
+        require(operationId.matches(Regex("[0-9a-fA-F-]{36}"))) { "MODULE_OPERATION_ID_INVALID" }
+        latestEntries(operationId)[operationId]
+    }
 
     fun installEntry(operationId: String, packageSha256: String): JSONObject? = synchronized(ioLock) {
         require(operationId.matches(Regex("[0-9a-fA-F-]{36}"))) { "MODULE_OPERATION_ID_INVALID" }

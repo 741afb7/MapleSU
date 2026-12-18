@@ -183,7 +183,7 @@ suspend fun flashModulesSequentially(
     /** 见 [FlashIt.FlashModules.action]。缺省按普通安装。 */
     action: dev.maplesu.manager.modules.compat.UltraModuleAction =
         dev.maplesu.manager.modules.compat.UltraModuleAction.INSTALL,
-    onModuleOperation: suspend (String, String) -> Unit = { _, _ -> },
+    onModuleOperation: suspend (String, String, Int, Int, Boolean) -> Unit = { _, _, _, _, _ -> },
 ): FlashResult {
     if (uris.isEmpty()) {
         val message = ksuApp.getString(R.string.module_file_required)
@@ -193,7 +193,9 @@ suspend fun flashModulesSequentially(
     var needsReboot = false
     var moduleOutcome: UltraOutcome? = null
     for ((index, uri) in uris.withIndex()) {
-        val result = flashModule(uri, onStdout, onStderr, confirmModuleType, action, onModuleOperation)
+        val result = flashModule(uri, onStdout, onStderr, confirmModuleType, action) { id, sha ->
+            onModuleOperation(id, sha, uris.size - index - 1, index, needsReboot)
+        }
         if (result.moduleOutcome == UltraOutcome.NEEDS_RECONCILIATION) {
             return result.copy(showReboot = false, moduleRemaining = uris.size - index - 1,
                 moduleCompleted = index, modulePreviousReboot = needsReboot)
@@ -215,7 +217,7 @@ suspend fun flashIt(
     installationTaskId: String? = null,
     /** S5：结构化阶段回调（修补中 / 写入中 / 待重启）；页面不解析日志文本。 */
     onStage: (com.maplesu.core.ui.util.InstallStage) -> Unit = {},
-    onModuleOperation: suspend (String, String) -> Unit = { _, _ -> },
+    onModuleOperation: suspend (String, String, Int, Int, Boolean) -> Unit = { _, _, _, _, _ -> },
 ): FlashResult {
     return when (flashIt) {
         is FlashIt.FlashBoot -> installBoot(
@@ -391,10 +393,13 @@ fun FlashEffect(
                 logContent.append(it).append("\n")
             }, onStderr = {
                 logContent.append(it).append("\n")
-            }, confirmModuleType = confirmModuleType, onModuleOperation = { id, sha ->
+            }, confirmModuleType = confirmModuleType, onModuleOperation = { id, sha, remaining, completed, priorReboot ->
                 withContext(Dispatchers.Main) {
                     moduleOperationId = id
                     modulePackageSha256 = sha
+                    moduleBatchRemaining = remaining
+                    moduleBatchCompleted = completed
+                    moduleBatchPriorReboot = priorReboot
                 }
             }).apply {
                 val moduleStatus = if (flashIt is FlashIt.FlashModules) moduleOutcome?.moduleFlashingStatus() else null

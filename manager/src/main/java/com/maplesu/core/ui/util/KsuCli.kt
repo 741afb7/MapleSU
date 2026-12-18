@@ -564,6 +564,24 @@ fun getSuperuserCount(): Int {
     return runCatching { Natives.getSuperuserCount() }.getOrDefault(0)
 }
 
+internal fun dev.maplesu.manager.runtime.ultra.UltraReceipt.moduleMutationResult() =
+    dev.maplesu.manager.modules.ModuleMutationResult(
+        succeeded = outcome in setOf(dev.maplesu.manager.runtime.ultra.UltraOutcome.COMPLETED,
+            dev.maplesu.manager.runtime.ultra.UltraOutcome.PENDING_REBOOT),
+        pending = outcome == dev.maplesu.manager.runtime.ultra.UltraOutcome.NEEDS_RECONCILIATION,
+        needsReboot = needsReboot, operationId = operationId, receiptJson = toJson().toString(),
+    )
+
+fun toggleModuleResult(id: String, enable: Boolean): dev.maplesu.manager.modules.ModuleMutationResult =
+    if (id.startsWith("maplesu:")) dev.maplesu.manager.modules.MapleSuModuleBackend(ksuApp)
+        .setEnabled(id.removePrefix("maplesu:"), enable).moduleMutationResult()
+    else dev.maplesu.manager.modules.ModuleMutationResult(toggleModule(id, enable))
+
+fun uninstallModuleResult(id: String): dev.maplesu.manager.modules.ModuleMutationResult =
+    if (id.startsWith("maplesu:")) dev.maplesu.manager.modules.MapleSuModuleBackend(ksuApp)
+        .uninstall(id.removePrefix("maplesu:")).moduleMutationResult()
+    else dev.maplesu.manager.modules.ModuleMutationResult(uninstallModule(id))
+
 fun toggleModule(id: String, enable: Boolean): Boolean {
     if (id.startsWith("maplesu:")) {
         val receipt = dev.maplesu.manager.modules.MapleSuModuleBackend(ksuApp)
@@ -682,6 +700,8 @@ suspend fun flashModule(
         }
         return try {
             val installAsPro = chosenType == dev.maplesu.manager.modules.ModuleType.MAPLESU
+            dev.maplesu.manager.modules.webui.ModuleWebUiSessions.beginInstallation(
+                if (installAsPro) "maplesu:${report.id}" else report.id)
             if (installAsPro) {
                 // Ultra modules are installed by the Ultra host from the staged, hash-confirmed
                 // bytes. They never enter the KSU script installer.

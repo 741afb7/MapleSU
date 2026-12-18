@@ -27,7 +27,7 @@ class FlashPagePresentationTest {
     @Test fun pendingSuppressesPreviousFailureBannerAndUsesNeutralColor() {
         val pending = state().copy(canQuery = true, querying = true)
         assertEquals(FlashingStatus.PENDING, pending.displayStatus)
-        assertEquals(R.string.installer_recovery_querying, pending.outcomeRes)
+        assertNull(pending.outcomeRes)
         assertFalse(pending.positive)
     }
 

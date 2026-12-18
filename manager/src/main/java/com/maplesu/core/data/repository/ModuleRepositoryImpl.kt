@@ -183,6 +183,34 @@ class ModuleRepositoryImpl(
             }
         }
 
+    suspend fun toggleModuleResult(id: String, enabled: Boolean): Result<dev.maplesu.manager.modules.ModuleMutationResult> =
+        withContext(Dispatchers.IO) {
+            try { runInterruptible { router.toggleResult(id, enabled).toResult() } } finally { listReads.invalidate() }
+        }
+
+    suspend fun uninstallModuleResult(id: String): Result<dev.maplesu.manager.modules.ModuleMutationResult> =
+        withContext(Dispatchers.IO) {
+            try { runInterruptible { router.uninstallResult(id).toResult() } } finally { listReads.invalidate() }
+        }
+
+    suspend fun undoUninstallModuleResult(id: String): Result<dev.maplesu.manager.modules.ModuleMutationResult> =
+        withContext(Dispatchers.IO) {
+            try { runInterruptible { router.undoUninstallResult(id).toResult() } } finally { listReads.invalidate() }
+        }
+
+    suspend fun observeModuleMutation(result: dev.maplesu.manager.modules.ModuleMutationResult, current: () -> Boolean):
+        Result<dev.maplesu.manager.modules.ModuleMutationResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val id = result.operationId ?: return@runCatching result
+            dev.maplesu.manager.modules.MapleSuModuleBackend(ksuApp).reconcileOperation(id, current)
+                ?.let { receipt -> dev.maplesu.manager.modules.ModuleMutationResult(
+                    receipt.outcome in setOf(dev.maplesu.manager.runtime.ultra.UltraOutcome.COMPLETED,
+                        dev.maplesu.manager.runtime.ultra.UltraOutcome.PENDING_REBOOT),
+                    receipt.outcome == dev.maplesu.manager.runtime.ultra.UltraOutcome.NEEDS_RECONCILIATION,
+                    receipt.needsReboot, receipt.operationId, receipt.toJson().toString()) } ?: result
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+    }
+
     /** 模块启停：LITE 原实现；KSU → `ksud module enable|disable`；未判定 → 失败。 */
     suspend fun toggleModule(id: String, enable: Boolean): Result<Boolean> =
         withContext(Dispatchers.IO) {
@@ -269,8 +297,10 @@ internal object DefaultLiteModuleOpsPort : ModuleOpsPort {
     override fun listJson(): String = listModules()
 
     override fun toggle(id: String, enable: Boolean): Boolean = toggleLiteModule(id, enable)
+    override fun toggleResult(id: String, enable: Boolean) = com.maplesu.core.ui.util.toggleModuleResult(id, enable)
 
     override fun uninstall(id: String): Boolean = uninstallLiteModule(id)
+    override fun uninstallResult(id: String) = com.maplesu.core.ui.util.uninstallModuleResult(id)
 
     override fun undoUninstall(id: String): Boolean = undoUninstallLiteModule(id)
 

@@ -58,6 +58,19 @@ class ModuleToggleStateTest {
         val native = module.copy(id = "maplesu:fixture")
         val requested = ModuleUiState(modules = listOf(native)).withModuleToggleRequest(native.id, false)
         assertFalse(requested.modules.single().enabled)
-        assertTrue(requested.modules.single().needsReboot)
+        assertFalse(requested.modules.single().needsReboot)
+    }
+
+    @Test fun sdkNeedsRebootIsReadFromTheActualReceiptAndPendingDoesNotRevert() {
+        val native = module.copy(id = "maplesu:fixture")
+        val requested = ModuleUiState(modules = listOf(native)).withModuleToggleRequest(native.id, false)
+        val pending = requested.finishModuleToggle(native.id, false, pending = true)
+        assertFalse(pending.modules.single().enabled)
+        assertFalse(pending.modules.single().needsReboot)
+        for (reboot in listOf(false, true)) {
+            val result = requested.finishModuleToggle(native.id, true, reboot)
+            assertFalse(result.modules.single().enabled)
+            assertEquals(reboot, result.modules.single().needsReboot)
+        }
     }
 }

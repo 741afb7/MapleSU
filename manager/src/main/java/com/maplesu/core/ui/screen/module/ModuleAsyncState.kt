@@ -53,3 +53,16 @@ internal class PendingModuleOperations {
         action()
     }
 }
+
+/** Same captured identity is used before dispatch and before projecting a completed write. */
+internal class ModuleMutationScope(
+    private val activation: Any,
+    private val currentActivation: () -> Any,
+    private val installation: Long,
+    private val currentInstallation: () -> Long,
+    private val ownerCurrent: () -> Boolean,
+    private val sessionCurrent: () -> Boolean,
+) {
+    fun current(): Boolean = currentActivation() === activation && currentInstallation() == installation &&
+        ownerCurrent() && sessionCurrent()
+}

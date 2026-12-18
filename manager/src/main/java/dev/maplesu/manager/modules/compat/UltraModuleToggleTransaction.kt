@@ -21,6 +21,7 @@ class UltraModuleToggleTransaction(
         fun result(native: NativeReceipt?, outcome: UltraOutcome, reboot: Boolean = false) = UltraReceipt.of(
             operationId, "set_module_enabled", native, UltraPhase.BUSINESS_PROBED, outcome,
             moduleId = id32, needsReboot = reboot,
+            data = org.json.JSONObject().put("requestedEnabled", enabled),
         )
         if (!validUltraModuleControlId(id32) || !mutationAllowed()) {
             return result(NativeReceipt.bridgeFailure("set_module_enabled", "MAPLESU_MODULE_CONTROL_CONDITION",
@@ -28,7 +29,8 @@ class UltraModuleToggleTransaction(
         }
         try {
             beforeMutation(UltraReceipt.of(operationId, "set_module_enabled", null, UltraPhase.PREPARED,
-                UltraOutcome.NEEDS_RECONCILIATION, moduleId = id32))
+                UltraOutcome.NEEDS_RECONCILIATION, moduleId = id32,
+                data = org.json.JSONObject().put("requestedEnabled", enabled)))
         } catch (error: Exception) {
             if (error is java.util.concurrent.CancellationException) throw error
             if (error is InterruptedException) {

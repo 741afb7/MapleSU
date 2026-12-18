@@ -31,4 +31,24 @@ class ModuleOperationScopeTest {
         }
         Unit
     }
+    @Test fun replacementRetiresTheExactTargetAfterDispatchButItsOwnRemoveDoesNot() {
+        val firstActivation = Any()
+        var activation = firstActivation
+        var installation = 1L
+        var owner = 1L
+        var session = 1L
+        val scope = ModuleMutationScope(firstActivation, { activation }, 1L, { installation },
+            { owner == 1L }, { session == 1L })
+        assertTrue(scope.current())
+        // A flag change on this installation leaves its lifetime intact.
+        assertTrue(scope.current())
+        installation = 2L
+        assertFalse(scope.current())
+        installation = 1L; owner = 2L
+        assertFalse(scope.current())
+        owner = 1L; session = 2L
+        assertFalse(scope.current())
+        session = 1L; activation = Any()
+        assertFalse(scope.current())
+    }
 }

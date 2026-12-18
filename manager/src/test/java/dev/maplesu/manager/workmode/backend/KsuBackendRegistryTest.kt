@@ -649,3 +649,12 @@ class KsuBackendRegistryTest {
         assertEquals(listOf("set:true", "save", "set:false", "save"), calls)
     }
 }
+
+/** 一次"部署成功"的 KSU bootstrap 结果（顶层：嵌套 fake 的默认参数也能用）。 */
+private fun deployed(): KsuBootstrapResult = KsuBootstrapResult(
+    status = KsuBootstrapResult.Status.DEPLOYED,
+    ksudPath = "/data/adb/ksud",
+    workDirKsudPath = "/data/adb/ksu/bin/ksud",
+    libadbrootPath = "/data/adb/ksu/lib/libadbroot.so",
+    detail = "labelVerified=null",
+)
