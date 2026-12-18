@@ -8,7 +8,7 @@ using u32=uint32_t; using u64=uint64_t;
 #define READ_ONCE(x) (x)
 #define WRITE_ONCE(x,v) ((x)=(v))
 #define raw_spin_lock_irqsave(lock,irq) do {(irq)=0;} while(0)
-#define raw_spin_unlock_irqrestore(lock,irq) do {} while(0)
+#define raw_spin_unlock_irqrestore(lock,irq) do {(void)(irq);} while(0)
 #define GFP_KERNEL 0
 #define MSU_MANAGEMENT_SLOTS 4
 #define MSU_SU_REGISTRY_MAX_UIDS 8
