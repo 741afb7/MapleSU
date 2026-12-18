@@ -233,8 +233,7 @@ def raw_build(incoming):
     try:
         run(BASE, 'pull-support', ['docker', 'pull', 'ghcr.io/ylarod/ddk-min@sha256:' + IMAGES['android16-6.12']])
         report['support'] = builder.build_support(output)
-        run(BASE, 'release-support-image', ['docker', 'image', 'rm',
-            'ghcr.io/ylarod/ddk-min@sha256:' + IMAGES['android16-6.12']])
+        # Retirement bootstrap is compiled from 6.12 for every raw family.
         for family in sorted(builder.RAW_FAMILIES):
             run(BASE, 'pull-raw-' + family, ['docker', 'pull', 'ghcr.io/ylarod/ddk-min@sha256:' + IMAGES[family]])
             row = builder.build(family, output)
@@ -243,9 +242,13 @@ def raw_build(incoming):
             if row['exitCode'] or row.get('buildError') or row.get('metadataError') or \
                     not row.get('payload', {}).get('referenceAbi', {}).get('complete') or \
                     not row.get('payload', {}).get('callbackCfi', {}).get('supported'):
+                print(json.dumps(dict(family=family, metadataError=row.get('metadataError'),
+                    referenceMissing=row.get('payload', {}).get('referenceAbi', {}).get('missing'),
+                    cfiMissing=row.get('payload', {}).get('callbackCfi', {}).get('missing')), indent=2), flush=True)
                 raise RuntimeError('Raw build/ABI/CFI failed: ' + family)
-            run(BASE, 'release-raw-image-' + family, ['docker', 'image', 'rm',
-                'ghcr.io/ylarod/ddk-min@sha256:' + IMAGES[family]])
+            if family != 'android16-6.12':
+                run(BASE, 'release-raw-image-' + family, ['docker', 'image', 'rm',
+                    'ghcr.io/ylarod/ddk-min@sha256:' + IMAGES[family]])
     finally:
         report['inputsUnchanged'] = all(builder.sha(ROOT / name) == value for name, value in inputs.items())
         save(output / 'results.json', report)
