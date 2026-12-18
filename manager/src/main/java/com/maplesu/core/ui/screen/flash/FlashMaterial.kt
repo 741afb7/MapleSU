@@ -3,7 +3,6 @@ package com.maplesu.core.ui.screen.flash
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -24,18 +23,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +43,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.maplesu.core.R
+import com.maplesu.core.ui.component.InstallActionButton
 import com.maplesu.core.ui.component.KeyEventBlocker
 import com.maplesu.core.ui.component.material.ExpressiveScaffold
 import com.maplesu.core.ui.component.material.SnackBarHost
@@ -125,7 +118,8 @@ fun FlashScreenMaterial(
                 FlashResultActions(state, actions)
                 Spacer(
                     Modifier.height(
-                        16.dp + 54.dp + navBars.calculateBottomPadding() + captionBar.calculateBottomPadding()
+                        (if (state.directInstall && state.displayStatus == FlashingStatus.SUCCESS) 136.dp else 16.dp) +
+                            navBars.calculateBottomPadding() + captionBar.calculateBottomPadding()
                     )
                 )
             }
@@ -137,47 +131,29 @@ fun FlashScreenMaterial(
 }
 
 @Composable
-private fun DirectInstallActions(
-    state: FlashUiState,
-    actions: FlashScreenActions,
-    modifier: Modifier = Modifier,
-) {
-    Row(
+private fun DirectInstallActions(state: FlashUiState, actions: FlashScreenActions, modifier: Modifier = Modifier) {
+    Column(
         modifier = modifier.fillMaxWidth().padding(
             start = 16.dp, end = 16.dp,
             bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
                 WindowInsets.captionBar.asPaddingValues().calculateBottomPadding(),
         ),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box {
-            if (state.canSaveBoot) {
-                OutlinedButton(onClick = actions.onSaveBoot) {
-                    Text(stringResource(R.string.install_boot_action_save))
-                }
-            }
+        if (state.canSaveBoot) {
+            InstallActionButton(stringResource(R.string.install_boot_action_save), actions.onSaveBoot)
         }
         if (state.showRebootAction || state.showCloseAction) {
-            FloatingActionButton(onClick = {
-                if (!state.actionInProgress) {
-                    if (state.showRebootAction) actions.onReboot() else actions.onClose()
-                }
-            }) {
-                if (state.actionInProgress) {
-                    CircularWavyProgressIndicator(modifier = Modifier.size(24.dp))
-                } else {
-                    Icon(
-                        if (state.showRebootAction) Icons.Filled.Refresh else Icons.Filled.Close,
-                        stringResource(if (state.showRebootAction) state.rebootLabelRes else R.string.close),
-                    )
-                }
-            }
+            InstallActionButton(
+                text = stringResource(if (state.showRebootAction) state.rebootLabelRes else R.string.close),
+                onClick = { if (state.showRebootAction) actions.onReboot() else actions.onClose() },
+                primary = true,
+                busy = state.actionInProgress,
+            )
         }
     }
 }
 
-/** 非直装成功态保留原有重启入口；失败时保留事务恢复入口。 */
 @Composable
 private fun FlashResultActions(state: FlashUiState, actions: FlashScreenActions) {
     if (state.displayStatus == FlashingStatus.FLASHING) return
@@ -185,57 +161,36 @@ private fun FlashResultActions(state: FlashUiState, actions: FlashScreenActions)
     state.recoveryMessage?.takeUnless { state.displayStatus == FlashingStatus.PENDING }?.let {
         Text(com.maplesu.core.ui.util.OperationErrorText.localize(it), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
     }
-    if (state.canQuery) {
-        OutlinedButton(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            enabled = !state.querying,
-            onClick = actions.onQueryOriginalTask,
-        ) { Text(stringResource(if (state.querying) R.string.installer_recovery_querying else R.string.installer_recovery_query)) }
-    }
-    // Awaiting the original operation exposes only its query action, never restore/reboot.
-    if (state.displayStatus == FlashingStatus.PENDING) return
-    if (state.canReturnToPreparation && state.displayStatus == FlashingStatus.FAILED) {
-        OutlinedButton(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            onClick = actions.onReturnToPreparation,
-        ) { Text(stringResource(R.string.installer_recovery_return)) }
-    }
-    if (state.canRestore) {
-        OutlinedButton(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            onClick = actions.onRestore,
-        ) { Text(stringResource(R.string.flash_restore_pre_install)) }
-    }
-    if (!state.canSaveBoot && !state.showRebootAction && !state.showCloseAction) return
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (state.canQuery) {
+            InstallActionButton(
+                text = stringResource(if (state.querying) R.string.installer_recovery_querying else R.string.installer_recovery_query),
+                onClick = actions.onQueryOriginalTask,
+                enabled = !state.querying,
+                busy = state.querying,
+            )
+        }
+        // Only observe the original operation while its result is pending.
+        if (state.displayStatus == FlashingStatus.PENDING) return@Column
+        if (state.canReturnToPreparation && state.displayStatus == FlashingStatus.FAILED) {
+            InstallActionButton(stringResource(R.string.installer_recovery_return), actions.onReturnToPreparation)
+        }
+        if (state.canRestore) {
+            InstallActionButton(text = stringResource(R.string.flash_restore_pre_install), onClick = actions.onRestore)
+        }
+        if (!state.canSaveBoot && !state.showRebootAction && !state.showCloseAction) return@Column
         if (state.canSaveBoot) {
-            Button(
-                modifier = Modifier.weight(1f),
-                onClick = actions.onSaveBoot,
-            ) { Text(stringResource(R.string.install_boot_action_save)) }
+            InstallActionButton(stringResource(R.string.install_boot_action_save), actions.onSaveBoot, primary = true)
         }
         if (state.showRebootAction || state.showCloseAction) {
-            Button(
-                modifier = Modifier.weight(1f),
-                enabled = !state.actionInProgress,
+            InstallActionButton(
+                text = stringResource(if (state.showCloseAction) R.string.close
+                    else if (state.showLog) state.rebootLabelRes else R.string.install_boot_action_flash),
                 onClick = { if (state.showRebootAction) actions.onReboot() else actions.onClose() },
-            ) {
-                if (state.actionInProgress) {
-                    CircularWavyProgressIndicator(modifier = Modifier.size(24.dp))
-                } else {
-                    Text(
-                        stringResource(
-                            if (state.showCloseAction) R.string.close
-                            else if (state.showLog) state.rebootLabelRes else R.string.install_boot_action_flash
-                        )
-                    )
-                }
-            }
+                primary = true,
+                busy = state.actionInProgress,
+            )
         }
     }
 }

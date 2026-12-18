@@ -259,7 +259,8 @@ internal class UltraKernelOriginalRecovery(private val assets: UltraKernelAssetS
 
     fun recover(currentBoot: File, receiptsDirectory: File, originals: List<File>, output: File,
         generatedOnly: Boolean = false): Recovered? {
-        if (dev.maplesu.image.UltraInitBootProducer.recognizes(currentBoot)) {
+        if (dev.maplesu.image.UltraInitBootProducer.hasInstalledPayload(currentBoot) &&
+            dev.maplesu.image.UltraInitBootProducer.recognizes(currentBoot)) {
             check(output.isDirectory || output.mkdirs()) { "ULTRA_KERNEL_RECOVERY_OUTPUT_CREATE_FAILED" }
             val namespace = dev.maplesu.image.UltraInitBootProducer.readDeploymentNamespace(currentBoot)
                 ?.let(UltraKernelDeploymentNamespace::decode)
@@ -269,6 +270,7 @@ internal class UltraKernelOriginalRecovery(private val assets: UltraKernelAssetS
             val release = if (report.kernelSize > 0L) UltraKernelSpec.releaseOf(UltraKernelPlan.readKernel(restored)) else ""
             return Recovered(restored, Source.IMAGE_BOUND_EXACT_INPUT, release, namespace)
         }
+        if (dev.maplesu.image.UltraInitBootProducer.hasRamdiskRecoveryRecord(currentBoot)) return null
         // An exact archived kernel proof also covers historical diagnostic images whose
         // embedded inverse predates their final writes. Unknown images still fail closed.
         if (generatedOnly) archivedKernel(currentBoot)?.let { pristine ->
@@ -341,6 +343,7 @@ internal class UltraKernelOriginalRecovery(private val assets: UltraKernelAssetS
 
     private fun embeddedKernel(currentBoot: File): RecoveredKernel? {
         if (!currentBoot.isFile || currentBoot.length() !in 1..UltraKernelCatalog.MAX_IMAGE_BYTES) return null
+        if (dev.maplesu.image.UltraInitBootProducer.hasRamdiskRecoveryRecord(currentBoot)) return null
         val directory = Files.createTempDirectory("maplesu-recovery-read-").toFile()
         val record = File(directory, "record.bin")
         try {
@@ -360,6 +363,7 @@ internal class UltraKernelOriginalRecovery(private val assets: UltraKernelAssetS
 
     private fun exactEmbedded(currentBoot: File, output: File): Recovered? {
         if (!currentBoot.isFile || currentBoot.length() !in 1..UltraKernelCatalog.MAX_IMAGE_BYTES) return null
+        if (dev.maplesu.image.UltraInitBootProducer.hasRamdiskRecoveryRecord(currentBoot)) return null
         if (!output.isDirectory && !output.mkdirs()) throw IOException("ULTRA_KERNEL_RECOVERY_OUTPUT_CREATE_FAILED:$output")
         val directory = Files.createTempDirectory(output.toPath(), "exact-recovery-").toFile()
         val record = File(directory, "record.bin")

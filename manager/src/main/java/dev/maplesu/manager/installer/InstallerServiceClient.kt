@@ -195,11 +195,11 @@ internal object InstallerServiceClient {
         try {
             if ("init_boot" in observed.partitions) {
                 val image = capturePairedInitBoot(context, observed, File(directory, "init_boot.img"))
-                if (dev.maplesu.image.UltraInitBootProducer.recognizes(image)) return "init_boot"
+                if (dev.maplesu.image.UltraInitBootProducer.hasInstalledPayload(image)) return "init_boot"
             }
             if ("boot" in observed.partitions) {
                 val image = capturePairedBoot(context, observed, File(directory, "boot.img"))
-                if (dev.maplesu.image.UltraInitBootProducer.recognizes(image)) return "boot"
+                if (dev.maplesu.image.UltraInitBootProducer.hasInstalledPayload(image)) return "boot"
                 val recovery = dev.maplesu.manager.ultrakernel.UltraKernelOriginalRecovery(
                     dev.maplesu.manager.ultrakernel.UltraKernelContextAssets(context))
                 val receipts = dev.maplesu.manager.compat.UltraStateStorage.flash(context.filesDir)

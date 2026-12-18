@@ -13,14 +13,14 @@ import java.io.InterruptedIOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 
-/** Carries only verified image lineage; PRE exports use the existing transaction transport. */
+/** Reads public deployment paths from immutable PRE exports; it does not certify a restore inverse. */
 internal class ModeSwitchCandidateInput(
     private val assets: UltraKernelAssetSource,
     private val receiptsDirectory: File,
 ) {
     fun readSource(input: File): UltraKernelDeploymentNamespace? =
-        if (BootImageInspector.inspect(input).kernelSize == 0L || UltraInitBootProducer.recognizes(input)) {
-            UltraInitBootProducer.readDeploymentNamespace(input)?.let(UltraKernelDeploymentNamespace::decode)
+        if (BootImageInspector.inspect(input).kernelSize == 0L || UltraInitBootProducer.hasInstalledPayload(input)) {
+            UltraInitBootProducer.readDeploymentNamespaceForInstall(input)?.let(UltraKernelDeploymentNamespace::decode)
         } else {
             UltraKernelOriginalRecovery(assets).generatedKernelWithDeployment(input, receiptsDirectory)?.deploymentNamespace
         }

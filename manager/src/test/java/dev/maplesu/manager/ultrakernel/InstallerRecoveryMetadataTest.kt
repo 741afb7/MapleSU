@@ -41,7 +41,7 @@ class InstallerRecoveryMetadataTest {
         val image = File(temporary.newFolder(), "stale-record.img")
         BootImageRebuilder.rebuildRamdiskWithRecoveryFile(f.installed, stockRamdisk, image, record, policy)
         val before = image.readBytes()
-        assertNull(UltraInitBootProducer.readDeploymentNamespace(image))
+        assertNull(UltraInitBootProducer.readDeploymentNamespaceForInstall(image))
         assertNull(ModeSwitchCandidateInput(assets, temporary.newFolder()).readSource(image))
         val next = File(temporary.newFolder(), "patched.img")
         UltraInitBootProducer.produce(image, next, f.artifact)

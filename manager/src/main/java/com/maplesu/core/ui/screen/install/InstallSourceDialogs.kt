@@ -2,7 +2,8 @@ package com.maplesu.core.ui.screen.install
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults as MaterialButtonDefaults
@@ -50,15 +51,15 @@ internal fun UltraModuleChoiceDialog(
             onDismissRequest = dismiss,
             title = { Text(title) },
             text = { Text(message) },
-            // One row fixes the requested physical order: gray Confirm on the left, blue No on the right.
+            // Keep the existing gray/blue choices in full-width, vertically stacked actions.
             confirmButton = {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = onKeep, enabled = !state.busy, modifier = Modifier.weight(1f),
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(shape = RoundedCornerShape(12.dp), onClick = onKeep, enabled = !state.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         colors = MaterialButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
                         )) { Text(stringResource(R.string.confirm)) }
-                    Button(onClick = onRemove, enabled = !state.busy, modifier = Modifier.weight(1f),
+                    Button(shape = RoundedCornerShape(12.dp), onClick = onRemove, enabled = !state.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         colors = MaterialButtonDefaults.buttonColors(containerColor = blue, contentColor = Color.White)) {
                         Text(stringResource(R.string.install_keep_modules_no))
                     }
@@ -70,12 +71,12 @@ internal fun UltraModuleChoiceDialog(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 MiuixText(message, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    MiuixButton(onClick = onKeep, enabled = !state.busy, modifier = Modifier.weight(1f),
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MiuixButton(cornerRadius = 12.dp, onClick = onKeep, enabled = !state.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         colors = ButtonDefaults.buttonColors(color = MiuixTheme.colorScheme.secondaryContainer)) {
                         MiuixText(stringResource(R.string.confirm), color = MiuixTheme.colorScheme.onSurface)
                     }
-                    MiuixButton(onClick = onRemove, enabled = !state.busy, modifier = Modifier.weight(1f),
+                    MiuixButton(cornerRadius = 12.dp, onClick = onRemove, enabled = !state.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         colors = ButtonDefaults.buttonColors(color = blue)) {
                         MiuixText(stringResource(R.string.install_keep_modules_no), color = Color.White)
                     }

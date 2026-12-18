@@ -105,6 +105,9 @@ object OperationErrorText {
     private val sdkNames = sdkErrors.toMap() +
         ("ERR_MAPLESU_ENV_UNPREPARED" to "SDK 工作环境尚未准备完成")
     private val exact = mapOf(
+        "ULTRA_INIT_BOOT_RECOVERY_CHECKSUM" to "启动镜像中的恢复记录与当前 ramdisk 校验不一致",
+        "ULTRA_INIT_BOOT_RECOVERY_MISSING" to "当前镜像含 SDK 文件，但缺少对应恢复记录",
+        "ULTRA_INIT_BOOT_RECOVERY_TARGET" to "镜像恢复记录与保存的原始 ramdisk 不匹配",
         "SU_AUTH_APPLY_PENDING" to "授权决策已保存，正在完成应用",
         "SU_AUTH_REVISION_CHANGED" to "授权记录已被后续操作更新",
         "SU_AUTH_SCOPE_CHANGED" to "本次授权请求绑定的会话已变更",
@@ -276,6 +279,7 @@ object OperationErrorText {
         "COMMIT_UNKNOWN" to "提交结果尚未确认，请查询原任务", "RECEIPT_UNKNOWN" to "操作回执尚未确认",
         "SCOPE_CHANGED" to "本次请求绑定的会话已变更", "IDENTITY_CHANGED" to "本次请求绑定的身份已变更",
         "CONTEXT_CHANGED" to "本次请求的执行环境已变更", "READBACK_FAILED" to "操作后的实际读回失败",
+        "CHECKSUM" to "数据完整性校验失败",
         "ROLLBACK_FAILED" to "恢复安装前状态失败", "HASH_MISMATCH" to "文件摘要不匹配",
         "VERSION_MISMATCH" to "实际版本与所需版本不匹配", "NOT_INSTALLED" to "所需组件尚未安装",
         "NOT_FOUND" to "未找到所需数据或组件", "TIMEOUT" to "操作等待超时",

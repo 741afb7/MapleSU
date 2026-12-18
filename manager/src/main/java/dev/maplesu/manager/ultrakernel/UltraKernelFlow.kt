@@ -45,7 +45,7 @@ internal class UltraKernelFlow internal constructor(
     @Synchronized
     private fun withInitBootDeployment(base: File, artifact: UltraInitBootProducer.Artifact,
         recoveredDeployment: UltraKernelDeploymentNamespace?): UltraInitBootProducer.Artifact {
-        val retained = UltraInitBootProducer.readDeploymentNamespace(base)?.let(UltraKernelDeploymentNamespace::decode)
+        val retained = UltraInitBootProducer.readDeploymentNamespaceForInstall(base)?.let(UltraKernelDeploymentNamespace::decode)
         check(retained == null || recoveredDeployment == null ||
             retained.record().contentEquals(recoveredDeployment.record())) { "ULTRA_INIT_BOOT_DEPLOYMENT_NAMESPACE_CONFLICT" }
         (retained ?: recoveredDeployment)?.let { selectedDeploymentNamespace = it }
@@ -240,13 +240,13 @@ internal class UltraKernelFlow internal constructor(
     private fun recoverModuleBase(base: File, output: File): UltraKernelOriginalRecovery.Recovered? {
         val recovery = UltraKernelOriginalRecovery(assets)
         fun restore(input: File, directory: File): UltraKernelOriginalRecovery.Recovered? {
-            if (!UltraInitBootProducer.recognizes(input))
+            if (!UltraInitBootProducer.hasInstalledPayload(input))
                 recovery.recoverImageBoundExactInput(input, directory)?.let { return it }
             return recovery.recover(input, workspace, emptyList(), directory)
                 ?: recovery.recover(input, workspace, emptyList(), directory, generatedOnly = true)
         }
         val restored = restore(base, File(output, "carrier")) ?: return null
-        if (!UltraInitBootProducer.recognizes(base)) return restored
+        if (!UltraInitBootProducer.hasInstalledPayload(base)) return restored
         // A module's first recorded input can itself be an older raw patch.
         val raw = restore(restored.image, File(output, "raw")) ?: return restored
         check(restored.deploymentNamespace == null || raw.deploymentNamespace == null ||

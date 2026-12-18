@@ -3,7 +3,6 @@ package com.maplesu.core.ui.screen.flash
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -22,9 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,20 +38,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.maplesu.core.R
+import com.maplesu.core.ui.component.InstallActionButton
 import com.maplesu.core.ui.component.KeyEventBlocker
 import com.maplesu.core.ui.theme.LocalEnableBlur
 import com.maplesu.core.ui.util.BlurredBar
 import com.maplesu.core.ui.util.miuixBarColor
 import com.maplesu.core.ui.util.rememberBlurBackdrop
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.FloatingActionButton
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -127,7 +120,7 @@ fun FlashScreenMiuix(
                 FlashResultActions(state, actions)
                 Spacer(
                     Modifier.height(
-                        (if (state.directInstall) 80.dp else 12.dp) + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+                        (if (state.directInstall && state.displayStatus == FlashingStatus.SUCCESS) 136.dp else 12.dp) + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
                                 WindowInsets.captionBar.asPaddingValues().calculateBottomPadding()
                     )
                 )
@@ -140,50 +133,29 @@ fun FlashScreenMiuix(
 }
 
 @Composable
-private fun DirectInstallActions(
-    state: FlashUiState,
-    actions: FlashScreenActions,
-    modifier: Modifier = Modifier,
-) {
-    Row(
+private fun DirectInstallActions(state: FlashUiState, actions: FlashScreenActions, modifier: Modifier = Modifier) {
+    Column(
         modifier = modifier.fillMaxWidth().padding(
-            start = 20.dp, end = 20.dp,
-            bottom = 20.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+            start = 16.dp, end = 16.dp,
+            bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
                 WindowInsets.captionBar.asPaddingValues().calculateBottomPadding(),
         ),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box {
-            if (state.canSaveBoot) {
-                TextButton(
-                    text = stringResource(R.string.install_boot_action_save),
-                    colors = ButtonDefaults.textButtonColors(),
-                    onClick = actions.onSaveBoot,
-                )
-            }
+        if (state.canSaveBoot) {
+            InstallActionButton(stringResource(R.string.install_boot_action_save), actions.onSaveBoot)
         }
         if (state.showRebootAction || state.showCloseAction) {
-            FloatingActionButton(onClick = {
-                if (!state.actionInProgress) {
-                    if (state.showRebootAction) actions.onReboot() else actions.onClose()
-                }
-            }, shadowElevation = 0.dp) {
-                if (state.actionInProgress) {
-                    InfiniteProgressIndicator(color = colorScheme.onPrimary)
-                } else {
-                    Icon(
-                        if (state.showRebootAction) Icons.Filled.Refresh else Icons.Filled.Close,
-                        stringResource(if (state.showRebootAction) state.rebootLabelRes else R.string.close),
-                        tint = colorScheme.onPrimary,
-                    )
-                }
-            }
+            InstallActionButton(
+                text = stringResource(if (state.showRebootAction) state.rebootLabelRes else R.string.close),
+                onClick = { if (state.showRebootAction) actions.onReboot() else actions.onClose() },
+                primary = true,
+                busy = state.actionInProgress,
+            )
         }
     }
 }
 
-/** 非直装成功态与失败恢复动作，与 Material 使用同一判据。 */
 @Composable
 private fun FlashResultActions(state: FlashUiState, actions: FlashScreenActions) {
     if (state.displayStatus == FlashingStatus.FLASHING) return
@@ -191,63 +163,36 @@ private fun FlashResultActions(state: FlashUiState, actions: FlashScreenActions)
     state.recoveryMessage?.takeUnless { state.displayStatus == FlashingStatus.PENDING }?.let {
         Text(com.maplesu.core.ui.util.OperationErrorText.localize(it), modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
     }
-    if (state.canQuery) {
-        TextButton(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            text = stringResource(if (state.querying) R.string.installer_recovery_querying else R.string.installer_recovery_query),
-            enabled = !state.querying,
-            colors = ButtonDefaults.textButtonColors(),
-            onClick = actions.onQueryOriginalTask,
-        )
-    }
-    // Awaiting the original operation exposes only its query action, never restore/reboot.
-    if (state.displayStatus == FlashingStatus.PENDING) return
-    if (state.canReturnToPreparation && state.displayStatus == FlashingStatus.FAILED) {
-        TextButton(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            text = stringResource(R.string.installer_recovery_return),
-            colors = ButtonDefaults.textButtonColors(),
-            onClick = actions.onReturnToPreparation,
-        )
-    }
-    if (state.canRestore) {
-        TextButton(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            text = stringResource(R.string.flash_restore_pre_install),
-            colors = ButtonDefaults.textButtonColors(),
-            onClick = actions.onRestore,
-        )
-    }
-    if (!state.canSaveBoot && !state.showRebootAction && !state.showCloseAction) return
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        if (state.canSaveBoot) {
-            TextButton(
-                modifier = Modifier.weight(1f),
-                text = stringResource(R.string.install_boot_action_save),
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = actions.onSaveBoot,
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (state.canQuery) {
+            InstallActionButton(
+                text = stringResource(if (state.querying) R.string.installer_recovery_querying else R.string.installer_recovery_query),
+                onClick = actions.onQueryOriginalTask,
+                enabled = !state.querying,
+                busy = state.querying,
             )
         }
+        // Only observe the original operation while its result is pending.
+        if (state.displayStatus == FlashingStatus.PENDING) return@Column
+        if (state.canReturnToPreparation && state.displayStatus == FlashingStatus.FAILED) {
+            InstallActionButton(stringResource(R.string.installer_recovery_return), actions.onReturnToPreparation)
+        }
+        if (state.canRestore) {
+            InstallActionButton(text = stringResource(R.string.flash_restore_pre_install), onClick = actions.onRestore)
+        }
+        if (!state.canSaveBoot && !state.showRebootAction && !state.showCloseAction) return@Column
+        if (state.canSaveBoot) {
+            InstallActionButton(stringResource(R.string.install_boot_action_save), actions.onSaveBoot, primary = true)
+        }
         if (state.showRebootAction || state.showCloseAction) {
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                if (state.actionInProgress) {
-                    InfiniteProgressIndicator()
-                } else {
-                    TextButton(
-                        modifier = Modifier.fillMaxWidth(),
-                        text = stringResource(
-                            if (state.showCloseAction) R.string.close
-                            else if (state.showLog) state.rebootLabelRes else R.string.install_boot_action_flash
-                        ),
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        onClick = { if (state.showRebootAction) actions.onReboot() else actions.onClose() },
-                    )
-                }
-            }
+            InstallActionButton(
+                text = stringResource(if (state.showCloseAction) R.string.close
+                    else if (state.showLog) state.rebootLabelRes else R.string.install_boot_action_flash),
+                onClick = { if (state.showRebootAction) actions.onReboot() else actions.onClose() },
+                primary = true,
+                busy = state.actionInProgress,
+            )
         }
     }
 }

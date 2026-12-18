@@ -159,7 +159,7 @@ internal object NativeInstallTransaction {
             if (operation == "INSTALL") {
                 val other = if (partition == "boot") "init_boot" else "boot"
                 val image = pre[other]
-                val ownsOther = image != null && (dev.maplesu.image.UltraInitBootProducer.recognizes(image) ||
+                val ownsOther = image != null && (dev.maplesu.image.UltraInitBootProducer.hasInstalledPayload(image) ||
                     dev.maplesu.image.RamdiskInspector.inspect(image).let { ramdisk ->
                         ramdisk.hasKernelsuKo || ramdisk.hasKsuConfig || ramdisk.hasKsud || ramdisk.hasSevenkKo ||
                             ramdisk.entries.any { it.path.removePrefix("./") == "stock_image.sha1" }
