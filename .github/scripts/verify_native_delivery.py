@@ -90,23 +90,48 @@ def main():
     member('dev/console', 0o20600, major=5, minor=1)
     member('init', 0o100755, (OUT / 'init').read_bytes())
     member('TRAILER!!!', 0)
+    packed_ramdisk = (OUT / 'flow/candidate.ramdisk').read_bytes()
+    ramdisk = gzip.decompress(packed_ramdisk) if packed_ramdisk.startswith(b'\x1f\x8b') else packed_ramdisk
+    cursor, bridge = 0, None
+    while cursor + 110 <= len(ramdisk):
+        if ramdisk[cursor:cursor+6] not in (b'070701', b'070702'):
+            raise ValueError('Candidate ramdisk CPIO format differs')
+        length = int(ramdisk[cursor+54:cursor+62], 16)
+        namesize = int(ramdisk[cursor+94:cursor+102], 16)
+        name = ramdisk[cursor+110:cursor+110+namesize-1].decode()
+        start = (cursor + 110 + namesize + 3) & -4
+        if name == '.maplesu_ultra/bridge.ko':
+            bridge = ramdisk[start:start+length]
+        cursor = (start + length + 3) & -4
+        if name == 'TRAILER!!!':
+            break
+    if not bridge or not bridge.startswith(b'\x7fELF'):
+        raise ValueError('Final boot bridge bytes missing')
     initrd = OUT / 'initramfs.cpio.gz'
     initrd.write_bytes(gzip.compress(cpio, mtime=0))
+    patched_initrd = OUT / 'patched-initramfs.cpio.gz'
+    trailer = bytes(cpio).rfind(b'070701')
+    del cpio[trailer:]
+    member('bridge.ko', 0o100600, bridge)
+    member('TRAILER!!!', 0)
+    patched_initrd.write_bytes(gzip.compress(cpio, mtime=0))
     for name, target in (('stock', OUT / 'reference.Image'), ('patched', OUT / 'flow/candidate.kernel')):
         command = ['qemu-system-aarch64', '-machine', 'virt,gic-version=3', '-cpu', 'max',
             '-m', '2048', '-smp', '2', '-nographic', '-no-reboot', '-kernel', str(target),
-            '-initrd', str(initrd), '-append', 'console=ttyAMA0 earlycon=pl011,0x9000000 '
+            '-initrd', str(patched_initrd if name == 'patched' else initrd), '-append', 'console=ttyAMA0 earlycon=pl011,0x9000000 '
             'nokaslr rdinit=/init panic=-1']
         with (OUT / ('qemu-' + name + '.log')).open('xb') as log:
             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=180)
         data = (OUT / ('qemu-' + name + '.log')).read_bytes()
         (OUT / ('qemu-' + name + '.command.json')).write_text(json.dumps(dict(command=command,
             exitCode=result.returncode, initReached=b'MAPLESU_QEMU_INIT_REACHED' in data), indent=2)+'\n')
-        if result.returncode or b'MAPLESU_QEMU_INIT_REACHED' not in data:
+        if (result.returncode or b'MAPLESU_QEMU_INIT_REACHED' not in data or
+                name == 'patched' and b'MAPLESU_QEMU_MODULE_LOADED' not in data):
             print(data[-18000:].decode(errors='replace'))
             raise RuntimeError('Kernel did not reach test init: ' + name)
     report = json.loads((OUT / 'flow/RESULT.json').read_bytes())
-    report.update(stockAndPatchedQemuInitReached=True, referenceKind='DDK-vmlinux-objcopy-kernel-in-host-boot-container',
+    report.update(stockAndPatchedQemuInitReached=True, finalBootBridgeLoadedInQemu=True,
+                  finalBootBridgeSha256=hashlib.sha256(bridge).hexdigest(), referenceKind='DDK-vmlinux-objcopy-kernel-in-host-boot-container',
                   ddkImage=image, kernelSha256=hashlib.sha256(kernel).hexdigest(),
                   nativePublication=cloud.identity(BASE / 'NATIVE-PUBLICATION.json'))
     (OUT / 'RESULT.json').write_text(json.dumps(report,indent=2)+'\n')

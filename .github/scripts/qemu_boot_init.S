@@ -7,6 +7,31 @@ _start:
     mov x2, #message_end-message
     mov x8, #64
     svc #0
+    mov x0, #-100
+    adr x1, bridge_path
+    mov x2, #0
+    mov x3, #0
+    mov x8, #56
+    svc #0
+    tbnz x0, #63, poweroff
+    adr x1, empty
+    mov x2, #0
+    mov x8, #273
+    svc #0
+    cbnz x0, module_failed
+    mov x0, #1
+    adr x1, module_ok
+    mov x2, #module_ok_end-module_ok
+    mov x8, #64
+    svc #0
+    b poweroff
+module_failed:
+    mov x0, #1
+    adr x1, module_error
+    mov x2, #module_error_end-module_error
+    mov x8, #64
+    svc #0
+poweroff:
     movz x0, #0xdead
     movk x0, #0xfee1, lsl #16
     movz x1, #0x1969
@@ -20,3 +45,13 @@ _start:
 message:
     .ascii "MAPLESU_QEMU_INIT_REACHED\n"
 message_end:
+bridge_path:
+    .asciz "/bridge.ko"
+empty:
+    .asciz ""
+module_ok:
+    .ascii "MAPLESU_QEMU_MODULE_LOADED\n"
+module_ok_end:
+module_error:
+    .ascii "MAPLESU_QEMU_MODULE_FAILED\n"
+module_error_end:
