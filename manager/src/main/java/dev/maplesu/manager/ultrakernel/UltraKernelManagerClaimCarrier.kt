@@ -633,7 +633,8 @@ internal object UltraKernelManagerClaimCarrier {
             // Keep the established contiguous encoding where it fits. On dense kernels only
             // build-owned support is relocated into permanent .text fragments; data stays data.
             val contiguousSizes = free.take(textCaves.size).map { it[1] - it[0] }.toMutableList()
-            val contiguous = listOf(bootstrap.size, materializer.size).sortedDescending().all { bytes ->
+            val contiguous = listOfNotNull(bootstrap.size, materializer.size, permissions?.size, continuation?.size)
+                .sortedDescending().all { bytes ->
                 val index = contiguousSizes.indices.filter { contiguousSizes[it] >= align(bytes, 4) }
                     .minByOrNull { contiguousSizes[it] }
                 if (index == null) false else { contiguousSizes[index] -= align(bytes, 4); true }
