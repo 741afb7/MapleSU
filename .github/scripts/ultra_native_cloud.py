@@ -139,7 +139,7 @@ def main():
             save(BASE / 'PYTHON-DEPENDENCY.json', dict(schema='maplesu-python-dependency-source/1',
                  distribution='pyelftools', version=elftools.__version__, files=files))
         run(folder, 'pull', ['docker', 'pull', record['ddkImage']])
-        command = ['docker', 'run', '--rm', '--network', 'none', '--cap-drop', 'ALL',
+        command = ['docker', 'run', '--rm', '--user', '0:0', '--network', 'none', '--cap-drop', 'ALL',
             '--mount', f'type=bind,source={ROOT},target={ROOT}',
             '-e', 'PYTHONPATH=' + str(deps), '-e', 'PYTHONDONTWRITEBYTECODE=1',
             '-e', 'SOURCE_DATE_EPOCH=1700000000', '--entrypoint', 'python3', record['ddkImage'],
