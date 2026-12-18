@@ -5,6 +5,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OperationErrorTextTest {
+    @Test fun kernelSpaceFailureNamesTheActualConstraintAndKeepsPlacementDetails() {
+        val code = "ULTRA_KERNEL_GENERATE_CAVE_UNAVAILABLE"
+        val shown = OperationErrorText.localize("$code:MANAGER_CLAIM:need=3212:largest=1992:purpose=executable")
+        assertTrue(shown.contains("补丁空间不足"))
+        assertTrue(shown.contains("原始码：$code"))
+        assertTrue(shown.contains("need=3212:largest=1992:purpose=executable"))
+        assertFalse(shown.contains("组件当前不可用"))
+    }
+
     @Test fun normalStatesAndBuildIdentityAreNotGuessedToBeErrors() {
         assertEquals("SDK_BUILD_ID=maplesu-test-123", OperationErrorText.localize("SDK_BUILD_ID=maplesu-test-123"))
         assertTrue(OperationErrorText.description("REBOOT_REQUIRED").contains("重启"))

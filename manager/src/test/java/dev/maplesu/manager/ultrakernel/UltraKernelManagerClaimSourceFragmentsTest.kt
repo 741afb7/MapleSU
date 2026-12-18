@@ -56,6 +56,28 @@ class UltraKernelManagerClaimSourceFragmentsTest {
             sourceSupport = if (compressed) UltraKernelManagerClaimPayload.SourceSupport(
                 0, 0, 5, 96, 56, 88, 24, 4, 56, 52, 8) else null)
 
+    @Test fun denseTextPlacesActualSupportAcrossPermanentCavesAndReservesAdaptersFirst() {
+        val image = kernel(4).apply {
+            fill(0x55, 1028, 17412)
+            repeat(10) { fill(0, 1028 + it * 1400, 2228 + it * 1400) }
+        }
+        val before = image.copyOf()
+        fun code(bytes: Int) = ByteArray(bytes).apply {
+            for (at in indices step 4) UltraKernelA64.writeLe32(this, at, UltraKernelA64.NOP.toLong())
+            UltraKernelA64.writeLe32(this, size - 4, UltraKernelA64.RET.toLong())
+        }
+        val result = UltraKernelManagerClaimCarrier.plan(image, Symbols(image.size), emptyList(), payload(1024).first,
+            code(3212), code(2440), permissions = ByteArray(884), continuation = ByteArray(500),
+            deploymentRecord = UltraKernelDeploymentNamespace.fromDirectoryName("ABCDEFGHIJKLMNOP").record(),
+            sourceSupport = UltraKernelManagerClaimPayload.SourceSupport(0, 0, 5, 96, 56, 88, 24, 4, 56, 52, 8))
+        assertArrayEquals(before, image)
+        assertTrue(result.records.count { it.role.startsWith("manager_claim:bootstrap:") } > 1)
+        assertTrue(result.records.count { it.role.startsWith("manager_claim:materializer:") } > 1)
+        assertEquals(884, result.records.single { it.role == "manager_claim:permissions" }.length)
+        val sorted = result.records.sortedBy { it.offset }
+        sorted.zipWithNext().forEach { (left, right) -> assertTrue(left.offset + left.length <= right.offset) }
+    }
+
     private fun word(bytes: ByteArray, at: Int) =
         ByteBuffer.wrap(bytes, at, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
