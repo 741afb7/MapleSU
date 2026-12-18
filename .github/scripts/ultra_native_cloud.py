@@ -112,11 +112,153 @@ def module_inner(family):
     save(folder / 'PRIVATE-HEADERS.json', headers)
 
 
+def restore_components(incoming, selection):
+    rows = []
+    handoff = None
+    for family in IMAGES:
+        archives = list(incoming.rglob(family + '.tar.gz'))
+        if len(archives) != 1:
+            raise ValueError('Expected one completed component: ' + family)
+        archive = archives[0]
+        declared = archive.parent / 'CURRENT-SOURCE-SELECTION.json'
+        if declared.read_bytes() != selection.read_bytes():
+            raise ValueError('Component source generation differs: ' + family)
+        with tarfile.open(archive) as packed:
+            for member in packed.getmembers():
+                path = Path(member.name)
+                if path.is_absolute() or '..' in path.parts or path.parts[0] != family or \
+                        member.issym() or member.islnk() or member.isdev():
+                    raise ValueError('Invalid component archive member')
+            if (BASE / family).exists():
+                raise ValueError('Component output already exists')
+            packed.extractall(BASE, filter='data')
+        folder = BASE / family
+        result = json.loads((folder / 'RESULT.json').read_bytes())
+        if result['status'] != 'COMPILED' or result['sourceSelection']['sha256'] != identity(selection)['sha256']:
+            raise ValueError('Component was not compiled successfully')
+        candidate = archive.parent / 'maplesu-ultra-init'
+        if not candidate.exists():
+            candidate = archive.parent / 'handoff/maplesu-ultra-init'
+        if handoff is None:
+            handoff = candidate.read_bytes()
+            (BASE / 'handoff').mkdir()
+            (BASE / 'handoff/maplesu-ultra-init').write_bytes(handoff)
+        if candidate.read_bytes() != handoff:
+            raise ValueError('Component handoff bytes differ')
+        for header in json.loads((folder / 'PRIVATE-HEADERS.json').read_bytes()):
+            original, saved = Path(header['original']['path']), Path(header['saved']['path'])
+            if not original.is_relative_to('/opt/ddk') or original.is_symlink() or \
+                    not saved.resolve().is_relative_to(folder.resolve()) or \
+                    any(identity(saved)[key] != header['original'][key] for key in ('bytes', 'sha256')):
+                raise ValueError('Selected private header identity/path differs')
+            if original.exists():
+                if original.read_bytes() != saved.read_bytes():
+                    raise ValueError('Selected private header conflict')
+            else:
+                subprocess.run(['sudo', 'install', '-D', '-m', '0644', str(saved), str(original)], check=True)
+        rows.append(dict(bundle=str(folder / 'bundle'), sourceSelection=str(folder / 'module/SOURCE-SELECTION.json'),
+                         strictBuild=str(folder / 'build/BUILD.json')))
+    plan = BASE / 'catalog-plan.json'
+    save(plan, dict(schema='maplesu-init-bridge-catalog-plan/2', components=rows))
+    run(BASE, 'catalog', [sys.executable, BRIDGE / 'package_catalog.py', '--plan', plan,
+                        '--output', BASE / 'catalog'])
+    return BASE / 'catalog/catalog-kmi.json', plan
+
+
+def raw_build(incoming):
+    selection, builder = freeze()
+    catalog, plan = restore_components(incoming, selection)
+    original_run = subprocess.run
+    docker_calls = []
+
+    def pinned_run(command, *args, **kwargs):
+        actual = list(command)
+        if actual and Path(str(actual[0])).name == 'docker' and 'run' in actual:
+            position = actual.index('run') + 1
+            actual[position:position] = ['--user', '0:0']
+            for family, digest in IMAGES.items():
+                actual = [str(value).replace('ghcr.io/ylarod/ddk-min:' + family + '-20260828',
+                          'ghcr.io/ylarod/ddk-min@sha256:' + digest) for value in actual]
+            docker_calls.append(dict(requested=list(map(str, command)), actual=actual))
+            save(BASE / 'RAW-DOCKER-COMMANDS.json', docker_calls)
+        return original_run(actual, *args, **kwargs)
+
+    subprocess.run = pinned_run
+    environment = builder.kernel_environment
+
+    def hosted_environment(family, output):
+        if family != 'android17-6.18':
+            return environment(family, output)
+        return (f'make -C /opt/ddk/kdir/{family} M=/output/{family} ARCH=arm64 LLVM=1',
+            ['--mount', f'type=bind,source={ROOT},target=/source,readonly',
+             '--mount', f'type=bind,source={output},target=/output'], family,
+            f'/opt/ddk/src/{family}/include/linux/fs_struct.h', f'/opt/ddk/kdir/{family}/vmlinux')
+
+    builder.kernel_environment = hosted_environment
+    inputs = {str(path.relative_to(ROOT)): builder.sha(path)
+              for path in builder.current_sources.build_inputs(builder)}
+    output = BASE / 'raw'
+    output.mkdir()
+    results = []
+    report = dict(inputs=inputs, inputsUnchanged=False, support={}, results=results, flags=builder.FLAGS,
+                  scope='Hosted fresh raw Kbuild with actual ABI/CFI collection; kernel/device execution is separate')
+    try:
+        run(BASE, 'pull-support', ['docker', 'pull', 'ghcr.io/ylarod/ddk-min@sha256:' + IMAGES['android16-6.12']])
+        report['support'] = builder.build_support(output)
+        run(BASE, 'release-support-image', ['docker', 'image', 'rm',
+            'ghcr.io/ylarod/ddk-min@sha256:' + IMAGES['android16-6.12']])
+        for family in sorted(builder.RAW_FAMILIES):
+            run(BASE, 'pull-raw-' + family, ['docker', 'pull', 'ghcr.io/ylarod/ddk-min@sha256:' + IMAGES[family]])
+            row = builder.build(family, output)
+            results.append(row)
+            save(output / 'PROGRESS.json', report)
+            if row['exitCode'] or row.get('buildError') or row.get('metadataError') or \
+                    not row.get('payload', {}).get('referenceAbi', {}).get('complete') or \
+                    not row.get('payload', {}).get('callbackCfi', {}).get('supported'):
+                raise RuntimeError('Raw build/ABI/CFI failed: ' + family)
+            run(BASE, 'release-raw-image-' + family, ['docker', 'image', 'rm',
+                'ghcr.io/ylarod/ddk-min@sha256:' + IMAGES[family]])
+    finally:
+        report['inputsUnchanged'] = all(builder.sha(ROOT / name) == value for name, value in inputs.items())
+        save(output / 'results.json', report)
+    builder.MODULE_ROUTE_BINDING = builder.inspect_selected_catalog(catalog, plan, builder.RUNTIME_LAYOUT_SELECTION)
+    builder.MODULE_ROUTE_INPUTS = (catalog, plan)
+    from policy_payload_publish import publish_existing
+    assets = BASE / 'assets/ultra-manager-claim'
+    if publish_existing(vars(builder), output, assets, inputs) != 0:
+        raise RuntimeError('Raw publication failed')
+    # Compile the OEM workqueue consumer closure separately, preserving standard candidates.
+    variant = BASE / 'raw-oem-work56'
+    variant.mkdir()
+    builder.MODULE_ROUTE_BINDING = builder.MODULE_ROUTE_INPUTS = None
+    builder.WORK_LAYOUT_VARIANT = builder.work_layout.VARIANT
+    run(BASE, 'pull-oem-support', ['docker', 'pull',
+        'ghcr.io/ylarod/ddk-min@sha256:' + IMAGES['android16-6.12']])
+    support = builder.build_support(variant)
+    run(BASE, 'pull-oem-61', ['docker', 'pull',
+        'ghcr.io/ylarod/ddk-min@sha256:' + IMAGES['android14-6.1']])
+    row = builder.build('android14-6.1', variant)
+    save(variant / 'results.json', dict(inputs=inputs, inputsUnchanged=all(
+        builder.sha(ROOT / name) == value for name, value in inputs.items()),
+        support=support, results=[row], flags=builder.FLAGS))
+    if row['exitCode'] or row.get('metadataError') or row.get('buildError'):
+        raise RuntimeError('OEM workqueue candidate build failed')
+    builder.work_layout.publish_variant(builder, variant, assets, inputs)
+    save(BASE / 'NATIVE-PUBLICATION.json', dict(passed=True, sourceSelection=identity(selection),
+         manifest=identity(assets / 'manifest.json'), catalog=identity(catalog), commit=os.environ['GITHUB_SHA']))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--family', choices=IMAGES, required=True)
+    parser.add_argument('--family', choices=IMAGES)
+    parser.add_argument('--raw-from', type=Path)
     parser.add_argument('--inside', action='store_true')
     args = parser.parse_args()
+    if args.raw_from:
+        raw_build(args.raw_from.resolve())
+        return
+    if not args.family:
+        parser.error('--family or --raw-from is required')
     if args.inside:
         module_inner(args.family)
         return

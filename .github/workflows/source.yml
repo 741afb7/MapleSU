@@ -10,6 +10,10 @@ on:
         description: 'Optional JSON array of Ultra native KMI families to rebuild'
         type: string
         default: ''
+      native_source_run:
+        description: 'Completed six-family Ultra native run to aggregate and build raw consumers'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -19,6 +23,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  ultra-raw:
+    if: github.event_name == 'workflow_dispatch' && inputs.native_source_run != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Install native analysis dependencies
+        run: python -m pip install -r requirements-native.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: ultra-native-*
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.native_source_run }}
+          path: .build/native-components-incoming
+      - name: Build all raw consumers and the OEM workqueue candidate
+        run: python .github/scripts/ultra_native_cloud.py --raw-from .build/native-components-incoming
+      - name: Preserve native publication and original build receipts
+        if: always()
+        run: |
+          tar -czf "$RUNNER_TEMP/ultra-native-publication.tar.gz" .build/ultra-native-cloud
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ultra-native-publication-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ultra-native-publication.tar.gz
+          if-no-files-found: error
+          retention-days: 14
   ultra-native:
     if: github.event_name == 'workflow_dispatch' && inputs.native_kmis != ''
     runs-on: ubuntu-latest
@@ -61,7 +100,7 @@ jobs:
             .build/ultra-native-cloud/handoff/ULTRA-INIT-BUILD.json
             .build/ultra-native-cloud/handoff/maplesu-ultra-init
   host:
-    if: inputs.native_kmis == ''
+    if: inputs.native_kmis == '' && inputs.native_source_run == ''
     strategy:
       fail-fast: false
       matrix:
@@ -220,7 +259,7 @@ jobs:
         run: python -m unittest discover -s tools/tests -p "test_build_su_jni_shim.py" -v
 
   sdk:
-    if: inputs.native_kmis == ''
+    if: inputs.native_kmis == '' && inputs.native_source_run == ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
