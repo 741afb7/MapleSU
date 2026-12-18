@@ -237,3 +237,5 @@
 - 读取 kernel inverse 前先区分 ramdisk recovery 格式，避免将旧 ramdisk 记录交给 kernel decoder。A/B 源选择、实际修补与精确恢复分别保留语义。
 - 安装、修补与结果页的文字操作按钮统一为整行长条、纵向排列、至少48dp触控高度和12dp圆角；日志展开/收起、保存、返回、查询、恢复、重启及相关确认按钮同样处理，两主题一致，顶部导航图标保持导航用途。
 - 镜像回归复用真实 Java fixture 时，先在云端构建 testClasses 并明确测试运行时加载位置。ClassNotFound 等夹具装配失败与产品断言红例分别归档，不将前者当作已复现产品错误。
+
+- invalidate 后的新读取先登记当前 generation 的 query，再串行等待旧 worker；旧读者收尾不得以旧 lambda 抢占新代。等待后继续沿原 deadline，全部观察者退役时不发起后续 query；同 key 旧异常污染测试使用握手并多轮复核，保持实际 JNI 零重叠。
