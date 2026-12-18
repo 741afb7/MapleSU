@@ -224,3 +224,5 @@
 - Normal 持久化先追踪完整适配器：已接线的 `SettingsFeatureAdapter.set` 本来执行 set→save，不以 ViewModel 缺少第二个 save 就推导漏持久化。保存失败保留已确认的当前内核变化和原 save 回执，界面不把它当作提交前全失败；未知保存不自动切另一命令重放。
 - 源码编辑先确认精确锚点和出现次数，保留未改行及原文件尾部。接口、实现、实际消费者与摘录型夹具同步更新；新增测试保留已有顶层 helper。原编译失败、测试断言失败与后续绿例独立留档，禁止以缩小测试集合掩盖原失败。
 - Native PACKAGED/ACCEPTED 与 Manager UI 接纳分开；正式签名步骤前在同一 checkout、同一配套输入和 release variant 执行对应 UI/lifecycle 测试。新 Manager/Kotlin 改动不误触 native 重编，但仍需当前 Manager 编译/测试回执。云端/QEMU 与 Android Helper/独立 UID 标准 SU 验收分别记录。
+
+- AGP 9.4 默认仅为 tested build type 注册 JVM 单测；发布签名前要求 release variant 时显式传入 `-Pandroid.onlyEnableUnitTestForTheTestedBuildType=false`，保留真实 `testReleaseUnitTest` 执行与 JUnit 上传。任务未注册、测试编译失败与断言失败分开归档，不把 Debug 单测代替 Release 门，也不为测试任务改动已冻结原生编译输入。
