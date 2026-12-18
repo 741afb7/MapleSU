@@ -10,7 +10,7 @@ fun main(args: Array<String>) {
     for (release in listOf("6.1.1", "6.6.1", "6.12.1", "6.18.1")) {
         val payload = UltraKernelManagerClaimPayload.load(assets, release)
         val roots = setOfNotNull(0, payload.bootEntryOffset, payload.deploymentBootEntryOffset,
-            payload.sourceSupport?.deploymentSourceBootEntryOffset, payload.retireWorkOffset)
+            payload.sourceSupport?.deploymentSourceBootEntryOffset, payload.retireWorkOffset, payload.retirementCallbackOffset)
         for ((name, binary, entries) in listOf(Triple("bootstrap", payload.bootstrap, roots),
             Triple("materializer", payload.materializer, setOf(0, requireNotNull(payload.sourceSupport).materializerSourceEntryOffset)))) {
             for (capacity in listOf(1024, 256, 128)) {

@@ -43,6 +43,8 @@ def main():
     subprocess.run([java, '-Xmx768m', '-cp', str(jar) + os.pathsep + cp,
                     'dev.maplesu.manager.ultrakernel.FragmentedSupportTestKt',
                     'manager/src/main/assets', str(out / 'fragment-tests')], check=True)
+    subprocess.run([sys.executable, str(Path(__file__).with_name('fragmented_support_emulation.py')),
+                    str(out / 'fragment-tests')], check=True)
     command = [sys.executable, 'tools/specgen/make_spec.py', '--boot', str(boot),
                '--assets', 'manager/src/main/assets', '--out', str(out / 'patch.spec'),
                '--receipt', str(out / 'production.json'), '--patched-kernel', str(out / 'candidate.Image'),

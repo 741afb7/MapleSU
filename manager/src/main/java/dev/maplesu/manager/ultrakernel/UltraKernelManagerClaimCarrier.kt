@@ -273,7 +273,7 @@ internal object UltraKernelManagerClaimCarrier {
             ksuCompatAbi = payload.ksuCompatAbi, sourceSupport = sourceSupport,
             taskProfile = payload.referenceAbi?.taskProfile,
             bootstrapEntries = setOfNotNull(0, payload.bootEntryOffset, payload.deploymentBootEntryOffset,
-                sourceSupport?.deploymentSourceBootEntryOffset, payload.retireWorkOffset))
+                sourceSupport?.deploymentSourceBootEntryOffset, payload.retireWorkOffset, payload.retirementCallbackOffset))
         val relayAt = requireNotNull(placed.continuationOffset)
         val relay = relay(relayAt, placed.bootstrapOffset, placed.anchorOffset, gate.offset.toInt())
         check(relay.size == RELAY_BYTES) { "ULTRA_KERNEL_MANAGER_CLAIM_RELAY_SIZE" }
@@ -632,17 +632,32 @@ internal object UltraKernelManagerClaimCarrier {
             }
             // Keep the established contiguous encoding where it fits. On dense kernels only
             // build-owned support is relocated into permanent .text fragments; data stays data.
-            fun contiguous(size: Int) = free.take(textCaves.size).any { it[1] - it[0] >= align(size, 4) }
-            val fragmented = source != null && (!contiguous(bootstrap.size) || !contiguous(materializer.size))
+            val contiguousSizes = free.take(textCaves.size).map { it[1] - it[0] }.toMutableList()
+            val contiguous = listOf(bootstrap.size, materializer.size).sortedDescending().all { bytes ->
+                val index = contiguousSizes.indices.filter { contiguousSizes[it] >= align(bytes, 4) }
+                    .minByOrNull { contiguousSizes[it] }
+                if (index == null) false else { contiguousSizes[index] -= align(bytes, 4); true }
+            }
+            val fragmented = source != null && !contiguous
+            val contiguousBootstrap: Int?
+            val contiguousMaterializer: Int?
+            if (fragmented) { contiguousBootstrap = null; contiguousMaterializer = null }
+            else if (bootstrap.size >= materializer.size) {
+                contiguousBootstrap = allocate(bootstrap.size, executable = true).first
+                contiguousMaterializer = allocate(materializer.size, executable = true).first
+            } else {
+                contiguousMaterializer = allocate(materializer.size, executable = true).first
+                contiguousBootstrap = allocate(bootstrap.size, executable = true).first
+            }
             val bootstrapCode = if (fragmented) UltraKernelFragmentedCode.place(bootstrap, bootstrapEntries) {
                 allocate(it, split = true, executable = true, minimum = minOf(it, 64))
             } else null
-            val bootstrapAt = bootstrapCode?.address(0) ?: allocate(bootstrap.size, executable = true).first
+            val bootstrapAt = bootstrapCode?.address(0) ?: requireNotNull(contiguousBootstrap)
             val materializerCode = if (fragmented) UltraKernelFragmentedCode.place(materializer,
                 setOf(0, requireNotNull(sourceSupport).materializerSourceEntryOffset)) {
                 allocate(it, split = true, executable = true, minimum = minOf(it, 64))
             } else null
-            val materializerAt = materializerCode?.address(0) ?: allocate(materializer.size, executable = true).first
+            val materializerAt = materializerCode?.address(0) ?: requireNotNull(contiguousMaterializer)
             val materializerEntryOffset = sourceSupport?.materializerSourceEntryOffset ?: 0
             val materializerEntry = materializerCode?.address(materializerEntryOffset) ?: (materializerAt + materializerEntryOffset)
             val loaderAt = materializerCode?.first ?: materializerEntry

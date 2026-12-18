@@ -66,6 +66,7 @@ jobs:
           gh release download "$(jq -er .tag .github/release-inputs.json)" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP"
           python tools/restore_release_inputs.py --archive "$RUNNER_TEMP/$asset" --github-env "$GITHUB_ENV"
           python tools/prepare_host_dependencies.py
+          python -m pip install -r requirements-native.txt
       - name: Patch the exact boot using the production kernel generator
         run: python .github/scripts/oppo_raw_boot_regression.py --fixture "$RUNNER_TEMP/OPPO_Pad5_Pro_17.0.1.200_boot.img.gz" --out .build/oppo-raw-boot
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

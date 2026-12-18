@@ -54,6 +54,9 @@ internal object UltraKernelFragmentedCode {
             require(target in binary.indices && (target !in code || target in entries)) {
                 "ULTRA_KERNEL_SUPPORT_FRAGMENT_ADDRESS"
             }
+            require(target % 4 != 0 || target > binary.size - 4 || word(target) != 0xd503245f.toInt() || target in code) {
+                "ULTRA_KERNEL_SUPPORT_FRAGMENT_UNLISTED_ENTRY"
+            }
         }
         val units = ArrayList<Unit>()
         var cursor = 0
