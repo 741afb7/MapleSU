@@ -31,6 +31,18 @@ def main():
     sys.path.insert(0, str(ROOT / 'tools/specgen'))
     from specgen import product
     product.HOST_CACHE = out / 'host-cache'
+    from specgen.bootimg import kernel as decode_kernel
+    target = decode_kernel(boot)
+    start = target.find(b'IKCFG_ST')
+    if start < 0:
+        raise ValueError('OPPO_BOOT_COMPILED_CONFIG_MISSING')
+    stop = target.index(b'IKCFG_ED', start)
+    config = gzip.decompress(target[start + 8:stop]).decode()
+    facts = {key: key + '=y' in config for key in ['CONFIG_CFI_CLANG', 'CONFIG_ARM64_PTR_AUTH',
+        'CONFIG_ARM64_PTR_AUTH_KERNEL', 'CONFIG_ARM64_BTI_KERNEL', 'CONFIG_LTO_NONE']}
+    (out / 'TARGET-CONFIG.json').write_text(json.dumps(facts, indent=2) + '\n')
+    print('Actual input embedded configuration:', facts, flush=True)
+    del target
     java, host, dependencies = product._host_runtime()
     compiler = product.cached_jar('org.jetbrains.kotlin', 'kotlin-compiler-embeddable', '2.4.20')
     coroutines = product.cached_jar('org.jetbrains.kotlinx', 'kotlinx-coroutines-core-jvm', '1.11.0')

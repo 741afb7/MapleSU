@@ -37,11 +37,35 @@ fun main(args: Array<String>) {
         val offset = it.getValue("offset").jsonPrimitive.int; val length = it.getValue("length").jsonPrimitive.int
         offset >= textStart && offset + length <= textEnd
     }) { "RAW_KERNEL_CODE_IS_NOT_PERMANENT_TEXT" }
+    // Also use the real preparation and candidate handoff, with the same module
+    // resolver as the Android constructor. This stock boot has no ramdisk, so
+    // production must stay on the generated raw-kernel route, not a module.
+    val flow = UltraKernelFlow(File(out, "flow-workspace"), assets, false, assets) { input ->
+        UltraKernelFlow.artifactForKernelBoot(File(out, "flow-catalog"),
+            { path -> File(args[2], path).inputStream() }, input, assets)
+    }
+    val prepared = flow.prepareTarget(source, "generated", null, null) { println(it) }
+    check(prepared.planOrigin == "GENERATED") { "RAW_FLOW_CHANGED_TO_MODULE_ROUTE" }
+    val flowPlan = requireNotNull((prepared.variant as? UltraKernelGeneratedAsset)?.plan)
+    val actual = flow.candidateForInstall(source, prepared)
+    check(flowPlan.apply(UltraKernelPlan.readKernel(source)).kernel.contentEquals(UltraKernelPlan.readKernel(actual.image))) {
+        "RAW_FLOW_FINAL_KERNEL_DIFFERS_FROM_PLAN"
+    }
+    check(ramdisk(source, before.ramdiskOffset, before.ramdiskSize).contentEquals(
+        BootImageInspector.inspect(actual.image).let { ramdisk(actual.image, it.ramdiskOffset, it.ramdiskSize) }))
+    check(RamdiskInspector.inspect(actual.image).entries.none { it.path == ".maplesu_ultra/bridge.ko" })
+    val flowRestored = requireNotNull(UltraKernelOriginalRecovery(assets)
+        .recoverImageBoundExactInput(actual.image, File(out, "flow-restored")))
+    check(UltraKernelSpec.sha256(flowRestored.image) == originalHash)
+    check(UltraKernelSpec.sha256(source) == originalHash)
+    check(flowRestored.image.delete())
     File(out, "RESULT.json").writeText(buildJsonObject {
         put("passed", true); put("originalSha256", originalHash); put("candidateSha256", UltraKernelSpec.sha256(candidate))
         put("candidateKernelSha256", UltraKernelSpec.sha256(kernel)); put("restoredSha256", UltraKernelSpec.sha256(restored.image))
         put("ramdiskUnchanged", true); put("residentKoAdded", false); put("allSupportInPermanentText", true)
-        put("supportFragments", code.size); put("deviceExecuted", false)
+        put("supportFragments", code.size); put("actualFlowPreparation", true)
+        put("actualFlowCandidateReadback", true); put("actualFlowExactRecovery", true)
+        put("actualFlowOrigin", prepared.planOrigin); put("deviceExecuted", false)
     }.toString())
     check(restored.image.delete())
     println("PASS exact raw-boot recovery, unchanged ramdisk, no resident bridge, permanent .text support")
