@@ -217,8 +217,9 @@ jobs:
             --tests dev.maplesu.manager.installer.InstallPartitionTest \
             --tests dev.maplesu.manager.installer.InstallTargetDispatchTest \
             --tests dev.maplesu.manager.installer.DirectInstallSourceWiringTest \
+            --tests dev.maplesu.manager.installer.DirectInstallPreparationContractTest \
             --tests dev.maplesu.manager.ultrakernel.UltraInitBootRoutingTest \
-            --tests com.maplesu.core.ui.screen.install.InstallUiStateAvailabilityTest \
+            --tests 'com.maplesu.core.ui.screen.install.*' \
             --tests com.maplesu.core.ui.util.OperationErrorTextTest \
             --tests com.maplesu.core.ui.component.OperationErrorsTest \
             --tests dev.maplesu.manager.runtime.BoundedPageReadTest \

@@ -11,6 +11,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InstallUiStateAvailabilityTest {
+    @Test fun newUltraPageDefaultsToInitBootAndLeavesBootSelectable() {
+        val page = InstallUiState(installMethod = InstallMethod.DirectInstall,
+            installMethodOptions = listOf(InstallMethod.DirectInstall))
+        assertEquals(InstallTargetMode.ULTRA, page.targetMode)
+        assertEquals(InstallPartition.INIT_BOOT, page.partition)
+        assertEquals(listOf(InstallPartition.INIT_BOOT, InstallPartition.BOOT), page.partitionOptions)
+        assertFalse(page.partitionFixed)
+        assertTrue(page.canInstall)
+        assertTrue(page.copy(partition = InstallPartition.BOOT).canInstall)
+    }
+
     @Test fun automaticInstallKeepsTheObservedTargetWithoutRequiringAPreviewPlan() {
         for (carrier in listOf(InstallPartition.BOOT, InstallPartition.INIT_BOOT)) {
             val current = state(partition = carrier).copy(

@@ -248,3 +248,8 @@
 - 对构建配套的 tiny-model A64 支持代码分段时，绑定全部已校验入口，特别是 retirement.callbackOffset 与旧 raw retireWorkOffset 的不同字段。代码与常量对象分开处理；跨段分支、ADR、LR、寄存器及 NZCV 语义保持，未知 PC-relative/间接控制流真实失败。KCFI 前缀与入口保持相邻且逐字不变，分段后的原生 loader 范围仍覆盖所有代码片段。
 - 初始化展开表后到 __inittext_end/__initdata_begin 的新增候选只在边界唯一、顺序正确、无内部符号且整段全零时作为启动期源数据使用；不作为常驻或临时可执行代码。源缓冲的既有解压、CRC、只读、回滚、释放和 quarantine 语义保持。
 - 分段回归执行实际配套 A64 二进制，覆盖有效装载、损坏 CRC/源/重定位、输出不足、已发布读取、真实退休完成/等待/权限回退及错误 KCFI 前缀。QEMU 读取实际 .config，分别记录 CFI、PAC、BTI；固定 DDK 的 BTI_KERNEL 关闭时不记作 BTI 开启验收。通过已确认的 QMP stop 后再用 GDB 读取物理 resident slot，区分通信失败与内核运行失败。
+## 2026-12-19：Ultra 默认 init_boot 与显式载体
+
+- Ultra 页面、状态模型和公共分区策略统一默认 `init_boot`；`boot` 保持可选。用户显式分区、手选 init_boot KMI 与文件头识别的真实载体优先，不以默认值覆盖或将 boot 文件标成 init_boot。
+- 仅未指定目标的自动直装读取实际分区拓扑；存在 init_boot 时优先它，实际缺席时使用 boot。观察沿本次安装目标的真实 Root Service 通道，不借当前模式缓存或另一个健康探针决定准入；PRE、目标槽、实际修补及未知提交沿原合同处理。
+- 页面与策略变更同步真实调用接线和源约束测试，两条云端 UI/Release 门均包含分区策略、dispatch、页面状态、直装和 init_boot producer 回归。旧默认的断言红例、修复后的测试结果与设备启动效果分别记录，不把默认调整计为 raw boot 安全模式根因修复。

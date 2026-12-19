@@ -105,12 +105,27 @@ class DirectInstallSourceWiringTest {
         assertTrue(selected.contains("if (partitionTouched) storedPartition"))
         val request = screen.substringAfter("InstallMethod.DirectInstall -> {\n                FlashIt.FlashBoot(")
             .substringBefore("else -> return@onInstall")
-        assertTrue(request.contains("partition = requestedPartition.takeIf { mode != InstallTargetMode.ULTRA || partitionTouched }"))
+        assertTrue(request.contains("partition = requestedPartition.takeIf { mode != InstallTargetMode.ULTRA || partitionTouched || initBootKmi != null }"))
         val fileRequest = screen.substringAfter("val request = when (method)")
             .substringBefore("InstallMethod.DirectInstall ->")
         assertTrue(fileRequest.contains("partition = requestedPartition"))
         assertFalse(fileRequest.contains("takeIf"))
         assertTrue(screen.contains("InstallPartitionSelection.select("))
+    }
+
+    @Test fun automaticUltraTopologyObservationUsesTheRequestedInstallerTransport() {
+        val preflight = source("dev/maplesu/manager/installer/StockInstallPreflight.kt")
+        val ultra = preflight.substringAfter("if (rootTarget == InstallTargetMode.ULTRA) {")
+            .substringBefore("return InstallerRootSession.open")
+        assertTrue(ultra.contains("InstallerServiceClient.observeBootChain(context, rootTarget = rootTarget)"))
+        assertTrue(ultra.contains("return InstallerBootTarget(snapshot.slotSuffix, snapshot.partitions.keys)"))
+        assertFalse(ultra.contains("InstallerRootSession.open"))
+        assertFalse(ultra.contains("initBootArtifact"))
+        assertFalse(ultra.contains("installedCarrierPartition"))
+        val client = source("dev/maplesu/manager/installer/InstallerServiceClient.kt")
+        val observation = client.substringAfter("fun observeBootChain(").substringBefore("fun analyzeCurrentBoot(")
+        assertTrue(observation.contains("rootTarget: InstallTargetMode? = null"))
+        assertTrue(observation.contains("withService(context, rootTarget = rootTarget)"))
     }
 
     @Test fun standardFileDispatchContainsOnlyTheImageAndKmiChoice() {
