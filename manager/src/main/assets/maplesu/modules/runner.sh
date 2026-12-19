@@ -89,6 +89,28 @@ ui_print() { printf '%s\n' "$*"; }
 abort() { printf '! %s\n' "$*" >&2; exit 1; }
 # Platform unzip can reject XZ (method 95); use the bundled KSU-compatible applet.
 unzip() { /data/adb/maplesu/bin/busybox unzip "$@"; }
+# SDK-native modules expose their real resources through first-level standard
+# aliases. Match KSU's real-directory traversal there, without following nested
+# links or changing find's behavior for any other path.
+find() {
+  if [ "$#" -gt 0 ]; then
+    case "${1%/*}" in
+      /data/adb/modules|/data/adb/modules_update)
+        # A second starting path must retain its original link behavior.
+        case "${2-}" in
+          ''|-*|'!'|'(')
+            if [ -L "$1" ] && [ -d "$1" ]; then
+              /data/adb/maplesu/bin/busybox find -H "$@"
+              return $?
+            fi
+            ;;
+        esac
+        ;;
+    esac
+  fi
+  /data/adb/maplesu/bin/busybox find "$@"
+}
+
 set_perm() {
   # 4 args = target uid gid mode; 5 args adds an SELinux context. Applying an
   # *existing* type with chcon changes no policy and loads no rule, so it is allowed
