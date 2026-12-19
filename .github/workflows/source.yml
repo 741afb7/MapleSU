@@ -203,6 +203,14 @@ jobs:
           asset=$(jq -er .asset .github/release-inputs.json)
           gh release download "$(jq -er .tag .github/release-inputs.json)" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP"
           python3 tools/restore_release_inputs.py --archive "$RUNNER_TEMP/$asset" --github-env "$GITHUB_ENV"
+      - name: Test actual module installer with the pinned original HMA package
+        env:
+          MAPLESU_HMA_OSS179_ZIP: ${{ runner.temp }}/HMA-OSS-ZYGISK-oss-179-release.zip
+        run: |
+          curl --fail --location --retry 3 --output "$MAPLESU_HMA_OSS179_ZIP" 'https://github.com/frknkrc44/HMA-OSS/releases/download/oss-179/HMA-OSS-ZYGISK-oss-179-release.zip'
+          printf 'c7b99d668db58bb0acb51cbb01859b8c7736b978957d4dcad83bd177edb65e4d  %s\n' "$MAPLESU_HMA_OSS179_ZIP" | sha256sum --check --strict
+          mkdir -p .build/module-installer
+          python3 scripts/tests/test-ksu-module-contract.py 2>&1 | tee .build/module-installer/result.log
       - name: Test actual Manager operation presentation and lifecycle
         env:
           MAPLESU_PYTHON: python3
@@ -252,7 +260,9 @@ jobs:
         if: always()
         with:
           name: manager-ui-junit-${{ github.sha }}-${{ github.run_attempt }}
-          path: manager/build/test-results/testDebugUnitTest/TEST-*.xml
+          path: |
+            manager/build/test-results/testDebugUnitTest/TEST-*.xml
+            .build/module-installer/result.log
           if-no-files-found: error
           retention-days: 7
   cleanup:

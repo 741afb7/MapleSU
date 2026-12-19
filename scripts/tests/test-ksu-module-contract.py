@@ -436,6 +436,90 @@ ui_print "uninstall hook"
         self.run_shell("run.sh", shell_path(self.module), "uninstall")
         self.assertEqual(["uninstall"], self.trace())
 
+    def hma_install_script(self):
+        fixture = os.environ.get("MAPLESU_HMA_OSS179_ZIP")
+        if not fixture:
+            self.skipTest("Set MAPLESU_HMA_OSS179_ZIP to the pinned official original ZIP")
+        import hashlib
+        raw = Path(fixture).read_bytes()
+        self.assertEqual("c7b99d668db58bb0acb51cbb01859b8c7736b978957d4dcad83bd177edb65e4d",
+                         hashlib.sha256(raw).hexdigest())
+        with zipfile.ZipFile(fixture) as archive:
+            for name in ("21-enforce-ksu-kernel", "22-check-zygisk"):
+                script = archive.read("customize.d/" + name + ".sh").decode("utf-8")
+                self.write("adb/modules/fixture/customize.d/" + name + ".sh",
+                           script.replace("/data/adb", self.base + "/adb"))
+        self.write("bin/sleep", '#!/bin/bash\nprintf warning-wait >> "$TEST_ROOT/trace"\n')
+        self.write("adb/modules/fixture/customize.sh", '''SYSTEM_LANG=en_US
+. "$MODPATH/customize.d/21-enforce-ksu-kernel.sh"
+. "$MODPATH/customize.d/22-check-zygisk.sh"
+echo hma-scan-complete >> "$TEST_ROOT/trace"
+''')
+
+    def hma_host(self, parent="modules", linked=False):
+        host = "namespace/host" if linked else "adb/" + parent + "/maplesu_zygisk"
+        self.write(host + "/module.prop", "id=maplesu_zygisk\nname=Actual host fixture\n")
+        self.write(host + "/bin/zygiskd64", "real host fixture bytes")
+        if linked:
+            alias = self.root / "adb" / parent / "maplesu_zygisk"
+            alias.parent.mkdir(parents=True, exist_ok=True)
+            alias.symlink_to(self.root / host, target_is_directory=True)
+        return self.root / host
+
+    def test_official_hma_scanner_accepts_a_real_host_after_version_warning(self):
+        self.hma_install_script()
+        self.hma_host()
+        result = self.install()
+        self.assertIn("does not match kernel driver version", result.stdout)
+        self.assertIn("Found Actual host fixture framework", result.stdout)
+        self.assertIn("hma-scan-complete", "".join(self.trace()))
+
+    @unittest.skipIf(os.name == "nt", "Directory symlink fixture uses Linux filesystem semantics")
+    def test_official_hma_scanner_follows_only_the_real_standard_live_module_alias(self):
+        self.hma_install_script()
+        self.hma_host(linked=True)
+        result = self.install()
+        self.assertIn("Found Actual host fixture framework", result.stdout)
+        self.assertIn("hma-scan-complete", "".join(self.trace()))
+
+    @unittest.skipIf(os.name == "nt", "Directory symlink fixture uses Linux filesystem semantics")
+    def test_official_hma_scanner_follows_a_real_pending_module_alias(self):
+        self.hma_install_script()
+        self.hma_host("modules_update", linked=True)
+        result = self.install()
+        self.assertIn("Found Actual host fixture framework", result.stdout)
+
+    def test_official_hma_absence_keeps_its_actual_abort_reason_and_stderr(self):
+        self.hma_install_script()
+        result = self.install(code=1)
+        self.assertIn("No known Zygisk frameworks", result.stderr)
+        self.assertNotIn("Found Actual host fixture", result.stdout)
+        self.assertNotIn("hma-scan-complete", "".join(self.trace()))
+
+    @unittest.skipIf(os.name == "nt", "Directory symlink fixture uses Linux filesystem semantics")
+    def test_official_hma_does_not_accept_a_disabled_linked_host(self):
+        self.hma_install_script()
+        host = self.hma_host(linked=True)
+        (host / "disable").touch()
+        result = self.install(code=1)
+        self.assertIn("No known Zygisk frameworks", result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "Directory symlink fixture uses Linux filesystem semantics")
+    def test_find_does_not_follow_unrelated_links_or_nested_module_links(self):
+        self.write("outside/bin/zygiskd64", "not a host")
+        (self.root / "unrelated").symlink_to(self.root / "outside", target_is_directory=True)
+        host = self.root / "namespace/host"
+        host.mkdir(parents=True)
+        (host / "bin").symlink_to(self.root / "outside/bin", target_is_directory=True)
+        (self.root / "adb/modules/maplesu_zygisk").symlink_to(host, target_is_directory=True)
+        self.write("adb/modules/fixture/customize.sh", '''
+test -z "$(find "$TEST_ROOT/unrelated" -type f -name 'zygiskd*' -print -quit)" || exit 71
+test -z "$(find "$NVBASE/modules/maplesu_zygisk" -type f -name 'zygiskd*' -print -quit)" || exit 72
+test -z "$(find "$NVBASE/modules/maplesu_zygisk/bin" -type f -name 'zygiskd*' -print -quit)" || exit 73
+''')
+        self.install()
+
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
