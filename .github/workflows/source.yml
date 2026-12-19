@@ -112,8 +112,11 @@ jobs:
           python tools/restore_release_inputs.py --archive "$RUNNER_TEMP/$asset" --github-env "$GITHUB_ENV"
           python tools/prepare_host_dependencies.py
           python -m pip install -r requirements-native.txt
+      - name: Restore the exact reported Beta for comparison
+        run: |
+          gh release download nightly-2026-12-18-2d016a0f --repo "$GITHUB_REPOSITORY" --pattern MapleSU-Beta-2026-12-18-2d016a0f.apk --dir "$RUNNER_TEMP"
       - name: Patch the exact boot using the production kernel generator
-        run: python .github/scripts/oppo_raw_boot_regression.py --fixture "$RUNNER_TEMP/$RAW_BOOT_ASSET" --fixture-id "$RAW_BOOT_FIXTURE" --out .build/oppo-raw-boot
+        run: python .github/scripts/oppo_raw_boot_regression.py --fixture "$RUNNER_TEMP/$RAW_BOOT_ASSET" --fixture-id "$RAW_BOOT_FIXTURE" --comparison-apk "$RUNNER_TEMP/MapleSU-Beta-2026-12-18-2d016a0f.apk" --out .build/oppo-raw-boot
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -148,6 +151,7 @@ jobs:
           bash gradlew :image-core:checkUltraInitBootProducerFixtures :image-core:checkBootRecoveryFixtures :image-core:checkRamdiskRecoveryFileFixtures :manager:testDebugUnitTest --dependency-verification strict \
             --no-build-cache --no-configuration-cache --max-workers=2 --console=plain \
             --tests 'com.maplesu.core.ui.screen.flash.*' \
+            --tests 'dev.maplesu.manager.workmode.snapshot.*' \
             --tests com.maplesu.core.ui.util.OperationErrorTextTest \
             --tests com.maplesu.core.ui.component.OperationErrorsTest \
             --tests dev.maplesu.manager.runtime.BoundedPageReadTest \
@@ -546,6 +550,7 @@ jobs:
             --tests dev.maplesu.manager.installer.InstallerTaskPresentationTest \
             --tests dev.maplesu.manager.installer.DirectInstallSlotFallbackTest \
             --tests dev.maplesu.manager.installer.StockOriginalResolverTest \
+            --tests 'dev.maplesu.manager.workmode.snapshot.*' \
             --tests com.maplesu.core.ui.util.OperationErrorTextTest \
             --tests com.maplesu.core.ui.screen.settings.UltraEnvironmentPanelSchedulingTest \
             --tests dev.maplesu.manager.liteweb.daemon.DaemonManagerRecoveryReadinessTest \
