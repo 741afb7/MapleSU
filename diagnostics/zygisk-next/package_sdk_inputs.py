@@ -27,6 +27,7 @@ def read_members(path):
         assert len(names) == len(set(names)) and packed.testzip() is None
         result = {}
         for name in names:
+            assert packed.getinfo(name).orig_filename == name, 'ZIP filename was normalized by the host'
             leaf = PurePosixPath(name)
             assert not leaf.is_absolute() and '..' not in leaf.parts and ':' not in name and '\\' not in name
             assert not name.endswith('/') and (packed.getinfo(name).external_attr >> 16) & 0o170000 != 0o120000

@@ -48,11 +48,16 @@ class PackagingContract(unittest.TestCase):
                 packed.writestr('sdk/helper/autorun_bootstrap', b'original')
             self.assertEqual(read_members(valid), {'sdk/helper/autorun_bootstrap': b'original'})
             for index, name in enumerate(('../init', '/init', 'C:/init', 'sdk\\init', 'sdk/')):
-                invalid = directory / f'bad{index}.zip'
-                with zipfile.ZipFile(invalid, 'x') as packed:
-                    packed.writestr(name, b'original')
-                with self.assertRaises(AssertionError):
-                    read_members(invalid)
+                with self.subTest(name=name):
+                    invalid = directory / f'bad{index}.zip'
+                    with zipfile.ZipFile(invalid, 'x') as packed:
+                        # ZipInfo normally rewrites Windows separators even at
+                        # creation. Preserve the actual malformed member bytes.
+                        item = zipfile.ZipInfo('fixture')
+                        item.filename = item.orig_filename = name
+                        packed.writestr(item, b'original')
+                    with self.assertRaises(AssertionError):
+                        read_members(invalid)
             linked = directory / 'linked.zip'
             with zipfile.ZipFile(linked, 'x') as packed:
                 item = zipfile.ZipInfo('sdk/init')
