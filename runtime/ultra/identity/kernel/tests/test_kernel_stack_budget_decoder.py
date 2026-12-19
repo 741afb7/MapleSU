@@ -227,6 +227,10 @@ class InlineStackTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Expected one verified inline origin and compiled ancestor'):
             self.inspect_fixture(elf_fixture(()))
 
+    def test_matching_machine_code_without_dwarf_does_not_prove_inlining(self):
+        with self.assertRaisesRegex(ValueError, 'matching unstripped ELF DWARF'):
+            self.inspect_fixture(elf_fixture(debug=False))
+
     def test_unrelated_parent_does_not_prove_trace_coverage(self):
         with self.assertRaisesRegex(ValueError, 'Expected one verified inline origin and compiled ancestor'):
             self.inspect_fixture(elf_fixture((('outside', 0, 0, 4),)))
@@ -248,6 +252,11 @@ class InlineStackTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'range leaves its compiled ancestor'):
             self.inspect_fixture(elf_fixture((('caller', 0, 0, 12),)))
 
+    def test_dwarf_parent_must_match_the_actual_compiled_function_extent(self):
+        payload = replace_section_value(elf_fixture(), '.debug_info', 28, '<I', 12)
+        with self.assertRaisesRegex(ValueError, 'ancestor does not match its compiled function'):
+            self.inspect_fixture(payload)
+
     def test_inline_range_must_be_instruction_aligned(self):
         with self.assertRaisesRegex(ValueError, 'Invalid inline DWARF code range'):
             self.inspect_fixture(elf_fixture((('caller', 0, 1, 4),)))
@@ -262,11 +271,21 @@ class InlineStackTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unsupported DWARF relocation: 259'):
             self.inspect_fixture(payload)
 
+    def test_debug_address_relocation_requires_the_full_aarch64_address_width(self):
+        payload = replace_section_value(elf_fixture(), '.rela.debug_info', 8, '<Q', (1 << 32) | 258)
+        with self.assertRaisesRegex(ValueError, 'matching executable section relocation'):
+            self.inspect_fixture(payload)
+
     def test_out_of_bounds_debug_relocation_is_rejected(self):
         payload = elf_fixture()
         size = ELFFile(BytesIO(payload)).get_section_by_name('.debug_info')['sh_size']
         payload = replace_section_value(payload, '.rela.debug_info', 0, '<Q', size)
         with self.assertRaisesRegex(ValueError, 'Invalid DWARF relocation extent/value'):
+            self.inspect_fixture(payload)
+
+    def test_overlapping_debug_relocations_are_rejected(self):
+        payload = replace_section_value(elf_fixture(), '.rela.debug_info', 24, '<Q', 24)
+        with self.assertRaisesRegex(ValueError, 'Overlapping DWARF relocations'):
             self.inspect_fixture(payload)
 
     def test_real_compiled_frames_still_exceed_the_4096_budget(self):
