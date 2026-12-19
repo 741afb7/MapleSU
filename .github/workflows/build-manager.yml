@@ -156,6 +156,9 @@ jobs:
             --tests com.maplesu.core.ui.screen.module.ModuleRemovalStateTest `
             --tests com.maplesu.core.ui.screen.module.ModuleOperationScopeTest `
             --tests com.maplesu.core.ui.screen.module.FlashRecoveryActionContractTest `
+            --tests dev.maplesu.manager.runtime.ultra.UltraBugreportDiagnosticsTest `
+            --tests dev.maplesu.manager.workmode.ui.WorkModeSheetModelTest `
+            --tests dev.maplesu.manager.workmode.ui.SwitchFlowUltraEnvBlockerTest `
             --tests 'com.maplesu.core.ui.screen.settings.UltraEnvironmentPanel*' `
             --tests dev.maplesu.manager.runtime.authorization.SuperuserEnabledOperationTest `
             --tests dev.maplesu.manager.runtime.authorization.SuperuserSnapshotDetailedTest `
