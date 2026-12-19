@@ -211,6 +211,7 @@ jobs:
             --no-build-cache --no-configuration-cache --max-workers=2 --console=plain \
             --tests 'com.maplesu.core.ui.screen.flash.*' \
             --tests 'dev.maplesu.manager.workmode.snapshot.*' \
+            --tests dev.maplesu.manager.runtime.ultra.UltraBugreportDiagnosticsTest \
             --tests com.maplesu.core.ui.util.OperationErrorTextTest \
             --tests com.maplesu.core.ui.component.OperationErrorsTest \
             --tests dev.maplesu.manager.runtime.BoundedPageReadTest \

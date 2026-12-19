@@ -34,6 +34,8 @@ internal object UltraBugreportDiagnostics {
         fun rootCommand(command: String): NativeReceipt
         fun selfSu(): Pair<Int?, String?>
         fun installedHelperPath(): String? = null
+        fun installedHelperReadback(): NativeReceipt? = null
+        fun fullUid(): Int = android.os.Process.myUid()
     }
 
     fun collect(directory: File, enabled: Boolean, portProvider: () -> Port) {
