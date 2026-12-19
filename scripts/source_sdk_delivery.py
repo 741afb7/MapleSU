@@ -109,7 +109,8 @@ def selected_policy_bundle_inputs(report, root, build_root, *, allow_completed_g
     bundle = selected(report['invocation']['argv'], '--policy-bundle-source')
     assert build_root is not None and selected(report['invocation']['argv'], '--build-dir') == build_root, 'SOURCE_SDK_BUNDLE_BUILD_DIRECTORY'
     generated = report.get('source_backend') or {}
-    assert generated.get('schema') == 'maplesu-sdk-source-backend/1' and generated.get('bundle') == record(bundle, root)['path'], 'SOURCE_SDK_BUNDLE_SELECTION'
+    bundle_record = record(bundle, root)
+    assert generated.get('schema') == 'maplesu-sdk-source-backend/1' and generated.get('bundle') == bundle_record['path'], 'SOURCE_SDK_BUNDLE_SELECTION'
     configures = [row for row in generated.get('commands', []) if row.get('label') == 'configure']
     assert len(configures) == 1 and configures[0].get('exit_code') == 0, 'SOURCE_SDK_BUNDLE_CONFIGURE'
     configured = [arg.split('=', 1)[1] for arg in configures[0]['argv'] if arg.startswith('-DMAPLESU_POLICY_BUNDLE_SOURCE=')]
@@ -123,8 +124,14 @@ def selected_policy_bundle_inputs(report, root, build_root, *, allow_completed_g
                 proof.get('closure_complete') is (not incomplete) and
                 proof.get('incomplete_reasons') == (['build invocation failed; receipt covers only captured inputs'] if incomplete else []) and
                 proof.get('runtime_acceptance') is False), 'SOURCE_SDK_BUNDLE_PROVENANCE'
+        for item in proof['inputs']:
+            roles = item.get('roles')
+            assert isinstance(roles, list) and roles and all(isinstance(role, str) for role in roles), 'SOURCE_SDK_PROVENANCE_ROLES'
+            assert roles == sorted(set(roles)), 'SOURCE_SDK_PROVENANCE_ROLES'
         index = {item['path']: item for item in proof['inputs']}
         assert len(index) == len(proof['inputs']) and proof.get('input_snapshots'), 'SOURCE_SDK_BUNDLE_PROVENANCE'
+        saved_bundle = index.get(bundle_record['path'])
+        assert saved_bundle and all(saved_bundle[key] == bundle_record[key] for key in ('size', 'sha256')), 'SOURCE_SDK_BUNDLE_INPUT_BINDING: ' + bundle_record['path']
         saved = {}
         for item in proof['input_snapshots']:
             assert item['path'] in index and all(item[key] == index[item['path']][key] for key in ('size', 'sha256')), 'SOURCE_SDK_BUNDLE_SNAPSHOT'
