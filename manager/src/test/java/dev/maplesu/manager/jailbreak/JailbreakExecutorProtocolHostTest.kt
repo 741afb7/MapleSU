@@ -48,10 +48,26 @@ class JailbreakExecutorProtocolHostTest {
             .also { assertTrue("could not create " + it, it.mkdirs()) }
 
     private fun await(reply: String): Int {
+        assertTrue("wait failed: $reply", reply.startsWith("OK "))
         val exit = reply.removePrefix("OK ").split(' ')
             .firstOrNull { it.startsWith("exit=") }?.substringAfter('=')
         assertTrue("no exit status in $reply", exit != null && exit != "running")
         return exit!!.toInt()
+    }
+
+    private fun closeAndAwait(token: Int) {
+        val deadline = System.nanoTime() + 15_000_000_000L
+        var result = reply("close $token")
+        while (result == "ERR JAILBREAK_EXECUTOR_CLOSE_PENDING" && System.nanoTime() < deadline) {
+            // Pending cleanup still owns this task; coordinate it, never start another child.
+            val observed = reply("wait $token 0")
+            assertTrue("pending close lost its task: $observed", observed.startsWith("OK exit="))
+            Thread.sleep(20)
+            result = reply("close $token")
+        }
+        assertEquals("close did not finish cleanup", "OK", result)
+        assertEquals("closed task remains registered", "ERR JAILBREAK_EXECUTOR_NO_TASK",
+            reply("wait $token 0"))
     }
 
     @Test fun protocolAdvertisesTheInteractiveSurface() {
@@ -72,9 +88,9 @@ class JailbreakExecutorProtocolHostTest {
             " cwd=" + text(directory.absolutePath))
         val token = token(started)
         try {
-            assertEquals("OK", reply("stdin $token " + text("host-stdin-line" + System.lineSeparator())))
+            assertEquals("OK queued", reply("stdin $token " + text("host-stdin-line" + System.lineSeparator())))
             // `-` is the end-of-input marker: without it the child would wait forever.
-            assertEquals("OK", reply("stdin $token -"))
+            assertEquals("OK queued", reply("stdin $token -"))
             val exit = await(reply("wait $token 15000"))
             assertEquals("findstr exits only after EOF reaches it", 0, exit)
             val written = File(directory, "stdin.txt")
@@ -107,7 +123,7 @@ class JailbreakExecutorProtocolHostTest {
                 Thread.sleep(100)
             }
             assertTrue("the child produced no side effect at all", ticks.isFile && ticks.length() > 0L)
-            assertEquals("OK", reply("close $token"))
+            closeAndAwait(token)
             Thread.sleep(1_500)
             val afterClose = ticks.length()
             Thread.sleep(2_500)
