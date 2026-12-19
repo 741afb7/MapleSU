@@ -32,6 +32,16 @@ class RootModuleInventoryTest {
         assertTrue(receipts.listFiles()!!.isEmpty())
     }
 
+    @Test fun newCatalogRetainsTheActualHostDirectorySyncResult() {
+        val directory = temporary.newFolder("directory-sync-catalog")
+        val result = runCatching { ModuleCatalog(directory) }
+        if (System.getProperty("os.name").startsWith("Windows")) {
+            assertTrue(result.exceptionOrNull() is java.nio.file.AccessDeniedException)
+        } else {
+            assertTrue(result.isSuccess)
+        }
+    }
+
     private fun backend(owner: String): Pair<LiteScriptModuleBackend, File> {
         val type = LiteScriptModuleBackend::class.java
         val unsafe = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
@@ -40,7 +50,11 @@ class RootModuleInventoryTest {
         fun field(name: String, value: Any) = type.getDeclaredField(name).apply { isAccessible = true }.set(backend, value)
         val metadata = "id=normal_fixture\nname=Existing KSU module\nversionCode=7\n"
         val hex = metadata.toByteArray().joinToString("") { "%02x".format(it.toInt() and 255) }
-        field("catalog", ModuleCatalog(temporary.newFolder("catalog")))
+        // Inventory starts with an initialized catalog, without manufacturing a
+        // successful directory fsync on hosts that do not support it.
+        val catalog = temporary.newFolder("catalog")
+        for (name in listOf("staged", "revisions", "installed")) assertTrue(File(catalog, name).mkdir())
+        field("catalog", ModuleCatalog(catalog))
         val receipts = temporary.newFolder("receipts")
         field("receipts", receipts)
         field("diskEntries", emptyMap<String, Any>())
