@@ -1,0 +1,32 @@
+{
+  "sourceManifestSha256": "7f7e403b8a93ffc160db88257b39e49ee6e822d17c549ab21f6ff4260736d713",
+  "sourceFiles": 1896,
+  "objects": 1453,
+  "uncompressedBytes": 405311895,
+  "bytes": 124673740,
+  "sha256": "64ad681721ac599944bb5eaccad1c0eae45be2625f1fb32db08d7e2c5211682d",
+  "storage": "CAS inside solid tar.xz; original file paths/receipts unchanged",
+  "elapsedSeconds": 166.25112640007865,
+  "chunks": [
+    {
+      "name": "0000.part",
+      "bytes": 33554432,
+      "sha256": "8c52305d08e535d595e735c3a63a334871261ea28ca12c2cd21f0b5e926b9136"
+    },
+    {
+      "name": "0001.part",
+      "bytes": 33554432,
+      "sha256": "5189cc921323f6fc25a828d7d944e74ea1155cfc3fc098ad5262c63dfd0b1996"
+    },
+    {
+      "name": "0002.part",
+      "bytes": 33554432,
+      "sha256": "fddc100df04dda79c0c804f2a68d672c8128eea9fc56899af9f378fbeb2213ab"
+    },
+    {
+      "name": "0003.part",
+      "bytes": 24010444,
+      "sha256": "4851dc89cc27ec05fbb89698062b9d3886356a2519546c91ac7055d8f25502da"
+    }
+  ]
+}
