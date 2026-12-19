@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -46,6 +47,9 @@ def main():
         'CONFIG_ARM64_PTR_AUTH_KERNEL', 'CONFIG_ARM64_BTI_KERNEL', 'CONFIG_LTO_NONE']}
     (out / 'TARGET-CONFIG.json').write_text(json.dumps(facts, indent=2) + '\n')
     print('Actual input embedded configuration:', facts, flush=True)
+    from specgen import kallsyms
+    symbols = out / "target-symbols.tsv"
+    kallsyms.decode(target).write_tsv(symbols)
     del target
     java, host, dependencies = product._host_runtime()
     compiler = product.cached_jar('org.jetbrains.kotlin', 'kotlin-compiler-embeddable', '2.4.20')
@@ -75,6 +79,12 @@ def main():
                    productionGenerator=True, usesResidentKo=False, deviceExecuted=False)
     (out / 'RECEIPT.json').write_text(json.dumps(receipt, indent=2) + '\n')
     if result.returncode == 0:
+        native_compiler = shutil.which("c++")
+        if not native_compiler:
+            raise RuntimeError("NATIVE_ENTRY_FIXTURE_COMPILER_MISSING")
+        subprocess.run([sys.executable, "runtime/maplesu-sdk/sdk/tests/run_su_gate_entry_test.py",
+                        "--compiler", native_compiler, "--out", str(out / "final-su-entries"),
+                        "--image", str(out / "candidate.Image"), "--symbols", str(symbols)], check=True)
         subprocess.run([java, '-Xmx1400m', '-cp', str(jar) + os.pathsep + cp,
                         'dev.maplesu.manager.ultrakernel.RawBootRecoveryTestKt', str(boot),
                         str(out / 'candidate-boot.img'), 'manager/src/main/assets', str(out / 'recovery-check')], check=True)

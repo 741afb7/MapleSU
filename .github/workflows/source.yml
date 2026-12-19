@@ -212,6 +212,7 @@ jobs:
             --tests 'com.maplesu.core.ui.screen.flash.*' \
             --tests 'dev.maplesu.manager.workmode.snapshot.*' \
             --tests dev.maplesu.manager.runtime.ultra.UltraBugreportDiagnosticsTest \
+            --tests dev.maplesu.manager.workmode.ui.SwitchFlowUltraEnvBlockerTest \
             --tests com.maplesu.core.ui.util.OperationErrorTextTest \
             --tests com.maplesu.core.ui.component.OperationErrorsTest \
             --tests dev.maplesu.manager.runtime.BoundedPageReadTest \
