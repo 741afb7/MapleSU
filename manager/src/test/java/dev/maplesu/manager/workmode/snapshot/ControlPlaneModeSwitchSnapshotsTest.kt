@@ -36,6 +36,7 @@ class ControlPlaneModeSwitchSnapshotsTest {
         override fun controlPlaneAvailable(): Boolean = available
 
         override fun listSnapshotRevisions(mode: WorkMode): List<Long>? {
+            if (!available) return null
             val directory = File(controlRoot, "snapshots/${mode.suffix}")
             if (!directory.isDirectory) return emptyList()
             return directory.listFiles().orEmpty().mapNotNull { file ->

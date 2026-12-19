@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      raw_boot_art_test:
+        description: Replay the reported signed Beta on Android ART
+        type: boolean
+        default: false
       raw_boot_qemu_test:
         description: 'Boot and inspect the raw kernel carrier after free_initmem on hardened 6.12 QEMU'
         type: boolean
@@ -44,7 +48,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.ui_regression_test && '-ui' || '' }}${{ inputs.raw_boot_test && format('-raw-boot-{0}', inputs.raw_boot_fixture) || '' }}${{ inputs.raw_boot_qemu_test && '-qemu-raw' || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.ui_regression_test && '-ui' || '' }}${{ inputs.raw_boot_test && format('-raw-boot-{0}', inputs.raw_boot_fixture) || '' }}${{ inputs.raw_boot_qemu_test && '-qemu-raw' || '' }}${{ inputs.raw_boot_art_test && '-art-raw' || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -78,6 +82,59 @@ jobs:
         with:
           name: raw-boot-qemu-${{ github.sha }}-${{ github.run_attempt }}
           path: .build/raw-boot-qemu
+          if-no-files-found: error
+          retention-days: 14
+  raw-boot-art:
+    if: github.event_name == 'workflow_dispatch' && inputs.raw_boot_art_test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RAW_BOOT_FIXTURE: ${{ inputs.raw_boot_fixture || 'boot2-20261219' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore reported signed APK and exact original boot
+        run: |
+          tag=$(jq -er --arg id "$RAW_BOOT_FIXTURE" '.[$id].tag' .github/boot-regression-inputs.json)
+          asset=$(jq -er --arg id "$RAW_BOOT_FIXTURE" '.[$id].asset' .github/boot-regression-inputs.json)
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$asset" --dir "$RUNNER_TEMP"
+          echo "RAW_BOOT_ASSET=$asset" >> "$GITHUB_ENV"
+          gh release download nightly-2026-12-18-2d016a0f --repo "$GITHUB_REPOSITORY" --pattern MapleSU-Beta-2026-12-18-2d016a0f.apk --dir "$RUNNER_TEMP"
+      - name: Prepare Android ART runtime and harness tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'emulator' 'platforms;android-37.0' 'build-tools;37.0.0' 'system-images;android-36;google_apis;x86_64'
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name replay --package 'system-images;android-36;google_apis;x86_64' --force
+          sudo chmod 0666 /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -avd replay -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb wait-for-device
+          for attempt in $(seq 1 80); do
+            if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then exit 0; fi
+            sleep 3
+          done
+          exit 1
+      - name: Invoke the signed APK production raw-boot preparation on ART
+        run: python .github/scripts/replay_signed_boot_art.py --apk "$RUNNER_TEMP/MapleSU-Beta-2026-12-18-2d016a0f.apk" --fixture "$RUNNER_TEMP/$RAW_BOOT_ASSET" --fixture-id "$RAW_BOOT_FIXTURE" --out .build/raw-boot-art
+      - name: Preserve Android runtime diagnostics
+        if: always()
+        run: |
+          mkdir -p .build/raw-boot-art
+          adb logcat -d > .build/raw-boot-art/logcat.log || true
+          cp "$RUNNER_TEMP/emulator.log" .build/raw-boot-art/emulator.log || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: raw-boot-art-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            .build/raw-boot-art/*.json
+            .build/raw-boot-art/*.log
           if-no-files-found: error
           retention-days: 14
   raw-boot:
@@ -347,7 +404,7 @@ jobs:
             .build/ultra-native-cloud/handoff/ULTRA-INIT-BUILD.json
             .build/ultra-native-cloud/handoff/maplesu-ultra-init
   host:
-    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test && !inputs.raw_boot_test && !inputs.raw_boot_qemu_test
+    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test && !inputs.raw_boot_test && !inputs.raw_boot_qemu_test && !inputs.raw_boot_art_test
     strategy:
       fail-fast: false
       matrix:
@@ -506,7 +563,7 @@ jobs:
         run: python -m unittest discover -s tools/tests -p "test_build_su_jni_shim.py" -v
 
   sdk:
-    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test && !inputs.raw_boot_test && !inputs.raw_boot_qemu_test
+    if: inputs.native_kmis == '' && inputs.native_source_run == '' && inputs.native_publication_run == '' && !inputs.native_cleanup_test && !inputs.ui_regression_test && !inputs.raw_boot_test && !inputs.raw_boot_qemu_test && !inputs.raw_boot_art_test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
