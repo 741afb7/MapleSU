@@ -144,18 +144,24 @@ object DownloadManager {
     internal fun updateProgress(id: Int, progress: Int) {
         _downloads.update { map ->
             val state = map[id] ?: return@update map
+            // Terminal states are final: a service still running after a timeout
+            // marked this FAILED must not revive it (its callback is already gone).
+            if (state.status == Status.COMPLETED || state.status == Status.FAILED) return@update map
             if (state.progress == progress && state.status == Status.DOWNLOADING) return@update map
             map + (id to state.copy(progress = progress, status = Status.DOWNLOADING))
         }
     }
 
     internal fun markCompleted(id: Int, uri: Uri) {
+        var transitioned = false
         _downloads.update { map ->
             val state = map[id] ?: return@update map
+            transitioned = state.status != Status.COMPLETED && state.status != Status.FAILED
+            if (!transitioned) return@update map
             map + (id to state.copy(status = Status.COMPLETED, progress = 100, resultUri = uri))
         }
 
-        val callback = completionCallbacks.remove(id)
+        val callback = if (transitioned) completionCallbacks.remove(id) else null
         if (callback != null) {
             mainHandler.post { callback(uri) }
         }
@@ -166,10 +172,13 @@ object DownloadManager {
         error: String,
         verificationFailure: DownloadVerificationException.Reason? = null,
     ) {
+        var transitioned = false
         _downloads.update { map ->
             val state = map[id] ?: return@update map
+            transitioned = state.status != Status.COMPLETED && state.status != Status.FAILED
+            if (!transitioned) return@update map
             map + (id to state.copy(status = Status.FAILED, error = error, verificationFailure = verificationFailure))
         }
-        completionCallbacks.remove(id)
+        if (transitioned) completionCallbacks.remove(id)
     }
 }

@@ -499,11 +499,14 @@ fun InstallScreen(
                 requested = requested,
                 locked = selectionsLocked || state.partitionFixed,
             )
+            // Tapping the already-selected (default) partition is not an explicit
+            // choice: it must not turn the Ultra default into an explicit target,
+            // or direct install loses the boot fallback on devices without init_boot.
             if (next != storedPartition) {
                 sourceRequest++
+                if (!selectionsLocked && !state.partitionFixed) partitionTouched = true
             }
             storedPartition = next
-            if (!selectionsLocked && !state.partitionFixed) partitionTouched = true
         },
         onNext = {
             if (!installInFlight && !WorkModeSwitchSession.executing) {

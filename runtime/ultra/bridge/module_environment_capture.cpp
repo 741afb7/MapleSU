@@ -3,22 +3,54 @@
 #include "../../maplesu-sdk/sdk/include/maplesu_storage_worker_private.h"
 #include "maplesu_sdk/maplesu_installer.h"
 #include "../../src/module_task_environment.h"
+#include <poll.h>
 #include <sys/wait.h>
 #include <csignal>
+#include <ctime>
 #include <new>
 
 namespace maplesu {
 namespace {
 struct Frame { int64_t error = 0; char facts[1024]{}; };
+// The capture child runs root-side work that can wedge; neither side may block
+// forever. Receiving is bounded by a deadline, and reaping is bounded too, so a
+// hung child costs one ETIMEDOUT instead of a permanently stuck JNI thread.
+constexpr int kReceiveTimeoutMs = 30000;
+constexpr int kReapGraceMs = 2000;
+int64_t now_ms() {
+    timespec now{};
+    return clock_gettime(CLOCK_MONOTONIC, &now) == 0
+        ? static_cast<int64_t>(now.tv_sec) * 1000 + now.tv_nsec / 1000000 : 0;
+}
 bool transfer(int fd, void* bytes, size_t size, bool sending) {
     char* cursor = static_cast<char*>(bytes);
+    const int64_t deadline = now_ms() + kReceiveTimeoutMs;
     while (size) {
+        if (!sending) {
+            const int64_t remaining = deadline - now_ms();
+            if (remaining <= 0) { errno = ETIMEDOUT; return false; }
+            pollfd ready{fd, POLLIN, 0};
+            const int polled = poll(&ready, 1, static_cast<int>(remaining));
+            if (polled < 0 && errno == EINTR) continue;
+            if (polled == 0) { errno = ETIMEDOUT; return false; }
+            if (polled < 0) return false;
+        }
         const ssize_t count = sending ? write(fd, cursor, size) : read(fd, cursor, size);
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) { if (!count) errno = EPIPE; return false; }
         cursor += count; size -= static_cast<size_t>(count);
     }
     return true;
+}
+bool reap_bounded(pid_t child, int& status, int timeout_ms) {
+    const int64_t deadline = now_ms() + timeout_ms;
+    for (;;) {
+        const pid_t waited = waitpid(child, &status, WNOHANG);
+        if (waited == child) return true;
+        if (waited < 0 && errno != EINTR) return false;
+        if (now_ms() >= deadline) return false;
+        poll(nullptr, 0, 10);
+    }
 }
 }
 KModErr capture_module_environment(std::vector<std::string>& out) {
@@ -63,9 +95,12 @@ KModErr capture_module_environment(std::vector<std::string>& out) {
     const bool received = transfer(pipe[0], &frame, sizeof(frame), false);
     const int io_error = received ? 0 : (errno ? errno : EPIPE);
     close(pipe[0]);
-    int status = 0; pid_t waited;
-    do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
-    if (waited < 0) return static_cast<KModErr>(-errno);
+    int status = 0;
+    if (!reap_bounded(child, status, kReapGraceMs)) {
+        kill(child, SIGKILL);
+        if (!reap_bounded(child, status, kReapGraceMs))
+            return static_cast<KModErr>(-ETIMEDOUT);
+    }
     if (!received) return static_cast<KModErr>(-io_error);
     if (!WIFEXITED(status) || WEXITSTATUS(status)) return KModErr::ERR_READ_CHILD_ERRCODE;
     if (frame.error) return static_cast<KModErr>(frame.error);

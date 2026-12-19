@@ -25,12 +25,12 @@ internal class WebUiCallbackScripts(private val normal: Boolean) {
         val callback = reference(name) {
             "$it($code, ${JSONObject.quote(stdout)}, ${JSONObject.quote(stderr)});"
         } ?: return null
-        return "javascript: (function() { try { $callback } catch(e) { console.error(e); } })();"
+        return "(function() { try { $callback } catch(e) { console.error(e); } })();"
     }
 
     fun data(name: String, stream: String, value: String): String? {
         val child = reference(name) { "$it.$stream.emit('data', ${JSONObject.quote(value)});" } ?: return null
-        return "javascript: (function() { try { $child " +
+        return "(function() { try { $child " +
             "} catch(e) { console.error('emitData', e); } })();"
     }
 
@@ -39,6 +39,6 @@ internal class WebUiCallbackScripts(private val normal: Boolean) {
         val callback = reference(name) { "var child = $it; " +
             "child.emit('exit', $code); if ($code !== 0) { var err = new Error(${JSONObject.quote(error)}); " +
             "err.exitCode = $code; child.emit('error', err); }" } ?: return null
-        return "javascript: (function() { try { $callback } catch(e) { console.error(e); } })();"
+        return "(function() { try { $callback } catch(e) { console.error(e); } })();"
     }
 }

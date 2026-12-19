@@ -88,7 +88,10 @@ class RootScriptSnapshotBridge(
     private fun requireReceipt(result: dev.maplesu.manager.workmode.superuser.RootScriptResult,
                                phase: String, expected: String) {
         if (result.code != 0 || expected !in result.out.lineSequence().map(String::trim)) {
-            throw IOException("SNAPSHOT_$phase:exit=${result.code};${result.detail};output=${result.out}")
+            // Keep only the tail: the full root-script output has no display value
+            // (the UI maps the SNAPSHOT_ prefix) and can reach tens of KB.
+            throw IOException("SNAPSHOT_$phase:exit=${result.code};" +
+                "${result.detail.takeLast(200)};output=${result.out.takeLast(200)}")
         }
     }
 

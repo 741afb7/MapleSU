@@ -92,6 +92,26 @@ static int64_t msu_now_ms(void) {
     return (int64_t)now.tv_sec * 1000 + (int64_t)(now.tv_nsec / 1000000);
 }
 
+/*
+ * Bounded reap: wait at most timeout_ms for child, return 1 if reaped.
+ * A SIGKILLed child normally dies at once, but kill() can fail (EPERM when the
+ * child's saved uid is 0) or the child can sit in uninterruptible sleep; an
+ * unbounded waitpid there would hang the JNI caller forever and make the
+ * caller's own timeout meaningless. Giving up leaves at most a zombie/orphan,
+ * which is strictly better than a permanently stuck manager thread.
+ */
+#define MSU_REAP_GRACE_MS 2000
+static int msu_reap_bounded(pid_t child, int *status, int64_t timeout_ms) {
+    int64_t deadline = msu_now_ms() + timeout_ms;
+    for (;;) {
+        pid_t waited = waitpid(child, status, WNOHANG);
+        if (waited == child) return 1;
+        if (waited < 0 && errno != EINTR) return 0;
+        if (msu_now_ms() >= deadline) return 0;
+        (void)poll(NULL, 0, 10);
+    }
+}
+
 /* --- async-signal-safe formatting for the child's error lines ------------- */
 
 static void msu_put_text(char *out, size_t *at, size_t capacity, const char *text) {
@@ -485,15 +505,7 @@ Java_dev_maplesu_manager_runtime_NativeSu_run(JNIEnv *env, jobject thiz, jlong t
     if (!reaped) {
         timed_out = 1;
         (void)kill(child, SIGKILL);
-        for (;;) {
-            pid_t waited = waitpid(child, &status, 0);
-            if (waited == child) {
-                has_status = 1;
-                break;
-            }
-            if (waited < 0 && errno == EINTR) continue;
-            break;
-        }
+        if (msu_reap_bounded(child, &status, MSU_REAP_GRACE_MS)) has_status = 1;
         reaped = 1;
     }
 
@@ -796,7 +808,10 @@ Java_dev_maplesu_manager_runtime_NativeSu_startStreaming(JNIEnv *env, jobject th
         /* Refuse before anything can be armed: closing the pipe makes the child exit 126. */
         close(control[1]);
         pthread_mutex_unlock(&msu_fds_lock);
-        (void)waitpid(child, NULL, 0);
+        if (!msu_reap_bounded(child, NULL, MSU_REAP_GRACE_MS)) {
+            (void)kill(child, SIGKILL);
+            (void)msu_reap_bounded(child, NULL, MSU_REAP_GRACE_MS);
+        }
         msu_free_argv(argv, (size_t)argc);
         return -4;
     }
@@ -904,12 +919,7 @@ Java_dev_maplesu_manager_runtime_NativeSu_killStreaming(JNIEnv *env, jobject thi
     pthread_mutex_unlock(&msu_fds_lock);
     result = kill((pid_t)pid, signal_number);
     if (signal_number == SIGKILL) {
-        for (;;) {
-            pid_t waited = waitpid((pid_t)pid, NULL, 0);
-            if (waited == (pid_t)pid) break;
-            if (waited < 0 && errno == EINTR) continue;
-            break;
-        }
+        (void)msu_reap_bounded((pid_t)pid, NULL, MSU_REAP_GRACE_MS);
     }
     return result == 0 ? 0 : -1;
 }
@@ -985,7 +995,11 @@ Java_dev_maplesu_manager_runtime_NativeSuControl_apply(JNIEnv *env, jobject thiz
                         (unsigned long)MSU_CONTROL_TAG_LO,
                         (unsigned long)MSU_CONTROL_TAG_HI, (unsigned long)buffer);
         if (applied == 0) _exit(0);
-        _exit(applied < 0 && applied > -120 ? (int)-applied : 201);
+        /* libc prctl returns -1 and sets errno; it never returns -errno. */
+        {
+            int error = errno;
+            _exit(applied < 0 && error > 0 && error <= 120 ? error : 201);
+        }
     }
 
     deadline = msu_now_ms() + MSU_CONTROL_TIMEOUT_MS;
@@ -996,7 +1010,7 @@ Java_dev_maplesu_manager_runtime_NativeSuControl_apply(JNIEnv *env, jobject thiz
         if (waited < 0) return MSU_CONTROL_LOCAL_FAILURE;
         if (msu_now_ms() >= deadline) {
             (void)kill(child, SIGKILL);
-            (void)waitpid(child, &status, 0);
+            (void)msu_reap_bounded(child, &status, MSU_REAP_GRACE_MS);
             return -ETIMEDOUT;
         }
         (void)poll(NULL, 0, 10);

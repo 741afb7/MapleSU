@@ -221,6 +221,10 @@ fun IntentDispatcher(intentChannel: ReceiveChannel<Intent>) {
         when (action) {
             is PendingAction.InstallModule -> {
                 if (action.requiresConfirmation) {
+                    // A confirmation is already showing: a second ZIP intent must not
+                    // swap the pending install out from under the dialog the user is
+                    // reading. It has to be opened again after this one is resolved.
+                    if (pendingZipInstall != null) return@CollectIntentChannel
                     pendingZipInstall = action
                     installDialog.showConfirm(
                         title = resources.getString(R.string.module),
