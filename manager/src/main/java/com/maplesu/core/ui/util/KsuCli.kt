@@ -198,6 +198,8 @@ data class FlashResult(
     val moduleRemaining: Int = 0,
     val moduleCompleted: Int = 0,
     val modulePreviousReboot: Boolean = false,
+    /** This result's exact error has already been delivered through its stderr callback. */
+    val errorAlreadyStreamed: Boolean = false,
 ) {
     constructor(result: Shell.Result, showReboot: Boolean) : this(result.code, result.err.joinToString("\n"), showReboot)
     constructor(result: Shell.Result) : this(result, result.isSuccess)
@@ -758,9 +760,14 @@ suspend fun flashModule(
                     FlashResult(installed.code, message, installed.code == 0 && installed.needsReboot)
                 }
             } else {
+                val scriptErrors = StringBuffer()
                 val result = dev.maplesu.manager.modules.LiteScriptModuleBackend.get(ksuApp)
-                    .install(file, report, onStdout, onStderr)
-                FlashResult(result.code, "", result.needsReboot, moduleOutcome =
+                    .install(file, report, onStdout, {
+                        scriptErrors.append(it).append('\n')
+                        onStderr(it)
+                    })
+                FlashResult(result.code, scriptErrors.toString(), result.needsReboot,
+                    errorAlreadyStreamed = true, moduleOutcome =
                     if (result.commitUnknown) dev.maplesu.manager.runtime.ultra.UltraOutcome.NEEDS_RECONCILIATION
                     else null)
             }

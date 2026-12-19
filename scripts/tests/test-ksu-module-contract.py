@@ -519,6 +519,15 @@ test -z "$(find "$NVBASE/modules/maplesu_zygisk/bin" -type f -name 'zygiskd*' -p
 ''')
         self.install()
 
+    @unittest.skipIf(os.name == "nt", "Directory symlink fixture uses Linux filesystem semantics")
+    def test_find_keeps_mixed_standard_and_unrelated_starting_links_unfollowed(self):
+        self.hma_host(linked=True)
+        self.write("outside/bin/zygiskd32", "not a host")
+        (self.root / "unrelated").symlink_to(self.root / "outside", target_is_directory=True)
+        self.write("adb/modules/fixture/customize.sh", '''
+test -z "$(find "$NVBASE/modules/maplesu_zygisk" "$TEST_ROOT/unrelated" -type f -name 'zygiskd*' -print -quit)" || exit 74
+''')
+        self.install()
 
 
 if __name__ == "__main__":

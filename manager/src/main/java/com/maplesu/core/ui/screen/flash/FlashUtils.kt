@@ -378,23 +378,13 @@ fun FlashEffect(
             return@LaunchedEffect
         }
         if (flashIt is FlashIt.FlashModules) moduleOperationStarted = true
-        var currentText = text
         val mainHandler = Handler(Looper.getMainLooper())
+        val output = FlashLogOutput(text, logContent) { snapshot ->
+            mainHandler.post { onTextUpdate(snapshot) }
+        }
         withContext(Dispatchers.IO) {
-            flashIt(flashIt, onStdout = {
-                val tempText = "$it\n"
-                if (tempText.startsWith("[H[J")) { // clear command
-                    currentText = tempText.substring(6)
-                } else {
-                    currentText += tempText
-                }
-                mainHandler.post {
-                    onTextUpdate(currentText)
-                }
-                logContent.append(it).append("\n")
-            }, onStderr = {
-                logContent.append(it).append("\n")
-            }, confirmModuleType = confirmModuleType, onModuleOperation = { id, sha, remaining, completed, priorReboot ->
+            flashIt(flashIt, onStdout = output::stdout, onStderr = output::stderr,
+                confirmModuleType = confirmModuleType, onModuleOperation = { id, sha, remaining, completed, priorReboot ->
                 withContext(Dispatchers.Main) {
                     moduleOperationId = id
                     modulePackageSha256 = sha
@@ -407,22 +397,16 @@ fun FlashEffect(
                 val resultStatus = moduleStatus ?: if (code == 0) FlashingStatus.SUCCESS else FlashingStatus.FAILED
                 val pending = resultStatus == FlashingStatus.PENDING
                 if (pending) {
-                    if (err.isNotBlank()) currentText += "$err\n"
-                    mainHandler.post { onTextUpdate(currentText) }
+                    output.receipt(err, alreadyStreamed = errorAlreadyStreamed)
                 } else if (resultStatus == FlashingStatus.FAILED) {
-                    currentText += ksuApp.getString(R.string.module_operation_failed_detail, code, err) + "\n"
+                    output.receipt(err, alreadyStreamed = errorAlreadyStreamed)
+                    output.stdout(ksuApp.getString(R.string.module_operation_failed_detail, code, ""))
                     com.maplesu.core.ui.component.OperationErrors.report(ksuApp.getString(R.string.module_install),
                         "code=$code\n$err")
-                    mainHandler.post {
-                        onTextUpdate(currentText)
-                    }
                 }
                 if (showReboot && !pending) {
-                    currentText += "\n\n\n"
-                    mainHandler.post {
-                        onTextUpdate(currentText)
-                        onShowRebootChange(true)
-                    }
+                    output.stdout("\n\n")
+                    mainHandler.post { onShowRebootChange(true) }
                 }
                 withContext(Dispatchers.Main) {
                     if (flashIt is FlashIt.FlashModules) {
@@ -461,7 +445,7 @@ fun saveLog(
                 val saved = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri, "wt")?.use {
-                            it.write(logContent.toString().toByteArray(Charsets.UTF_8))
+                            it.write(synchronized(logContent) { logContent.toString() }.toByteArray(Charsets.UTF_8))
                         } ?: error("DOCUMENT_WRITE_FAILED")
                     }.isSuccess
                 }
