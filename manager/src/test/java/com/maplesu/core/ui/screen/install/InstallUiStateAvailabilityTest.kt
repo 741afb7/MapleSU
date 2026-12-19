@@ -250,9 +250,13 @@ class InstallUiStateAvailabilityTest {
     // ── 分区选择的可见性/固定语义 ───────────────────────────────────────────
 
     @Test
-    fun ultraShowsASingleFixedPartitionAndNormalShowsBoth() {
-        assertTrue(state(mode = InstallTargetMode.ULTRA).partitionFixed)
+    fun bothModesOfferBothPartitionsButAParsedUltraImageKeepsItsCarrierFixed() {
+        assertFalse(state(mode = InstallTargetMode.ULTRA).partitionFixed)
         assertFalse(state(mode = InstallTargetMode.NORMAL).partitionFixed)
+        for (carrier in listOf(InstallPartition.INIT_BOOT, InstallPartition.BOOT)) {
+            assertTrue(state(mode = InstallTargetMode.ULTRA, partition = carrier)
+                .copy(partitionOptions = listOf(carrier)).partitionFixed)
+        }
     }
 
     @Test
