@@ -1,4 +1,4 @@
-"""Replay the OPPO 6.12 cave failure through the unmodified production boot generator."""
+"""Replay an identity-pinned boot fixture through the actual production raw-kernel generator."""
 import argparse
 import gzip
 import hashlib
@@ -9,22 +9,24 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKED_SHA = '32c75f9f3af976bc63434edb5d15a202ab35afdf0775a7bf6cbe397cd32cd00c'
-BOOT_SHA = 'cf06b7bb1cb680c8436aa1a7e80a0e7228e6f7985b74e4a39549abc1cb0d91f4'
+
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixture', type=Path, required=True)
+    parser.add_argument('--fixture-id', default='oppo-pad5pro-20261218')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
+    identity = json.loads((ROOT / ".github/boot-regression-inputs.json").read_bytes())[args.fixture_id]
+    boot_sha = identity["image"]["sha256"]
     packed = args.fixture.read_bytes()
-    if len(packed) != 17959146 or hashlib.sha256(packed).hexdigest() != PACKED_SHA:
+    if len(packed) != identity["bytes"] or hashlib.sha256(packed).hexdigest() != identity["sha256"]:
         raise ValueError('OPPO_BOOT_COMPRESSED_INPUT_CHANGED')
     raw = gzip.decompress(packed)
-    if len(raw) != 100663296 or hashlib.sha256(raw).hexdigest() != BOOT_SHA:
+    if len(raw) != identity["image"]["bytes"] or hashlib.sha256(raw).hexdigest() != boot_sha:
         raise ValueError('OPPO_BOOT_INPUT_CHANGED')
     boot = out / 'input-boot.img'
     boot.write_bytes(raw)
@@ -66,7 +68,7 @@ def main():
     (out / 'PROCESS.log').write_text(result.stdout + result.stderr)
     receipt = dict(schema='maplesu-oppo-raw-boot-regression/1', command=command, exitCode=result.returncode,
                    sourceCommit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
-                   inputSha256=BOOT_SHA, inputUnchanged=hashlib.sha256(boot.read_bytes()).hexdigest() == BOOT_SHA,
+                   fixtureId=args.fixture_id, inputSha256=boot_sha, inputUnchanged=hashlib.sha256(boot.read_bytes()).hexdigest() == boot_sha,
                    productionGenerator=True, usesResidentKo=False, deviceExecuted=False)
     (out / 'RECEIPT.json').write_text(json.dumps(receipt, indent=2) + '\n')
     if result.returncode == 0:
