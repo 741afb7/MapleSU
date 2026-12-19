@@ -5,7 +5,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -617,6 +619,118 @@ class BackendBoundaryTests(FileCase):
         self.assertEqual(unit["source"], source.relative_to(self.root).as_posix())
         self.assertIn(sdk_header.relative_to(self.root).as_posix(), unit["dependencies"])
         self.assertNotIn(ndk_header.relative_to(self.root).as_posix(), unit["dependencies"])
+
+
+class NdkAliasBoundaryTests(FileCase):
+    def setUp(self):
+        super().setUp()
+        outside = tempfile.TemporaryDirectory(prefix="sdk-outside-boundary-")
+        self.addCleanup(outside.cleanup)
+        self.outside = Path(outside.name).resolve()
+        self.physical_ndk = self.root / "real ndk"
+        (self.physical_ndk / "include").mkdir(parents=True)
+        self.ndk = self.root / "ndk alias"
+        self.link_directory(self.ndk, self.physical_ndk)
+        self.link_directory(self.physical_ndk / "include/source-link", self.source.parent)
+        self.link_directory(self.physical_ndk / "include/outside-link", self.outside)
+
+    def link_directory(self, link, target):
+        assert link.parent.resolve().is_relative_to(self.root)
+        assert target.resolve().is_relative_to(self.root) or target.resolve().is_relative_to(self.outside)
+        if os.name == "nt":
+            result = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(target)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        else:
+            link.symlink_to(target, target_is_directory=True)
+        self.assertEqual(link.resolve(), target.resolve())
+        self.addCleanup(link.rmdir if os.name == "nt" else link.unlink)
+
+    def backend(self, *, omitted=None, drift=False):
+        import policy_backend_identity
+        output = self.root / "alias backend"
+        build = output / "cmake"
+        source = self.write("runtime/ultra/source.cpp", "int source;\n")
+        sdk_header = self.write("sdk/include/system.h", "int sdk;\n")
+        neighbor = self.write("real ndk-other/include/neighbor.h", "int neighbor;\n")
+        ndk_header = self.write("real ndk/include/stdlib.h", "int ndk;\n")
+        escaped_source = self.write("src/escape.h", "int escaped_source;\n")
+        outside_header = self.outside / "escape.h"
+        outside_header.write_text("int escaped_outside;\n")
+        bundle = self.write("bundle/policy-bundles.cpp", "int bundle;\n")
+        self.write("bundle/policy-bundles.json", "{}")
+        self.write("runtime/CMakeLists.txt", "# fixture\n")
+        self.write("scripts/policy_backend_identity.py", "# fixture\n")
+        self.write("sdk/lib/arm64-v8a/libkernel_module_kit_static.a", "fixture archive")
+        relative = "CMakeFiles/maplesu_policy_boot.dir/object.o"
+        obj = build / relative
+        inputs = dict(source=source, sdk=sdk_header, neighbor=neighbor,
+                      ndk=self.ndk / "include/stdlib.h",
+                      escaped_source=self.ndk / "include/source-link/escape.h",
+                      escaped_outside=self.ndk / "include/outside-link/escape.h")
+
+        def boundary(argv, **kwargs):
+            argv = list(map(str, argv))
+            if "-B" in argv:
+                build.mkdir(parents=True)
+                (build / "compile_commands.json").write_text(json.dumps([dict(
+                    arguments=["fixture-clang", "--target=aarch64-linux-android31", "-c", str(source), "-o", relative],
+                    directory=str(build), file=str(source))]))
+            elif "-E" in argv:
+                Path(argv[argv.index("-MF") + 1]).write_text(
+                    "maplesu_object: " + " ".join(map(escape_dep, inputs.values())) + "\n")
+            elif "-t" in argv:
+                if argv[-1] == "deps":
+                    selected = [path for name, path in inputs.items() if name != omitted]
+                    return done(stdout=relative + ": #deps " + str(len(selected)) + ", deps mtime 1 (VALID)\n    "
+                                + "\n    ".join(map(str, selected)) + "\n")
+            else:
+                obj.parent.mkdir(parents=True, exist_ok=True)
+                obj.write_bytes(b"fixture backend object")
+                (build / "libmaplesu_policy_boot.so").write_bytes(b"fixture backend binary")
+                if drift:
+                    outside_header.write_text("changed after precompile\n")
+            return done()
+
+        with patch.object(SB.S, "REPO_ROOT", self.root), patch.object(SB, "bundle_inputs", return_value=[]), \
+             patch.object(SB.S, "run", side_effect=boundary), \
+             patch.object(P, "toolchain_record", return_value=dict(versions={}, target="fixture")), \
+             patch.object(policy_backend_identity, "describe_backend", return_value=dict(fileName="fixture-backend.so")), \
+             patch.object(policy_backend_identity, "write_identity"):
+            report = SB.build_backend(SimpleNamespace(ndk=self.ndk), self.root / "sdk", bundle, output,
+                                      cmake=self.root / "tools/cmake.exe")
+        dependencies = report["provenance"]["translation_units"][0]["dependencies"]
+        self.assertTrue(report["provenance"]["closure_complete"])
+        for path in (source, sdk_header, neighbor, escaped_source, outside_header):
+            self.assertIn(P.canonical_path(path, self.root), dependencies)
+        self.assertNotIn(P.canonical_path(ndk_header, self.root), dependencies)
+        external = next(row for row in report["provenance"]["inputs"] if row["path"] == outside_header.as_posix())
+        with self.assertRaisesRegex(AssertionError, "SOURCE_SDK_FILE"):
+            D.checked(external, self.root, output, bundle_inputs={})
+        return report
+
+    def test_real_ndk_alias_does_not_exclude_neighbor_or_escaping_links(self):
+        self.backend()
+
+    def test_missing_source_keeps_real_rejection(self):
+        with self.assertRaisesRegex(ValueError, "omits its source"):
+            self.backend(omitted="source")
+
+    def test_missing_neighbor_keeps_dependency_rejection(self):
+        with self.assertRaisesRegex(ValueError, "compiler dependencies differ"):
+            self.backend(omitted="neighbor")
+
+    def test_source_tree_link_escape_keeps_dependency_rejection(self):
+        with self.assertRaisesRegex(ValueError, "compiler dependencies differ"):
+            self.backend(omitted="escaped_source")
+
+    def test_external_link_escape_keeps_dependency_rejection(self):
+        with self.assertRaisesRegex(ValueError, "compiler dependencies differ"):
+            self.backend(omitted="escaped_outside")
+
+    def test_external_input_bytes_drift_keeps_real_rejection(self):
+        with self.assertRaisesRegex(ValueError, "input changed during compilation"):
+            self.backend(drift=True)
 
 
 if __name__ == "__main__":

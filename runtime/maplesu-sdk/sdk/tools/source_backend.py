@@ -418,9 +418,10 @@ def build_backend(tc: S.Toolchain, sdk: Path, bundle: Path, output: Path,
     run('build', [ninja, '-C', build, '-v', '-j' + str(max(1, jobs)), 'maplesu_policy_boot'])
     run('link-commands', [ninja, '-C', build, '-t', 'commands', 'maplesu_policy_boot'])
     dependencies = parse_dependencies(run('dependencies', [ninja, '-C', build, '-t', 'deps']), build)
+    ndk_root = tc.ndk.resolve()
     units = []
     for name, (source, obj, precompile) in compile_inputs.items():
-        paths = [path for path in dependencies.pop(name) if not path.is_relative_to(tc.ndk)]
+        paths = [path for path in dependencies.pop(name) if not path.is_relative_to(ndk_root)]
         if source not in paths:
             raise ValueError('backend compiler dependency omits its source')
         observed = [P.file_record(path, S.REPO_ROOT) for path in dict.fromkeys(paths)]
