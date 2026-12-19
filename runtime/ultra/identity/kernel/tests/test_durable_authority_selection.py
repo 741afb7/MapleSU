@@ -34,6 +34,7 @@ fixture = r'''
 #include <sys/stat.h>
 #include <sys/types.h>
 #define GFP_KERNEL 0
+#define noinline __attribute__((noinline))
 #define MSU_SU_REGISTRY_MAX_UIDS 10000U
 #define KERNEL_VERSION(a,b,c) (((a) << 16) | ((b) << 8) | (c))
 #define LINUX_VERSION_CODE KERNEL_VERSION(6,6,0)

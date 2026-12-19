@@ -56,6 +56,7 @@ struct file { int present; };
 struct kstat { int unused; };
 struct dir_context { int unused; };
 #define GFP_KERNEL 0
+#define noinline __attribute__((noinline))
 #ifndef ESTALE
 #define ESTALE 116
 #endif

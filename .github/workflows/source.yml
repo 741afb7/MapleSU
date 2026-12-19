@@ -332,7 +332,7 @@ jobs:
           gh release download "$(jq -er .tag .github/release-inputs.json)" --repo "$GITHUB_REPOSITORY" \
             --pattern "$(jq -er .asset .github/release-inputs.json)" --dir "$RUNNER_TEMP"
           python .github/scripts/package_ultra_native_inputs.py \
-            --base "$RUNNER_TEMP/$(jq -er .asset .github/release-inputs.json)" --revision 47
+            --base "$RUNNER_TEMP/$(jq -er .asset .github/release-inputs.json)" --revision 48
       - name: Verify final Carrier, boot builder and byte-exact recovery
         run: python .github/scripts/verify_native_delivery.py
       - name: Recheck SU publication cleanup against final source
@@ -423,6 +423,7 @@ jobs:
         run: |
           python runtime/ultra/identity/kernel/tests/test_kernel_stack_budget.py \
             --bridge .build/ultra-native-cloud/${{ matrix.kmi }}/module/maplesu_ultra_bridge.ko \
+            --debug-bridge .build/ultra-native-cloud/${{ matrix.kmi }}/build/maplesu_ultra_bridge.unstripped.ko \
             --report .build/ultra-native-cloud/${{ matrix.kmi }}/STACK.json
       - name: Preserve native objects and original receipts
         if: always()
@@ -486,6 +487,7 @@ jobs:
           python -m unittest discover -s runtime/ultra/identity/kernel/tests -p test_kernel_stack_budget_decoder.py -v
           python runtime/ultra/identity/kernel/tests/run_uid_refresh_diagnostics.py --cc /usr/bin/gcc --out .build/panic-regression/uid
           python runtime/ultra/identity/kernel/tests/test_durable_authority_selection.py --cc /usr/bin/gcc --output .build/panic-regression/authority
+          BRIDGE_FIXTURE_CC=/usr/bin/gcc python runtime/ultra/identity/kernel/tests/test_ultra_default_domain.py --output .build/panic-regression/profile
           python runtime/ultra/identity/kernel/tests/test_observed_apk_paths.py --cc /usr/bin/gcc --out .build/panic-regression/observed
           python runtime/ultra/identity/kernel/tests/test_observed_publication_pending.py --cc /usr/bin/gcc --out .build/panic-regression/publication
       - name: Verify source exit ends the original lease wait

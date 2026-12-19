@@ -118,7 +118,7 @@ static int copy_to_user(void *out, const void *in, size_t size) { if (output_err
 @FUNCTIONS@
 static int profile_checks(void)
 {
-    struct msu_su_profile saved = {.use_default = true}, effective;
+    struct msu_su_profile saved = {.use_default = true}, effective, original, alias;
     struct msu_credential_profile normalized;
     strcpy(saved.selinux_domain, "u:r:custom:s0");
     CHECK(msu_su_profile_resolve_root(&saved, &effective) == 0);
@@ -137,11 +137,26 @@ static int profile_checks(void)
     CHECK(strcmp(normalized.selinux_domain, saved.selinux_domain) == 0);
     CHECK(msu_credential_profile_validate(&normalized) == -EOPNOTSUPP && domain_calls == 1);
     CHECK(msu_credential_domain_prepare(&caller, saved.selinux_domain, strlen(saved.selinux_domain)) == -EOPNOTSUPP);
+    alias = saved; original = saved;
+    CHECK(msu_su_profile_resolve_root(&alias, &alias) == 0);
+    CHECK(!memcmp(&alias, &effective, sizeof(alias)));
+    CHECK(!memcmp(&saved, &original, sizeof(saved)));
+    alias = saved; alias.use_default = true;
+    CHECK(msu_su_profile_resolve_root(&alias, &effective) == 0);
+    CHECK(msu_su_profile_resolve_root(&alias, &alias) == 0);
+    CHECK(!memcmp(&alias, &effective, sizeof(alias)));
+    memset(&effective, 0xa5, sizeof(effective)); original = effective;
     CHECK(msu_su_profile_resolve_root(NULL, &effective) == -EINVAL);
+    CHECK(!memcmp(&effective, &original, sizeof(effective)));
     CHECK(msu_su_profile_resolve_root(&saved, NULL) == -EINVAL);
     saved.non_root = true; CHECK(msu_su_profile_resolve_root(&saved, &effective) == -EOPNOTSUPP);
+    CHECK(!memcmp(&effective, &original, sizeof(effective)));
     saved.non_root = false; memset(saved.template_name, 'x', sizeof(saved.template_name));
     CHECK(msu_su_profile_resolve_root(&saved, &effective) == -EINVAL);
+    CHECK(!memcmp(&effective, &original, sizeof(effective)));
+    alias = saved; original = alias;
+    CHECK(msu_su_profile_resolve_root(&alias, &alias) == -EINVAL);
+    CHECK(!memcmp(&alias, &original, sizeof(alias)));
     puts("PASS default empty-domain, normalize/validate, custom-domain errors and invalid Profile inputs");
     return 0;
 }

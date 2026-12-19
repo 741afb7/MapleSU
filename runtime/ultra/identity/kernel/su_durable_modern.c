@@ -133,7 +133,8 @@ MSU_AUTH_ACTOR_TYPE msu_su_authority_directory_actor(struct dir_context *context
 }
 static void msu_auth_catalog_drop(struct msu_auth_catalog *catalog)
 { msu_auth_drop(&catalog->root); kvfree(catalog->uids); kvfree(catalog->locators); memset(catalog,0,sizeof(*catalog)); }
-static int msu_auth_catalog_read(struct msu_auth_catalog *catalog)
+/* Complete catalog collection before retaining the per-store I/O frames. */
+static noinline int msu_auth_catalog_read(struct msu_auth_catalog *catalog)
 {
     u32 i; int error;
     memset(catalog,0,sizeof(*catalog));
@@ -648,7 +649,8 @@ static int msu_auth_journal_decode(const struct msu_auth_document *document,
         journal->max_profile_revision > journal->revision) return -EBADMSG;
     return 0;
 }
-static int msu_auth_journal_read(const struct msu_auth_document *document,
+/* Journal parser scratch must not remain on the subsequent read stack. */
+static noinline int msu_auth_journal_read(const struct msu_auth_document *document,
     const struct msu_auth_document *binary,u32 uid,
     struct msu_auth_journal *journal)
 {

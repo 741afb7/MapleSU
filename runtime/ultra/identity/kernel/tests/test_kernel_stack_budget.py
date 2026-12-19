@@ -5,10 +5,12 @@ it does not infer a kernel-stack budget from source-level local declarations.
 """
 import argparse
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import struct
 
+from elftools.dwarf.descriptions import describe_form_class
 from elftools.elf.elffile import ELFFile
 
 
@@ -16,6 +18,7 @@ UID_SYNC_TRACE = (
     'sdk_execve', 'msu_manager_resident_dispatch', 'msu_owner_request',
     'msu_management_dispatch', 'msu_management_runtime_uid_sync',
     'msu_su_runtime_sync_held', 'msu_su_observed_sync', 'msu_observed_scan',
+    'msu_observed_scan_one', 'msu_su_registry_refresh', 'msu_observed_read_grant',
     'msu_durable_grant', 'msu_su_modern_authority_grant',
     'msu_auth_modern_read', 'msu_auth_one_store', 'msu_auth_read',
     'msu_kernel_read_protected_document',
@@ -97,57 +100,237 @@ def a64_entry_stack(code, external_branches=()):
     return maximum, [f'{offset:04x}: {words[offset // 4]:08x}' for offset in sorted(seen)]
 
 
-def inspect(bridge):
+def trace_functions(elf):
+    if elf['e_machine'] != 'EM_AARCH64' or not elf.little_endian or elf['e_type'] != 'ET_REL':
+        raise ValueError('Expected a little-endian AArch64 relocatable production ELF')
+    symbols = elf.get_section_by_name('.symtab')
+    if symbols is None:
+        raise ValueError('Production function symbol table is required')
+    functions = {}
+    for name in UID_SYNC_TRACE:
+        named = symbols.get_symbol_by_name(name) or []
+        found = [symbol for symbol in named
+                 if symbol['st_info']['type'] == 'STT_FUNC' and symbol['st_size']]
+        if not named:
+            continue
+        if len(found) != 1 or not isinstance(found[0]['st_shndx'], int):
+            raise ValueError('Expected one compiled trace function: ' + name)
+        symbol = found[0]
+        section = elf.get_section(symbol['st_shndx'])
+        start, size = symbol['st_value'] - section['sh_addr'], symbol['st_size']
+        if not section['sh_flags'] & 4 or start < 0 or start % 4 or size % 4 or start + size > len(section.data()):
+            raise ValueError('Invalid executable trace extent: ' + name)
+        functions[name] = dict(section=section.name, sectionIndex=symbol['st_shndx'],
+                               address=symbol['st_value'], offset=start, bytes=size)
+    return functions
+
+
+def build_id(elf):
+    found = [note['n_desc'] for section in elf.iter_sections()
+             if section['sh_type'] == 'SHT_NOTE' for note in section.iter_notes()
+             if note['n_type'] == 'NT_GNU_BUILD_ID']
+    if len(found) > 1:
+        raise ValueError('Ambiguous production build ID')
+    return found[0] if found else None
+
+
+def bind_debug(elf, debug, functions):
+    def executable_sections(source):
+        sections = {}
+        for section in source.iter_sections():
+            if not section['sh_flags'] & 4:
+                continue
+            if section.name in sections:
+                raise ValueError('Ambiguous executable section: ' + section.name)
+            sections[section.name] = (tuple(section[key] for key in (
+                'sh_type', 'sh_flags', 'sh_addr', 'sh_size', 'sh_addralign', 'sh_entsize')), section.data())
+        return sections
+    expected, actual = executable_sections(elf), executable_sections(debug)
+    if expected != actual:
+        raise ValueError('Debug ELF executable sections differ from the production ELF')
+    debug_functions = trace_functions(debug)
+    facts = lambda values: {name: {key: value for key, value in row.items() if key != 'sectionIndex'}
+                            for name, row in values.items()}
+    if facts(functions) != facts(debug_functions) or build_id(elf) != build_id(debug):
+        raise ValueError('Debug ELF trace symbols/build ID differ from the production ELF')
+    return [dict(section=name, bytes=len(value[1]), sha256=hashlib.sha256(value[1]).hexdigest())
+            for name, value in sorted(expected.items())]
+
+
+def relocated_dwarf(elf):
+    if elf.get_section_by_name('.debug_info') is None:
+        raise ValueError('Inline coverage requires the matching unstripped ELF DWARF')
+    dwarf = elf.get_dwarf_info(relocate_dwarf_sections=False, follow_links=False)
+    origins, extents = {}, {}
+    for relocations in elf.iter_sections():
+        if relocations['sh_type'] not in ('SHT_RELA', 'SHT_REL'):
+            continue
+        target = elf.get_section(relocations['sh_info'])
+        if not target.name.startswith('.debug_'):
+            continue
+        descriptor = getattr(dwarf, target.name[1:] + '_sec', None)
+        if descriptor is None or relocations['sh_type'] != 'SHT_RELA':
+            raise ValueError('Unsupported DWARF relocation section: ' + target.name)
+        symbols = elf.get_section(relocations['sh_link'])
+        for relocation in relocations.iter_relocations():
+            kind = relocation['r_info_type']
+            if kind == 0:  # R_AARCH64_NONE is a real no-op, including in the shipped 5.10 ELF.
+                continue
+            if kind not in (257, 258):  # R_AARCH64_ABS64 / ABS32
+                raise ValueError(f'Unsupported DWARF relocation: {kind}')
+            symbol = symbols.get_symbol(relocation['r_info_sym'])
+            offset, width = relocation['r_offset'], 8 if kind == 257 else 4
+            value = symbol['st_value'] + relocation['r_addend']
+            key = (target.name, offset)
+            if offset < 0 or offset + width > descriptor.size or not 0 <= value < 1 << (8 * width) or key in origins:
+                raise ValueError('Invalid DWARF relocation extent/value')
+            descriptor.stream.seek(offset)
+            descriptor.stream.write(value.to_bytes(width, 'little'))
+            section = elf.get_section(symbol['st_shndx']).name if isinstance(symbol['st_shndx'], int) else symbol['st_shndx']
+            origins[key] = (section, width)
+            extents.setdefault(target.name, []).append((offset, offset + width))
+    for ranges in extents.values():
+        ordered = sorted(ranges)
+        if any(first[1] > second[0] for first, second in zip(ordered, ordered[1:])):
+            raise ValueError('Overlapping DWARF relocations')
+    return dwarf, origins
+
+
+def die_name(die):
+    seen = set()
+    while die is not None:
+        if die.offset in seen:
+            raise ValueError('Cyclic DWARF abstract origin/specification')
+        seen.add(die.offset)
+        if 'DW_AT_name' in die.attributes:
+            return die.attributes['DW_AT_name'].value.decode('utf-8')
+        link = next((key for key in ('DW_AT_abstract_origin', 'DW_AT_specification') if key in die.attributes), None)
+        die = die.get_DIE_from_attribute(link) if link else None
+    return None
+
+
+def die_ranges(die, dwarf, origins, section):
+    if die.cu['version'] != 4 or die.cu['address_size'] != 8:
+        raise ValueError('Unsupported inline DWARF address/range format')
+    low, high = die.attributes.get('DW_AT_low_pc'), die.attributes.get('DW_AT_high_pc')
+    if low is not None and high is not None:
+        if origins.get(('.debug_info', low.offset)) != (section, 8):
+            raise ValueError('Inline DWARF address has no matching executable section relocation')
+        high_class = describe_form_class(high.form)
+        if high_class == 'address' and origins.get(('.debug_info', high.offset)) != (section, 8):
+            raise ValueError('Inline DWARF end address has the wrong section relocation')
+        if high_class not in ('constant', 'address'):
+            raise ValueError('Unsupported inline DWARF end address')
+        ranges = [(low.value, low.value + high.value if high_class == 'constant' else high.value)]
+    elif 'DW_AT_ranges' in die.attributes:
+        attribute = die.attributes['DW_AT_ranges']
+        base = die.cu.get_top_DIE().attributes.get('DW_AT_low_pc')
+        if (base is not None and base.value) or origins.get(('.debug_info', attribute.offset)) != ('.debug_ranges', die.cu.structs.dwarf_format // 8):
+            raise ValueError('Unsupported inline DWARF range base/section')
+        ranges = []
+        for entry in dwarf.range_lists().get_range_list_at_offset(attribute.value, cu=die.cu):
+            if not hasattr(entry, 'begin_offset') or any(origins.get(('.debug_ranges', entry.entry_offset + delta)) != (section, 8) for delta in (0, 8)):
+                raise ValueError('Inline DWARF range has no matching executable section relocations')
+            ranges.append((entry.begin_offset, entry.end_offset))
+    else:
+        raise ValueError('Inline DWARF code range is required')
+    if not ranges or any(start < 0 or start % 4 or end % 4 or start >= end for start, end in ranges):
+        raise ValueError('Invalid inline DWARF code range')
+    return sorted(ranges)
+
+
+def inline_frames(debug, functions, missing):
+    dwarf, origins = relocated_dwarf(debug)
+    evidence = {name: [] for name in missing}
+    for cu in dwarf.iter_CUs():
+        for die in cu.iter_DIEs():
+            if die.tag != 'DW_TAG_inlined_subroutine' or die_name(die) not in evidence:
+                continue
+            name, parent = die_name(die), die.get_parent()
+            while parent is not None and parent.tag != 'DW_TAG_subprogram':
+                parent = parent.get_parent()
+            ancestor = die_name(parent) if parent is not None else None
+            if ancestor not in functions:
+                continue  # Other callers do not prove this trace's missing frame.
+            if UID_SYNC_TRACE.index(ancestor) >= UID_SYNC_TRACE.index(name) or 'DW_AT_abstract_origin' not in die.attributes:
+                raise ValueError('Inline DWARF ancestor/origin is not an earlier compiled trace frame: ' + name)
+            origin = die.get_DIE_from_attribute('DW_AT_abstract_origin')
+            if origin.tag != 'DW_TAG_subprogram' or die_name(origin) != name or origin.attributes.get('DW_AT_inline') is None or origin.attributes['DW_AT_inline'].value not in (1, 3):
+                raise ValueError('Inline DWARF abstract subprogram is required: ' + name)
+            function = functions[ancestor]
+            start, end = function['address'], function['address'] + function['bytes']
+            if die_ranges(parent, dwarf, origins, function['section']) != [(start, end)]:
+                raise ValueError('Inline DWARF ancestor does not match its compiled function: ' + name)
+            ranges = die_ranges(die, dwarf, origins, function['section'])
+            if any(first < start or last > end for first, last in ranges):
+                raise ValueError('Inline DWARF range leaves its compiled ancestor: ' + name)
+            evidence[name].append(dict(dieOffset=die.offset, abstractDieOffset=origin.offset,
+                                       ancestorDieOffset=parent.offset, coveredBy=ancestor,
+                                       section=function['section'], ranges=ranges))
+    rows = {}
+    for name, sites in evidence.items():
+        if not sites or len({(site['coveredBy'], site['ancestorDieOffset'], site['abstractDieOffset']) for site in sites}) != 1:
+            raise ValueError('Expected one verified inline origin and compiled ancestor: ' + name)
+        rows[name] = dict(function=name, kind='inlined', coveredBy=sites[0]['coveredBy'], inlineEvidence=sites)
+    return rows
+
+
+def inspect(bridge, debug_bridge=None):
+    payload = bridge.read_bytes()
+    elf = ELFFile(BytesIO(payload))
+    functions, debug_receipt = trace_functions(elf), None
+    missing = [name for name in UID_SYNC_TRACE if name not in functions]
+    if missing and debug_bridge is None:
+        raise ValueError('Expected one compiled trace function: ' + missing[0])
+    inline = {}
+    if debug_bridge is not None:
+        debug_payload = debug_bridge.read_bytes()
+        debug = ELFFile(BytesIO(debug_payload))
+        sections = bind_debug(elf, debug, functions)
+        debug_receipt = dict(path=str(debug_bridge), bytes=len(debug_payload),
+                             sha256=hashlib.sha256(debug_payload).hexdigest(), buildId=build_id(debug),
+                             matchingExecutableSections=sections)
+        if missing:
+            inline = inline_frames(debug, functions, missing)
     rows = []
-    with bridge.open('rb') as stream:
-        elf = ELFFile(stream)
-        if elf['e_machine'] != 'EM_AARCH64' or not elf.little_endian:
-            raise ValueError('Expected a little-endian AArch64 production ELF')
-        symbols = elf.get_section_by_name('.symtab')
-        if symbols is None:
-            raise ValueError('Production function symbol table is required')
-        build_id = None
-        for section in elf.iter_sections():
-            if section['sh_type'] == 'SHT_NOTE':
-                for note in section.iter_notes():
-                    if note['n_type'] == 'NT_GNU_BUILD_ID':
-                        build_id = note['n_desc']
-        for name in UID_SYNC_TRACE:
-            found = [symbol for symbol in symbols.get_symbol_by_name(name) or []
-                     if symbol['st_info']['type'] == 'STT_FUNC' and symbol['st_size']]
-            if len(found) != 1:
-                raise ValueError('Expected one compiled trace function: ' + name)
-            symbol = found[0]
-            section = elf.get_section(symbol['st_shndx'])
-            start = symbol['st_value'] - section['sh_addr']
-            size = symbol['st_size']
-            tails = {relocation['r_offset'] - start
-                     for relocations in elf.iter_sections()
-                     if relocations['sh_type'] in ('SHT_RELA', 'SHT_REL') and
-                     relocations['sh_info'] == symbol['st_shndx']
-                     for relocation in relocations.iter_relocations()
-                     if relocation['r_info_type'] == 282}  # R_AARCH64_JUMP26
-            try:
-                frame, prologue = a64_entry_stack(section.data()[start:start + size], tails)
-            except ValueError as error:
-                raise ValueError(f'{name}: {error}') from error
-            rows.append(dict(function=name, frameBytes=frame, prologue=prologue))
-    total = sum(row['frameBytes'] for row in rows)
-    return dict(schema='maplesu-native-stack-budget/1',
-                bridge=dict(path=str(bridge), bytes=bridge.stat().st_size,
-                            sha256=hashlib.sha256(bridge.read_bytes()).hexdigest(), buildId=build_id),
+    for name in UID_SYNC_TRACE:
+        if name in inline:
+            rows.append(inline[name])
+            continue
+        function = functions[name]
+        start, size = function['offset'], function['bytes']
+        section = elf.get_section(function['sectionIndex'])
+        tails = {relocation['r_offset'] - start
+                 for relocations in elf.iter_sections()
+                 if relocations['sh_type'] in ('SHT_RELA', 'SHT_REL') and
+                 relocations['sh_info'] == function['sectionIndex']
+                 for relocation in relocations.iter_relocations()
+                 if relocation['r_info_type'] == 282}  # R_AARCH64_JUMP26
+        try:
+            frame, prologue = a64_entry_stack(section.data()[start:start + size], tails)
+        except ValueError as error:
+            raise ValueError(f'{name}: {error}') from error
+        rows.append(dict(function=name, kind='compiled', frameBytes=frame, prologue=prologue,
+                         section=section.name, address=function['address'], bytes=size))
+    total = sum(row['frameBytes'] for row in rows if row['kind'] == 'compiled')
+    return dict(schema='maplesu-native-stack-budget/2',
+                bridge=dict(path=str(bridge), bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest(), buildId=build_id(elf)),
+                debugBridge=debug_receipt,
                 route='UID sync -> protected authority read -> kernel_read',
                 frames=rows, nativeBytes=total, budgetBytes=UID_SYNC_BUDGET,
                 passed=total <= UID_SYNC_BUDGET,
+                counting='Sum compiled trace frames; verified inline sites are covered by their compiled ancestor. '
+                         'Retained standalone functions remain in this conservative bound even when also inlined at a call site.',
                 scope='Compiled native-frame bound; Android kernel execution is separate')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bridge', type=Path, required=True)
+    parser.add_argument('--debug-bridge', type=Path)
     parser.add_argument('--report', type=Path, required=True)
     args = parser.parse_args()
-    report = inspect(args.bridge)
+    report = inspect(args.bridge, args.debug_bridge)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     with args.report.open('x', encoding='utf-8') as stream:
         stream.write(json.dumps(report, indent=2) + '\n')

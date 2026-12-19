@@ -7,6 +7,7 @@ def load(path,name):
 m=load(S/'runtime/ultra/identity/kernel/tests/test_observed_publication_pending.py','observed_tests')
 d=load(S/'scripts/tests/test-durable-target-uid-domain.py','durable_tests')
 PARSER_BOUNDARY=r'''
+#define noinline __attribute__((noinline))
 #define MSU_SU_PROFILE_GROUPS 32U
 #define MSU_SU_PROFILE_CONTEXT 64U
 #define MSU_SU_INSTALL_ID_BYTES 32U

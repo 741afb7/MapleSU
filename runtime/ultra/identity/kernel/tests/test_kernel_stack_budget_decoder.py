@@ -1,12 +1,112 @@
 """Machine-code regressions for the compiled UID-sync frame inspection."""
+from io import BytesIO
+from pathlib import Path
 import struct
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from test_kernel_stack_budget import a64_entry_stack
+from elftools.elf.elffile import ELFFile
+
+from test_kernel_stack_budget import a64_entry_stack, inspect
 
 
 def code(*words):
     return struct.pack('<' + 'I' * len(words), *words)
+
+
+def elf_fixture(sites=(('caller', 0, 0, 4),), *, debug=True, caller_word=0xd10043ff,
+                duplicate=False, build_note=None):
+    """Two real A64 frames and relocated DWARF4; no compiler or host ELF needed."""
+    sections = [dict(name='', type=0, data=b'', flags=0, align=1)]
+
+    def add(name, kind, data, flags=0, align=1, link=0, info=0, entsize=0):
+        sections.append(dict(name=name, type=kind, data=data, flags=flags,
+                             align=align, link=link, info=info, entsize=entsize))
+        return len(sections) - 1
+
+    text = add('.text', 1, code(caller_word, 0xd65f03c0, 0xd10083ff, 0xd65f03c0), 6, 4)
+    rodata = add('.rodata', 1, bytes(8), 2, 8)
+    strings = add('.strtab', 3, b'\0caller\0leaf\0')
+    symbols = add('.symtab', 2, b'', align=8, link=strings, entsize=24)
+    entries = [bytes(24), struct.pack('<IBBHQQ', 0, 3, 0, text, 0, 0),
+               struct.pack('<IBBHQQ', 0, 3, 0, rodata, 0, 0)]
+    if debug:
+        abbrev = bytes((1, 0x11, 1, 0, 0, 2, 0x2e, 1, 3, 8, 0x11, 1, 0x12, 6, 0, 0,
+                        3, 0x1d, 0, 0x31, 0x13, 0x55, 0x17, 0, 0,
+                        4, 0x2e, 0, 3, 8, 0x20, 0x0b, 0, 0, 0))
+        add('.debug_abbrev', 1, abbrev)
+        info = bytearray(bytes(4) + struct.pack('<HIB', 4, 0, 8) + b'\x01')
+        info_relocations, range_relocations, references, ranges = [], [], [], bytearray()
+        for parent in dict.fromkeys(site[0] for site in sites) or ('caller',):
+            first = 8 if parent == 'leaf' else 0
+            info += b'\x02' + parent.encode() + b'\0'
+            info_relocations.append((len(info), (1 << 32) | 257, first))
+            info += bytes(8) + struct.pack('<I', 8)
+            for candidate, origin, start, end in sites:
+                if candidate != parent:
+                    continue
+                info += b'\x03'
+                references.append((len(info), origin))
+                info += bytes(4)
+                info_relocations.append((len(info), (3 << 32) | 258, len(ranges)))
+                info += bytes(4)
+                range_relocations.extend(((len(ranges), (1 << 32) | 257, start),
+                                          (len(ranges) + 8, (1 << 32) | 257, end)))
+                ranges += bytes(32)  # A relocated address pair followed by its terminator.
+            info += b'\0'
+        abstract = {}
+        for origin in dict.fromkeys(site[1] for site in sites):
+            abstract[origin] = len(info)
+            info += b'\x04missing\0\x01'
+        info += b'\0'
+        for offset, origin in references:
+            struct.pack_into('<I', info, offset, abstract[origin])
+        struct.pack_into('<I', info, 0, len(info) - 4)
+        debug_info = add('.debug_info', 1, bytes(info))
+        debug_ranges = add('.debug_ranges', 1, bytes(ranges))
+        entries.append(struct.pack('<IBBHQQ', 0, 3, 0, debug_ranges, 0, 0))
+        info_relocations.append((0, 0, 0))  # The real 5.10 debug ELF contains R_AARCH64_NONE.
+        add('.rela.debug_info', 4, b''.join(struct.pack('<QQq', *row) for row in info_relocations),
+            align=8, link=symbols, info=debug_info, entsize=24)
+        add('.rela.debug_ranges', 4, b''.join(struct.pack('<QQq', *row) for row in range_relocations),
+            align=8, link=symbols, info=debug_ranges, entsize=24)
+    sections[symbols]['info'] = len(entries)
+    entries += [struct.pack('<IBBHQQ', 1, 0x12, 0, text, 0, 8),
+                struct.pack('<IBBHQQ', 8, 0x12, 0, text, 8, 8)]
+    if duplicate:
+        entries.append(entries[-2])
+    sections[symbols]['data'] = b''.join(entries)
+    if build_note is not None:
+        add('.note.gnu.build-id', 7, struct.pack('<III', 4, 4, 3) + b'GNU\0' + build_note, align=4)
+    shstrings = add('.shstrtab', 3, b'')
+    names = bytearray()
+    for section in sections:
+        section['nameOffset'] = len(names)
+        names += section['name'].encode() + b'\0'
+    sections[shstrings]['data'] = bytes(names)
+    result = bytearray(64)
+    for section in sections[1:]:
+        result += bytes((-len(result)) % section['align'])
+        section['offset'] = len(result)
+        result += section['data']
+    result += bytes((-len(result)) % 8)
+    shoff = len(result)
+    result += bytes(64)
+    for section in sections[1:]:
+        result += struct.pack('<IIQQQQIIQQ', section['nameOffset'], section['type'], section['flags'],
+                              0, section['offset'], len(section['data']), section['link'], section['info'],
+                              section['align'], section['entsize'])
+    result[:64] = struct.pack('<16sHHIQQQIHHHHHH', b'\x7fELF\x02\x01\x01' + bytes(9),
+                              1, 183, 1, 0, 0, shoff, 0, 64, 0, 0, 64, len(sections), shstrings)
+    return bytes(result)
+
+
+def replace_section_value(payload, name, offset, fmt, *values):
+    section = ELFFile(BytesIO(payload)).get_section_by_name(name)
+    result = bytearray(payload)
+    struct.pack_into(fmt, result, section['sh_offset'] + offset, *values)
+    return bytes(result)
 
 
 class EntryStackTest(unittest.TestCase):
@@ -59,6 +159,122 @@ class EntryStackTest(unittest.TestCase):
     def test_conditional_branch_outside_function_is_rejected(self):
         with self.assertRaisesRegex(ValueError, 'leaves the function'):
             a64_entry_stack(code(0xb4000100, 0xd65f03c0))
+
+
+class InlineStackTest(unittest.TestCase):
+    def inspect_fixture(self, debug_payload, *, bridge_payload=None, use_debug=True,
+                        trace=('caller', 'missing', 'leaf')):
+        with tempfile.TemporaryDirectory() as directory:
+            bridge, debug = Path(directory) / 'bridge.ko', Path(directory) / 'debug.ko'
+            bridge.write_bytes(bridge_payload if bridge_payload is not None else elf_fixture(debug=False))
+            debug.write_bytes(debug_payload)
+            with patch('test_kernel_stack_budget.UID_SYNC_TRACE', trace):
+                return inspect(bridge, debug if use_debug else None)
+
+    def test_relocated_inline_range_is_covered_by_the_compiled_frame(self):
+        report = self.inspect_fixture(elf_fixture())
+        self.assertTrue(report['passed'])
+        self.assertEqual(report['nativeBytes'], 48)
+        inline = report['frames'][1]
+        self.assertEqual(inline['coveredBy'], 'caller')
+        self.assertEqual(inline['inlineEvidence'][0]['ranges'], [(0, 4)])
+        self.assertNotIn('frameBytes', inline)
+        self.assertEqual(report['debugBridge']['matchingExecutableSections'][0]['section'], '.text')
+
+    def test_multiple_sites_with_the_same_origin_and_physical_parent(self):
+        report = self.inspect_fixture(elf_fixture((('caller', 0, 0, 4), ('caller', 0, 4, 8))))
+        self.assertEqual(len(report['frames'][1]['inlineEvidence']), 2)
+        self.assertEqual(report['nativeBytes'], 48)
+
+    def test_no_debug_elf_does_not_make_a_missing_function_zero_bytes(self):
+        with self.assertRaisesRegex(ValueError, 'Expected one compiled trace function: missing'):
+            self.inspect_fixture(elf_fixture(), use_debug=False)
+
+    def test_compiled_trace_still_runs_without_a_debug_elf(self):
+        report = self.inspect_fixture(elf_fixture(), use_debug=False, trace=('caller', 'leaf'))
+        self.assertEqual(report['nativeBytes'], 48)
+        self.assertIsNone(report['debugBridge'])
+
+    def test_different_debug_machine_code_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'executable sections differ'):
+            self.inspect_fixture(elf_fixture(caller_word=0xd10083ff))
+
+    def test_extra_debug_executable_section_is_rejected(self):
+        payload = bytearray(elf_fixture())
+        elf = ELFFile(BytesIO(payload))
+        index = next(index for index, section in enumerate(elf.iter_sections()) if section.name == '.rodata')
+        struct.pack_into('<Q', payload, elf['e_shoff'] + index * elf['e_shentsize'] + 8, 6)
+        with self.assertRaisesRegex(ValueError, 'executable sections differ'):
+            self.inspect_fixture(bytes(payload))
+
+    def test_different_debug_function_extent_is_rejected(self):
+        payload = elf_fixture()
+        symbols = ELFFile(BytesIO(payload)).get_section_by_name('.symtab')
+        index = next(index for index, symbol in enumerate(symbols.iter_symbols()) if symbol.name == 'caller')
+        payload = replace_section_value(payload, '.symtab', index * 24 + 16, '<Q', 4)
+        with self.assertRaisesRegex(ValueError, 'trace symbols/build ID differ'):
+            self.inspect_fixture(payload)
+
+    def test_different_debug_build_id_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'trace symbols/build ID differ'):
+            self.inspect_fixture(elf_fixture(build_note=b'1234'))
+
+    def test_duplicate_compiled_function_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Expected one compiled trace function: caller'):
+            self.inspect_fixture(elf_fixture(), bridge_payload=elf_fixture(debug=False, duplicate=True))
+
+    def test_missing_inline_site_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Expected one verified inline origin and compiled ancestor'):
+            self.inspect_fixture(elf_fixture(()))
+
+    def test_unrelated_parent_does_not_prove_trace_coverage(self):
+        with self.assertRaisesRegex(ValueError, 'Expected one verified inline origin and compiled ancestor'):
+            self.inspect_fixture(elf_fixture((('outside', 0, 0, 4),)))
+
+    def test_parent_must_be_an_earlier_compiled_trace_frame(self):
+        with self.assertRaisesRegex(ValueError, 'not an earlier compiled trace frame'):
+            self.inspect_fixture(elf_fixture((('leaf', 0, 8, 12),)))
+
+    def test_conflicting_physical_parents_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Expected one verified inline origin and compiled ancestor'):
+            self.inspect_fixture(elf_fixture((('caller', 0, 0, 4), ('leaf', 0, 8, 12))),
+                                 trace=('caller', 'leaf', 'missing'))
+
+    def test_conflicting_abstract_origins_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Expected one verified inline origin and compiled ancestor'):
+            self.inspect_fixture(elf_fixture((('caller', 0, 0, 4), ('caller', 1, 4, 8))))
+
+    def test_inline_range_must_stay_in_its_compiled_parent(self):
+        with self.assertRaisesRegex(ValueError, 'range leaves its compiled ancestor'):
+            self.inspect_fixture(elf_fixture((('caller', 0, 0, 12),)))
+
+    def test_inline_range_must_be_instruction_aligned(self):
+        with self.assertRaisesRegex(ValueError, 'Invalid inline DWARF code range'):
+            self.inspect_fixture(elf_fixture((('caller', 0, 1, 4),)))
+
+    def test_debug_range_must_relocate_to_the_same_executable_section(self):
+        payload = replace_section_value(elf_fixture(), '.rela.debug_ranges', 8, '<Q', (2 << 32) | 257)
+        with self.assertRaisesRegex(ValueError, 'matching executable section relocations'):
+            self.inspect_fixture(payload)
+
+    def test_unsupported_debug_relocation_is_rejected(self):
+        payload = replace_section_value(elf_fixture(), '.rela.debug_info', 8, '<Q', (1 << 32) | 259)
+        with self.assertRaisesRegex(ValueError, 'Unsupported DWARF relocation: 259'):
+            self.inspect_fixture(payload)
+
+    def test_out_of_bounds_debug_relocation_is_rejected(self):
+        payload = elf_fixture()
+        size = ELFFile(BytesIO(payload)).get_section_by_name('.debug_info')['sh_size']
+        payload = replace_section_value(payload, '.rela.debug_info', 0, '<Q', size)
+        with self.assertRaisesRegex(ValueError, 'Invalid DWARF relocation extent/value'):
+            self.inspect_fixture(payload)
+
+    def test_real_compiled_frames_still_exceed_the_4096_budget(self):
+        report = self.inspect_fixture(elf_fixture(caller_word=0xd14007ff),
+                                      bridge_payload=elf_fixture(debug=False, caller_word=0xd14007ff))
+        self.assertEqual(report['nativeBytes'], 4128)
+        self.assertEqual(report['budgetBytes'], 4096)
+        self.assertFalse(report['passed'])
 
 
 if __name__ == '__main__':
