@@ -92,6 +92,11 @@ def module_inner(family):
     for path in inputs:
         command += ['--source', path]
     run(folder, 'build', command, env=environment)
+    # Retain the original compressed DWARF and derive only the stack-analysis copy.
+    # The gate binds all executable sections, function extents and Build ID.
+    run(folder, 'stack-debug', [llvm / 'llvm-objcopy', '--decompress-debug-sections',
+        folder / 'build/maplesu_ultra_bridge.unstripped.ko',
+        folder / 'build/maplesu_ultra_bridge.stack-debug.ko'], env=environment)
     run(folder, 'package', [sys.executable, BRIDGE / 'package.py', 'component',
         '--kernel-build', kernel, '--bridge', module / 'maplesu_ultra_bridge.ko',
         '--handoff', BASE / 'handoff/maplesu-ultra-init', '--handoff-verifier', ROOT / 'runtime/ultra/boot/ultra-init/build.py',

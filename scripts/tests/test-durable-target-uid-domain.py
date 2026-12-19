@@ -153,7 +153,7 @@ def main():
     structures=registry[registry.index("struct msu_su_profile {"):registry.index("/* P2's real kernel factory")]
     defs=text[text.index("#define MSU_AUTH_ROOT "):text.index("static void msu_auth_drop(")]
     actor=text[text.index("MSU_AUTH_ACTOR_TYPE msu_su_authority_directory_actor("):text.index("static void msu_auth_catalog_drop(")]
-    decode=text[text.index("static int msu_auth_take("):text.index("static int msu_auth_catalog_unchanged(")]
+    decode=text[text.index("static int msu_auth_take("):text.index("static noinline int msu_auth_catalog_unchanged(")]
     source=out/"fixture.c";source.write_text(PREFIX+structures+defs+actor+MATCHER+decode+MAIN)
     command=[args.cc,"-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-function","-Wno-sign-compare",str(source),"-lbcrypt","-o",str(out/"fixture.exe")]
     env=os.environ.copy();env.update(TEMP=str(out),TMP=str(out),TMPDIR=str(out));env["PATH"]=str(Path(args.cc).parent)+os.pathsep+env.get("PATH","")

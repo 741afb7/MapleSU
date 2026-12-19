@@ -312,7 +312,8 @@ static int msu_observed_watch_authorities(struct msu_su_observed_provider *p) { 
 static int msu_observed_reload(struct msu_su_observed_provider *p) { (void)p;++reload_calls;return 0; }
 @@MUTATIONS@@
 #define GFP_KERNEL 0
-static void *kzalloc(size_t n,int flags) {(void)flags;return calloc(1,n);}
+static bool fail_refresh_allocation;
+static void *kzalloc(size_t n,int flags) {(void)flags;if(fail_refresh_allocation&&n==sizeof(maplesu_uid_record_v3))return NULL;return calloc(1,n);}
 static void *kmemdup(const void *p,size_t n,int flags) {(void)flags;void *v=malloc(n);if(v)memcpy(v,p,n);return v;}
 static void kfree(void *p) {free(p);}
 static struct msu_observed_pin pins[128];static unsigned pin_count;
@@ -345,7 +346,7 @@ static struct msu_su_observed_provider reset(void) {
  current_authority=scan_authority=11;first_prepared_authority=last_prepared_authority=0;
  revoke_calls=refresh_calls=grant_reads=0;
  revoke_mode=mixed_scan_error=mixed_watch_error=0;revoke_uid=0;close_on_scan=absent_capture=false;pin_count=0;
- grant_error=-ENOENT;memset(diagnostics,0,sizeof(diagnostics));
+ fail_refresh_allocation=false;grant_error=-ENOENT;memset(diagnostics,0,sizeof(diagnostics));
  (void)current;(void)msu_runtime_layout_ready;
  queue_pending=false;queue_rearms=event_serial=last_scan_event=last_cancel_event=0;
  next_handle=100;first_handle=last_commit=last_cancel=0;cancel_error=commit_error=0;cancel_effects=0;
@@ -362,6 +363,14 @@ static int fixture_validate(void *context) {return context?*(int *)context:0;}
 int main(void) {
  struct msu_su_observed_provider p;
  struct msu_su_observed_sync_receipt receipt;
+ p=reset();active_provider=&p;fail_refresh_allocation=true;
+ CHECK(msu_su_observed_sync(&p,10123,fixture_validate,NULL,&receipt)==-ENOMEM);
+ CHECK(receipt.revoke_attempted&&!receipt.refresh_attempted&&p.uids[0].dirty);
+ CHECK(revoke_calls==1&&!refresh_calls&&!commit_calls&&!p.candidate);
+ CHECK(strstr(diagnostics,"stage=source-refresh-allocation"));
+ fail_refresh_allocation=false;
+ CHECK(msu_su_observed_sync(&p,10123,fixture_validate,NULL,&receipt)==0);
+ CHECK(receipt.refresh_attempted&&receipt.refreshed.full_uid==10123&&!p.uids[0].dirty);
  p=reset();active_provider=&p;revoke_mode=1;leases=1;
  CHECK(msu_su_observed_refresh(&p,10123)==-EINPROGRESS);
  CHECK(p.uids[0].dirty&&queue_pending&&queue_rearms==1&&p.candidate==0);

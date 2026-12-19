@@ -423,7 +423,7 @@ jobs:
         run: |
           python runtime/ultra/identity/kernel/tests/test_kernel_stack_budget.py \
             --bridge .build/ultra-native-cloud/${{ matrix.kmi }}/module/maplesu_ultra_bridge.ko \
-            --debug-bridge .build/ultra-native-cloud/${{ matrix.kmi }}/build/maplesu_ultra_bridge.unstripped.ko \
+            --debug-bridge .build/ultra-native-cloud/${{ matrix.kmi }}/build/maplesu_ultra_bridge.stack-debug.ko \
             --report .build/ultra-native-cloud/${{ matrix.kmi }}/STACK.json
       - name: Preserve native objects and original receipts
         if: always()

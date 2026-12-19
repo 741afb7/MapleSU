@@ -111,7 +111,7 @@ def main():
  text='#define _WIN32_WINNT 0x0a00\n#define NOMINMAX\n#include <windows.h>\n#include <bcrypt.h>\n'+text
  text=text.replace('pin->uid=uid;pin->count=', 'pin->uid=uid;pin->full_uid=uid;strcpy(pin->names[0].package,"fixture.target");strcpy(pin->members[0].name.package,"fixture.target");pin->members[0].identity.first_install_ms=1001;pin->members[0].identity.signer_count=1;memset(pin->members[0].identity.signers[0],0xaa,32);pin->count=')
  definitions=modern[modern.index('#define MSU_AUTH_ROOT '):modern.index('static void msu_auth_drop(')]
- decode=modern[modern.index('static int msu_auth_take('):modern.index('static int msu_auth_catalog_unchanged(')]
+ decode=modern[modern.index('static int msu_auth_take('):modern.index('static noinline int msu_auth_catalog_unchanged(')]
  extra=(EXTRA.replace('@@DEFS@@',definitions).replace('@@MATCHER@@',m.extract_function(observed,'msu_su_observed_match_saved_member')).replace('@@DECODE@@',decode).replace('@@READ_GRANT@@',m.extract_function(observed,'msu_observed_read_grant')))
  original=m.extract_function(text,'fixture_grant');text=text.replace(original,extra+NEW_GRANT)
  text=text.replace(m.extract_function(text,'msu_su_registry_refresh'),NEW_REFRESH)

@@ -16,7 +16,7 @@ def code(*words):
 
 
 def elf_fixture(sites=(('caller', 0, 0, 4),), *, debug=True, caller_word=0xd10043ff,
-                duplicate=False, build_note=None):
+                duplicate=False, build_note=None, cu_base=None):
     """Two real A64 frames and relocated DWARF4; no compiler or host ELF needed."""
     sections = [dict(name='', type=0, data=b'', flags=0, align=1)]
 
@@ -32,12 +32,16 @@ def elf_fixture(sites=(('caller', 0, 0, 4),), *, debug=True, caller_word=0xd1004
     entries = [bytes(24), struct.pack('<IBBHQQ', 0, 3, 0, text, 0, 0),
                struct.pack('<IBBHQQ', 0, 3, 0, rodata, 0, 0)]
     if debug:
-        abbrev = bytes((1, 0x11, 1, 0, 0, 2, 0x2e, 1, 3, 8, 0x11, 1, 0x12, 6, 0, 0,
+        cu_attributes = (0x11, 1) if cu_base is not None else ()
+        abbrev = bytes((1, 0x11, 1, *cu_attributes, 0, 0, 2, 0x2e, 1, 3, 8, 0x11, 1, 0x12, 6, 0, 0,
                         3, 0x1d, 0, 0x31, 0x13, 0x55, 0x17, 0, 0,
                         4, 0x2e, 0, 3, 8, 0x20, 0x0b, 0, 0, 0))
         add('.debug_abbrev', 1, abbrev)
         info = bytearray(bytes(4) + struct.pack('<HIB', 4, 0, 8) + b'\x01')
         info_relocations, range_relocations, references, ranges = [], [], [], bytearray()
+        if cu_base is not None:
+            info_relocations.append((len(info), (1 << 32) | 257, cu_base))
+            info += bytes(8)
         for parent in dict.fromkeys(site[0] for site in sites) or ('caller',):
             first = 8 if parent == 'leaf' else 0
             info += b'\x02' + parent.encode() + b'\0'
@@ -51,9 +55,12 @@ def elf_fixture(sites=(('caller', 0, 0, 4),), *, debug=True, caller_word=0xd1004
                 info += bytes(4)
                 info_relocations.append((len(info), (3 << 32) | 258, len(ranges)))
                 info += bytes(4)
-                range_relocations.extend(((len(ranges), (1 << 32) | 257, start),
-                                          (len(ranges) + 8, (1 << 32) | 257, end)))
-                ranges += bytes(32)  # A relocated address pair followed by its terminator.
+                if cu_base is None:
+                    range_relocations.extend(((len(ranges), (1 << 32) | 257, start),
+                                              (len(ranges) + 8, (1 << 32) | 257, end)))
+                    ranges += bytes(32)  # A relocated pair followed by its terminator.
+                else:
+                    ranges += struct.pack('<QQ', start - cu_base, end - cu_base) + bytes(16)
             info += b'\0'
         abstract = {}
         for origin in dict.fromkeys(site[1] for site in sites):
@@ -168,8 +175,12 @@ class InlineStackTest(unittest.TestCase):
             bridge, debug = Path(directory) / 'bridge.ko', Path(directory) / 'debug.ko'
             bridge.write_bytes(bridge_payload if bridge_payload is not None else elf_fixture(debug=False))
             debug.write_bytes(debug_payload)
-            with patch('test_kernel_stack_budget.UID_SYNC_TRACE', trace):
-                return inspect(bridge, debug if use_debug else None)
+            traces = trace if isinstance(trace, dict) else {'fixture': trace}
+            with patch('test_kernel_stack_budget.UID_SYNC_TRACES', traces):
+                report = inspect(bridge, debug if use_debug else None)
+            if 'fixture' in report['routes']:
+                report['frames'] = report['routes']['fixture']['frames']
+            return report
 
     def test_relocated_inline_range_is_covered_by_the_compiled_frame(self):
         report = self.inspect_fixture(elf_fixture())
@@ -288,12 +299,37 @@ class InlineStackTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Overlapping DWARF relocations'):
             self.inspect_fixture(payload)
 
+    def test_relative_ranges_use_the_verified_compilation_unit_base(self):
+        report = self.inspect_fixture(elf_fixture(sites=(('caller', 0, 4, 8),), cu_base=4))
+        site = report['frames'][1]['inlineEvidence'][0]
+        self.assertEqual(site['ranges'], [(4, 8)])
+
+    def test_relative_ranges_reject_a_base_in_a_different_section(self):
+        payload = elf_fixture(sites=(('caller', 0, 4, 8),), cu_base=4)
+        payload = replace_section_value(payload, '.rela.debug_info', 8, '<Q', (2 << 32) | 257)
+        with self.assertRaisesRegex(ValueError, 'base has no matching executable section relocation'):
+            self.inspect_fixture(payload)
+
+    def test_relative_ranges_require_a_relocated_base(self):
+        payload = elf_fixture(sites=(('caller', 0, 4, 8),), cu_base=4)
+        payload = replace_section_value(payload, '.rela.debug_info', 8, '<Q', 0)
+        with self.assertRaisesRegex(ValueError, 'range has no matching executable section relocations'):
+            self.inspect_fixture(payload)
+
     def test_real_compiled_frames_still_exceed_the_4096_budget(self):
         report = self.inspect_fixture(elf_fixture(caller_word=0xd14007ff),
                                       bridge_payload=elf_fixture(debug=False, caller_word=0xd14007ff))
         self.assertEqual(report['nativeBytes'], 4128)
         self.assertEqual(report['budgetBytes'], 4096)
         self.assertFalse(report['passed'])
+
+    def test_sequential_routes_use_the_maximum_instead_of_adding_frames(self):
+        report = self.inspect_fixture(elf_fixture(), trace={
+            'short': ('caller', 'missing'), 'long': ('caller', 'missing', 'leaf')})
+        self.assertEqual(report['routes']['short']['nativeBytes'], 16)
+        self.assertEqual(report['routes']['long']['nativeBytes'], 48)
+        self.assertEqual(report['nativeBytes'], 48)
+        self.assertEqual(report['limitingRoute'], 'long')
 
 
 if __name__ == '__main__':

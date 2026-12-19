@@ -409,6 +409,21 @@ static bool msu_user_range(u64 address, u32 bytes)
         !(address & (1ULL << 55));
 }
 
+/* The READ copy buffer is live only for READ, never across management I/O. */
+static noinline int msu_owner_copy_read(u32 uid, u32 epoch, u64 address,
+    const maplesu_read_owner_v3 *read, const maplesu_metadata_owner_v3 *metadata)
+{
+    unsigned char bytes[MAPLESU_READ_MAX_BYTES];
+    if (metadata) memcpy(bytes, metadata, sizeof(*metadata));
+    else if (copy_from_kernel_nofault(bytes, (void *)(unsigned long)address, read->length))
+        return MAPLESU_REQUEST_STATUS_FAULT;
+    if (!msu_owner_snapshot(uid, epoch)) return MAPLESU_REQUEST_STATUS_INVALID;
+    if (copy_to_user_nofault((void __user *)(unsigned long)read->destination_user, bytes, read->length))
+        return MAPLESU_REQUEST_STATUS_FAULT;
+    if (!msu_owner_snapshot(uid, epoch)) return MAPLESU_REQUEST_STATUS_INVALID;
+    return MAPLESU_REQUEST_STATUS_OK;
+}
+
 static int msu_owner_request(unsigned long user)
 {
     maplesu_request_owner_v3 request;
@@ -417,7 +432,7 @@ static int msu_owner_request(unsigned long user)
     maplesu_management_v3 operation = {0};
     maplesu_host_instance instance;
     maplesu_metadata_owner_v3 metadata;
-    unsigned char bytes[MAPLESU_READ_MAX_BYTES];
+    const maplesu_metadata_owner_v3 *metadata_to_read = NULL;
     const u64 base_descriptor = (unsigned long)&host.metadata;
     const u64 extended_descriptor = (unsigned long)&host.extended_metadata;
     const u64 uid_descriptor = (unsigned long)&host.uid_metadata;
@@ -619,7 +634,7 @@ static int msu_owner_request(unsigned long user)
     case MAPLESU_REQUEST_READ:
         if (!msu_user_range(request.arg1, sizeof(read)) ||
             copy_from_user_nofault(&read, (void __user *)(unsigned long)request.arg1, sizeof(read))) goto fault;
-        if (read.reserved || !read.length || read.length > sizeof(bytes) ||
+        if (read.reserved || !read.length || read.length > MAPLESU_READ_MAX_BYTES ||
             request.arg0 < 0xffff000000000000ULL || request.arg0 > ~0ULL - (read.length - 1) ||
             !msu_user_range(read.destination_user, read.length)) goto respond;
         if (helper) {
@@ -654,11 +669,10 @@ static int msu_owner_request(unsigned long user)
                 (descriptor == extended_descriptor ? host.extended_metadata : host.metadata)));
             metadata.owner_epoch = epoch;
             metadata.owner_full_uid = uid;
-            memcpy(bytes, &metadata, sizeof(metadata));
-        } else if (copy_from_kernel_nofault(bytes, (void *)(unsigned long)request.arg0, read.length)) goto fault;
-        if (!msu_owner_snapshot(uid, epoch)) goto respond;
-        if (copy_to_user_nofault((void __user *)(unsigned long)read.destination_user, bytes, read.length)) goto fault;
-        if (!msu_owner_snapshot(uid, epoch)) goto respond;
+            metadata_to_read = &metadata;
+        }
+        error = msu_owner_copy_read(uid, epoch, request.arg0, &read, metadata_to_read);
+        if (error) { response.status = error; goto respond; }
         response.result = read.length;
         break;
     }

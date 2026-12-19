@@ -21,8 +21,18 @@ UID_SYNC_TRACE = (
     'msu_observed_scan_one', 'msu_su_registry_refresh', 'msu_observed_read_grant',
     'msu_durable_grant', 'msu_su_modern_authority_grant',
     'msu_auth_modern_read', 'msu_auth_one_store', 'msu_auth_read',
-    'msu_kernel_read_protected_document',
+    'msu_kernel_read_protected_document', 'msu_open_protected',
 )
+# Capture and authority reads occur sequentially in scan_one. Bound each real
+# nesting separately, including the native path walker before its VFS call.
+UID_SYNC_TRACES = {
+    'authority': UID_SYNC_TRACE,
+    'capture_document': UID_SYNC_TRACE[:9] + (
+        'msu_observed_capture', 'msu_kernel_read_protected_document', 'msu_open_protected'),
+    'capture_apk': UID_SYNC_TRACE[:9] + (
+        'msu_observed_capture', 'msu_observed_open_apk', 'msu_kernel_stat_protected_path',
+        'msu_open_protected'),
+}
 # The failing device has a 16 KiB task stack. Leave at least 12 KiB for the
 # syscall entry, VFS/F2FS/block I/O, scheduler and its OEM vendor hooks.
 UID_SYNC_BUDGET = 4096
@@ -100,14 +110,14 @@ def a64_entry_stack(code, external_branches=()):
     return maximum, [f'{offset:04x}: {words[offset // 4]:08x}' for offset in sorted(seen)]
 
 
-def trace_functions(elf):
+def trace_functions(elf, trace):
     if elf['e_machine'] != 'EM_AARCH64' or not elf.little_endian or elf['e_type'] != 'ET_REL':
         raise ValueError('Expected a little-endian AArch64 relocatable production ELF')
     symbols = elf.get_section_by_name('.symtab')
     if symbols is None:
         raise ValueError('Production function symbol table is required')
     functions = {}
-    for name in UID_SYNC_TRACE:
+    for name in trace:
         named = symbols.get_symbol_by_name(name) or []
         found = [symbol for symbol in named
                  if symbol['st_info']['type'] == 'STT_FUNC' and symbol['st_size']]
@@ -134,7 +144,7 @@ def build_id(elf):
     return found[0] if found else None
 
 
-def bind_debug(elf, debug, functions):
+def bind_debug(elf, debug, functions, trace):
     def executable_sections(source):
         sections = {}
         for section in source.iter_sections():
@@ -148,7 +158,7 @@ def bind_debug(elf, debug, functions):
     expected, actual = executable_sections(elf), executable_sections(debug)
     if expected != actual:
         raise ValueError('Debug ELF executable sections differ from the production ELF')
-    debug_functions = trace_functions(debug)
+    debug_functions = trace_functions(debug, trace)
     facts = lambda values: {name: {key: value for key, value in row.items() if key != 'sectionIndex'}
                             for name, row in values.items()}
     if facts(functions) != facts(debug_functions) or build_id(elf) != build_id(debug):
@@ -225,13 +235,23 @@ def die_ranges(die, dwarf, origins, section):
     elif 'DW_AT_ranges' in die.attributes:
         attribute = die.attributes['DW_AT_ranges']
         base = die.cu.get_top_DIE().attributes.get('DW_AT_low_pc')
-        if (base is not None and base.value) or origins.get(('.debug_info', attribute.offset)) != ('.debug_ranges', die.cu.structs.dwarf_format // 8):
+        if origins.get(('.debug_info', attribute.offset)) != ('.debug_ranges', die.cu.structs.dwarf_format // 8):
             raise ValueError('Unsupported inline DWARF range base/section')
+        base_origin = origins.get(('.debug_info', base.offset)) if base is not None else None
+        if base is not None and (base.value or base_origin) and base_origin != (section, 8):
+            raise ValueError('Inline DWARF base has no matching executable section relocation')
         ranges = []
         for entry in dwarf.range_lists().get_range_list_at_offset(attribute.value, cu=die.cu):
-            if not hasattr(entry, 'begin_offset') or any(origins.get(('.debug_ranges', entry.entry_offset + delta)) != (section, 8) for delta in (0, 8)):
+            if not hasattr(entry, 'begin_offset'):
+                raise ValueError('Unsupported inline DWARF range base entry')
+            pair = [origins.get(('.debug_ranges', entry.entry_offset + delta)) for delta in (0, 8)]
+            if pair == [(section, 8), (section, 8)] and (base is None or not base.value):
+                adjustment = 0
+            elif pair == [None, None] and base is not None and base_origin == (section, 8):
+                adjustment = base.value
+            else:
                 raise ValueError('Inline DWARF range has no matching executable section relocations')
-            ranges.append((entry.begin_offset, entry.end_offset))
+            ranges.append((entry.begin_offset + adjustment, entry.end_offset + adjustment))
     else:
         raise ValueError('Inline DWARF code range is required')
     if not ranges or any(start < 0 or start % 4 or end % 4 or start >= end for start, end in ranges):
@@ -239,7 +259,7 @@ def die_ranges(die, dwarf, origins, section):
     return sorted(ranges)
 
 
-def inline_frames(debug, functions, missing):
+def inline_frames(debug, functions, missing, trace):
     dwarf, origins = relocated_dwarf(debug)
     evidence = {name: [] for name in missing}
     for cu in dwarf.iter_CUs():
@@ -252,7 +272,7 @@ def inline_frames(debug, functions, missing):
             ancestor = die_name(parent) if parent is not None else None
             if ancestor not in functions:
                 continue  # Other callers do not prove this trace's missing frame.
-            if UID_SYNC_TRACE.index(ancestor) >= UID_SYNC_TRACE.index(name) or 'DW_AT_abstract_origin' not in die.attributes:
+            if trace.index(ancestor) >= trace.index(name) or 'DW_AT_abstract_origin' not in die.attributes:
                 raise ValueError('Inline DWARF ancestor/origin is not an earlier compiled trace frame: ' + name)
             origin = die.get_DIE_from_attribute('DW_AT_abstract_origin')
             if origin.tag != 'DW_TAG_subprogram' or die_name(origin) != name or origin.attributes.get('DW_AT_inline') is None or origin.attributes['DW_AT_inline'].value not in (1, 3):
@@ -275,25 +295,25 @@ def inline_frames(debug, functions, missing):
     return rows
 
 
-def inspect(bridge, debug_bridge=None):
+def inspect_trace(bridge, debug_bridge, trace):
     payload = bridge.read_bytes()
     elf = ELFFile(BytesIO(payload))
-    functions, debug_receipt = trace_functions(elf), None
-    missing = [name for name in UID_SYNC_TRACE if name not in functions]
+    functions, debug_receipt = trace_functions(elf, trace), None
+    missing = [name for name in trace if name not in functions]
     if missing and debug_bridge is None:
         raise ValueError('Expected one compiled trace function: ' + missing[0])
     inline = {}
     if debug_bridge is not None:
         debug_payload = debug_bridge.read_bytes()
         debug = ELFFile(BytesIO(debug_payload))
-        sections = bind_debug(elf, debug, functions)
+        sections = bind_debug(elf, debug, functions, trace)
         debug_receipt = dict(path=str(debug_bridge), bytes=len(debug_payload),
                              sha256=hashlib.sha256(debug_payload).hexdigest(), buildId=build_id(debug),
                              matchingExecutableSections=sections)
         if missing:
-            inline = inline_frames(debug, functions, missing)
+            inline = inline_frames(debug, functions, missing, trace)
     rows = []
-    for name in UID_SYNC_TRACE:
+    for name in trace:
         if name in inline:
             rows.append(inline[name])
             continue
@@ -316,12 +336,27 @@ def inspect(bridge, debug_bridge=None):
     return dict(schema='maplesu-native-stack-budget/2',
                 bridge=dict(path=str(bridge), bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest(), buildId=build_id(elf)),
                 debugBridge=debug_receipt,
-                route='UID sync -> protected authority read -> kernel_read',
+                route='UID sync -> protected read/open -> kernel_read/VFS',
                 frames=rows, nativeBytes=total, budgetBytes=UID_SYNC_BUDGET,
                 passed=total <= UID_SYNC_BUDGET,
                 counting='Sum compiled trace frames; verified inline sites are covered by their compiled ancestor. '
                          'Retained standalone functions remain in this conservative bound even when also inlined at a call site.',
                 scope='Compiled native-frame bound; Android kernel execution is separate')
+
+
+def inspect(bridge, debug_bridge=None):
+    reports = {name: inspect_trace(bridge, debug_bridge, trace) for name, trace in UID_SYNC_TRACES.items()}
+    first = next(iter(reports.values()))
+    if any(report['bridge'] != first['bridge'] or report['debugBridge'] != first['debugBridge']
+           for report in reports.values()):
+        raise ValueError('Production/debug ELF changed between inspected routes')
+    result = {key: value for key, value in first.items() if key not in ('frames', 'nativeBytes', 'passed')}
+    result['routes'] = {name: {key: report[key] for key in ('frames', 'nativeBytes', 'passed')}
+                        for name, report in reports.items()}
+    result['nativeBytes'] = max(report['nativeBytes'] for report in reports.values())
+    result['limitingRoute'] = max(reports, key=lambda name: reports[name]['nativeBytes'])
+    result['passed'] = all(report['passed'] for report in reports.values())
+    return result
 
 
 def main():

@@ -328,6 +328,142 @@ int main(void) {
 '''
 
 
+RESIDENT = r'''
+#define noinline __attribute__((noinline))
+#define __user
+static unsigned fence_calls,kernel_copies,user_copies;
+static unsigned fail_fence;
+static bool kernel_error,user_error;
+static unsigned char input[MAPLESU_READ_MAX_BYTES],output[MAPLESU_READ_MAX_BYTES];
+static bool msu_owner_snapshot(u32 uid,u32 epoch) {
+ ++fence_calls;return uid==110499&&epoch==17&&fence_calls!=fail_fence;
+}
+static int copy_from_kernel_nofault(void *to,const void *from,size_t n) {
+ ++kernel_copies;if(kernel_error)return -EFAULT;memcpy(to,from,n);return 0;
+}
+static int copy_to_user_nofault(void *to,const void *from,size_t n) {
+ ++user_copies;if(user_error)return -EFAULT;memcpy(to,from,n);return 0;
+}
+@@FUNCTIONS@@
+static void reset(void) {
+ fence_calls=kernel_copies=user_copies=fail_fence=0;kernel_error=user_error=false;
+ memset(output,0x5a,sizeof(output));for(size_t i=0;i<sizeof(input);++i)input[i]=(unsigned char)i;
+}
+int main(void) {
+ maplesu_read_owner_v3 read={.destination_user=(uintptr_t)output,.length=24};
+ maplesu_metadata_owner_v3 metadata;
+ reset();CHECK(msu_owner_copy_read(110499,17,(uintptr_t)input,&read,NULL)==MAPLESU_REQUEST_STATUS_OK);
+ CHECK(kernel_copies==1&&user_copies==1&&fence_calls==2&&!memcmp(output,input,read.length));
+ memset(&metadata,0xa5,sizeof(metadata));read.length=sizeof(metadata);
+ reset();CHECK(msu_owner_copy_read(110499,17,0,&read,&metadata)==MAPLESU_REQUEST_STATUS_OK);
+ CHECK(!kernel_copies&&user_copies==1&&fence_calls==2&&!memcmp(output,&metadata,sizeof(metadata)));
+ read.length=24;reset();kernel_error=true;
+ CHECK(msu_owner_copy_read(110499,17,(uintptr_t)input,&read,NULL)==MAPLESU_REQUEST_STATUS_FAULT);
+ CHECK(kernel_copies==1&&!fence_calls&&!user_copies&&output[0]==0x5a);
+ reset();fail_fence=1;
+ CHECK(msu_owner_copy_read(110499,17,(uintptr_t)input,&read,NULL)==MAPLESU_REQUEST_STATUS_INVALID);
+ CHECK(fence_calls==1&&!user_copies&&output[0]==0x5a);
+ reset();user_error=true;
+ CHECK(msu_owner_copy_read(110499,17,(uintptr_t)input,&read,NULL)==MAPLESU_REQUEST_STATUS_FAULT);
+ CHECK(fence_calls==1&&user_copies==1&&output[0]==0x5a);
+ reset();fail_fence=2;
+ CHECK(msu_owner_copy_read(110499,17,(uintptr_t)input,&read,NULL)==MAPLESU_REQUEST_STATUS_INVALID);
+ CHECK(fence_calls==2&&user_copies==1&&!memcmp(output,input,read.length));
+ printf("checks=%u failures=%u\n",checks,failures);return failures?1:0;
+}
+'''
+
+CAPTURE = r'''
+#define noinline __attribute__((noinline))
+#define MSU_RECORD_PATH 128
+#define MSU_SU_INSTALL_MAX_MEMBERS 2
+typedef uint8_t u8;
+struct file { unsigned refs; };
+struct kstat { unsigned value; };
+struct kref { unsigned refs; };
+struct msu_record_bytes { const void *data; size_t length; };
+struct msu_record_workspace { int value; };
+struct msu_observed_identity_workspace { int value; };
+struct msu_install_record { char apk_path[MSU_RECORD_PATH]; };
+struct msu_su_install_member { char package[64]; };
+struct msu_observed_record_identity { u8 value[4]; };
+struct msu_observed_member {
+ struct msu_su_install_member name;char apk_path[MSU_RECORD_PATH],code_path[MSU_RECORD_PATH];
+ struct file *apk;struct kstat stat;struct msu_observed_record_identity identity;int identity_error;
+};
+struct msu_observed_pin {
+ struct kref refs;u32 full_uid,count;u8 id[32];
+ struct msu_su_install_member names[MSU_SU_INSTALL_MAX_MEMBERS];struct msu_observed_member members[2];
+};
+@@DOCUMENT@@
+static struct file held_file;
+static unsigned io_calls,fail_io;
+static int step(void) {return ++io_calls==fail_io?-EINTR:0;}
+static void *kvzalloc(size_t n,int flags) {(void)flags;return fixture_allocate(n,true);}
+static void *kcalloc(size_t n,size_t s,int flags) {(void)flags;return fixture_allocate(n*s,true);}
+static void kvfree(void *p) {fixture_free(p);}
+static void kref_init(struct kref *p) {p->refs=1;}
+static void fput(struct file *p) {CHECK(p==&held_file&&p->refs);--p->refs;}
+static void *msu_dynamic_file_inode(struct file *p) {return p;}
+static void msu_observed_put(struct msu_observed_pin *p) {
+ for(u32 i=0;i<p->count;++i)if(p->members[i].apk)fput(p->members[i].apk);fixture_free(p);
+}
+static void msu_observed_drop_document(struct msu_observed_document *p) {
+ if(p->file)fput(p->file);memset(p,0,sizeof(*p));
+}
+static int msu_observed_document(const char *const *paths,unsigned count,bool missing,struct msu_observed_document *out) {
+ (void)count;(void)missing;int error=step();if(error)return error;
+ out->file=&held_file;++held_file.refs;out->path=paths[0];return 0;
+}
+static int msu_kernel_stat_protected_path(const char *path,bool directory,struct file **out,struct kstat *stat) {
+ (void)path;(void)directory;int error=step();*out=NULL;if(error)return error;
+ *out=&held_file;++held_file.refs;memset(stat,0,sizeof(*stat));return 0;
+}
+static int msu_observed_members(const struct msu_observed_document *doc,u32 uid,struct msu_observed_pin *pin) {
+ (void)doc;(void)uid;pin->count=1;strcpy(pin->members[0].name.package,"fixture.target");return 0;
+}
+static int msu_read_observed_install_records(struct msu_record_bytes a,struct msu_record_bytes b,
+ struct msu_record_bytes c,u32 uid,const char *package,struct msu_record_workspace *workspace,struct msu_install_record *out) {
+ (void)a;(void)b;(void)c;(void)uid;(void)package;(void)workspace;
+ strcpy(out->apk_path,"/data/app/fixture/base.apk");return 0;
+}
+static int msu_observed_open_apk(const char *path,char *apk,struct file **out,struct kstat *stat) {
+ int error=step();*out=NULL;if(error)return error;strcpy(apk,path);*out=&held_file;++held_file.refs;
+ memset(stat,0,sizeof(*stat));return 0;
+}
+static int msu_observed_sha256(const void *bytes,size_t n,u8 digest[32]) {(void)bytes;(void)n;memset(digest,1,32);return 0;}
+static int msu_read_observed_record_identity(struct msu_record_bytes a,struct msu_record_bytes b,u32 uid,
+ const char *package,struct msu_observed_identity_workspace *workspace,
+ int(*hash)(const void*,size_t,u8[32]),struct msu_observed_record_identity *out) {
+ (void)a;(void)b;(void)uid;(void)package;(void)workspace;(void)hash;memset(out,1,sizeof(*out));return 0;
+}
+static bool msu_observed_stat_equal(const struct kstat *a,const struct kstat *b) {return !memcmp(a,b,sizeof(*a));}
+static void get_random_bytes(void *bytes,size_t n) {memset(bytes,1,n);}
+static const void *memchr_inv(const void *bytes,int value,size_t n) {
+ const u8 *p=bytes;for(size_t i=0;i<n;++i)if(p[i]!=value)return p+i;return NULL;
+}
+@@FUNCTIONS@@
+static void reset(void) {CHECK(!held_file.refs);reset_allocations();io_calls=fail_io=0;}
+int main(void) {
+ struct msu_observed_pin *out;
+ for(unsigned fail=1;fail<=5;++fail) {
+  reset();allocation_fail_at=fail;out=(void*)(uintptr_t)1;
+  CHECK(msu_observed_capture(110499,&out)==-ENOMEM);
+  CHECK(!out&&!allocation_live&&!held_file.refs&&!io_calls);
+ }
+ reset();CHECK(msu_observed_capture(110499,&out)==0);
+ CHECK(out&&out->count==1&&out->full_uid==110499&&allocation_live==1&&held_file.refs==1);
+ unsigned total_io=io_calls;msu_observed_put(out);CHECK(!allocation_live&&!held_file.refs);
+ for(unsigned fail=1;fail<=total_io;++fail) {
+  reset();fail_io=fail;out=(void*)(uintptr_t)1;
+  CHECK(msu_observed_capture(110499,&out)==-EINTR);
+  CHECK(!out&&!allocation_live&&!held_file.refs&&io_calls==fail);
+ }
+ reset();printf("checks=%u failures=%u\n",checks,failures);return failures?1:0;
+}
+'''
+
+
 def function(text, name, optional=False):
     match = re.search(r'^(?:static\s+)?[^;\n]*\b' + re.escape(name) + r'\s*\([^;{]*\)\s*\{', text, re.M)
     if match is None:
@@ -357,13 +493,15 @@ def main():
     native = args.root / 'runtime/ultra/identity/kernel'
     source = args.source_directory or native
     inputs = {p.name: p.read_bytes() for p in [source / n for n in
-              ['manager_management.c', 'manager_su_runtime_factory.c', 'su_observed_install_source.c', 'su_durable_authority.c']]}
+              ['manager_management.c', 'manager_su_runtime_factory.c', 'su_observed_install_source.c', 'su_durable_authority.c', 'manager_resident_host.c']]}
     header = (native / 'su_observed_install_source.h').read_text(encoding='utf-8')
     registry = (args.root / 'runtime/maplesu-sdk/sdk/src/module/su_redirect_tu/kernel/su_install_registry.h').read_text(encoding='utf-8')
     structs = '\n'.join([structure(registry, 'msu_su_revoke_receipt'),
                          structure(header, 'msu_su_observed_publication_receipt'),
                          structure(header, 'msu_su_observed_sync_receipt')])
     suites = [
+        ('resident', 'manager_resident_host.c', RESIDENT, ['msu_owner_copy_read'], []),
+        ('capture', 'su_observed_install_source.c', CAPTURE, ['msu_observed_capture'], []),
         ('management', 'manager_management.c', MANAGEMENT,
          ['msu_management_runtime_uid_sync', 'msu_management_runtime_uid_readback'], ['msu_management_uid_failure']),
         ('factory', 'manager_su_runtime_factory.c', FACTORY,
@@ -380,6 +518,9 @@ def main():
     for name, origin, template, required, optional in suites:
         text = inputs[origin].decode('utf-8')
         code = '\n'.join([function(text, n, True) for n in optional] + [function(text, n) for n in required])
+        if name == 'capture':
+            declaration = next(line for line in text.splitlines() if line.startswith('struct msu_observed_document {'))
+            template = template.replace('@@DOCUMENT@@', declaration)
         if name == 'legacy':
             template = template.replace('@@LEGACY_STRUCTS@@', text[text.index('struct msu_durable_authority {'):
                 text.index('static bool msu_durable_package(')])

@@ -18,7 +18,7 @@ args.output.mkdir(parents=True, exist_ok=False)
 source_bytes = args.source.read_bytes()
 source = source_bytes.decode('utf-8-sig')
 selection = source[source.index('#define MSU_AUTH_ROOT '):source.index('static int msu_auth_take(')]
-unchanged = source[source.index('static int msu_auth_catalog_unchanged('):source.index('static int msu_auth_one_store_once(')]
+unchanged = source[source.index('static noinline int msu_auth_catalog_unchanged('):source.index('static int msu_auth_one_store_once(')]
 stores = source[source.index('static int msu_auth_one_store_once('):source.index('static int msu_auth_modern_read(')]
 iteration = source[source.index('static int msu_auth_modern_read('):]
 fixture = r'''

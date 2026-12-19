@@ -873,7 +873,8 @@ out:
     kvfree(grants); kvfree(markers); kvfree(profile_uids); kvfree(names);
     kfree(member); kfree(profile); kfree(selected); return error;
 }
-static int msu_auth_catalog_unchanged(const struct msu_auth_catalog *catalog)
+/* Its second catalog is released before the caller resumes store processing. */
+static noinline int msu_auth_catalog_unchanged(const struct msu_auth_catalog *catalog)
 {
     struct msu_auth_catalog after; int error = msu_auth_revalidate(&catalog->root);
     if (error) return error;

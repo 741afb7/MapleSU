@@ -266,7 +266,7 @@ static noinline int msu_observed_capture(u32 uid, struct msu_observed_pin **outp
     static const char *const list_paths[] = {"/data/system/packages.list"};
     static const char *const global_paths[] = {"/data/system/packages-backup.xml",
         "/data/system/packages.xml","/data/system/packages.xml.reservecopy"};
-    struct msu_observed_document docs[3] = {0};
+    struct msu_observed_document *docs = NULL;
     struct msu_record_workspace *workspace = NULL;
     struct msu_observed_identity_workspace *identity_workspace = NULL;
     struct msu_observed_pin *pin = NULL;
@@ -283,8 +283,9 @@ static noinline int msu_observed_capture(u32 uid, struct msu_observed_pin **outp
     workspace = kvzalloc(sizeof(*workspace),GFP_KERNEL);
     record = kzalloc(sizeof(*record),GFP_KERNEL);
     identity_workspace = kvzalloc(sizeof(*identity_workspace),GFP_KERNEL);
+    docs = kcalloc(3,sizeof(*docs),GFP_KERNEL);
     if (pin) kref_init(&pin->refs);
-    if (!pin || !workspace || !record || !identity_workspace) { error = -ENOMEM; goto out; }
+    if (!pin || !workspace || !record || !identity_workspace || !docs) { error = -ENOMEM; goto out; }
     pin->full_uid = uid;
     error = msu_observed_document(list_paths,1,false,&docs[0]);
     if (error) goto out;
@@ -347,7 +348,8 @@ static noinline int msu_observed_capture(u32 uid, struct msu_observed_pin **outp
 out:
     if (check) fput(check);
     if (pin) msu_observed_put(pin);
-    for (i = 0; i < 3; ++i) msu_observed_drop_document(&docs[i]);
+    if (docs) for (i = 0; i < 3; ++i) msu_observed_drop_document(&docs[i]);
+    kfree(docs);
     kvfree(workspace); kvfree(identity_workspace); kfree(record);
     return error;
 }
@@ -695,7 +697,7 @@ static int msu_observed_scan_one(struct msu_su_observed_provider *provider,u32 u
 {
     struct msu_observed_pin *fresh = NULL,*old = NULL;
     struct msu_su_revoke_receipt receipt = {0};
-    maplesu_uid_record_v3 record = {0};
+    maplesu_uid_record_v3 *record;
     u32 i;
     const char *stage = "source-watch",*read_stage = "source-watch";
     int error,read_error,publication_error;
@@ -801,12 +803,16 @@ static int msu_observed_scan_one(struct msu_su_observed_provider *provider,u32 u
     /* Only a complete stable capture with no members proves this UID absent.
      * Its old entry is already revoked; do not create an unbound refresh row. */
     if (!absent) {
+        stage = "source-refresh-allocation";
+        record = kzalloc(sizeof(*record),GFP_KERNEL);
+        if (!record) { error = -ENOMEM; goto dirty; }
         stage = "source-refresh";
-        error = msu_su_registry_refresh(provider->registry,uid,&record);
+        error = msu_su_registry_refresh(provider->registry,uid,record);
         if (detail) {
             detail->refresh_attempted = true; detail->refresh_status = error;
-            detail->refreshed = record;
+            detail->refreshed = *record;
         }
+        kfree(record);
     }
     if (error) goto dirty;
     mutex_lock(&provider->operation); provider->uids[i].dirty = false;
