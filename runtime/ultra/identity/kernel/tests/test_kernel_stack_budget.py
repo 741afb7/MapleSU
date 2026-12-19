@@ -219,19 +219,109 @@ def die_name(die):
     return None
 
 
+def dwarf_bytes(descriptor, offset, size):
+    if descriptor is None or offset < 0 or offset + size > descriptor.size:
+        raise ValueError('DWARF read leaves its section')
+    descriptor.stream.seek(offset)
+    data = descriptor.stream.read(size)
+    if len(data) != size:
+        raise ValueError('Incomplete DWARF section read')
+    return data
+
+
+def dwarf_address(attribute, die, dwarf, origins, section):
+    if attribute.form == 'DW_FORM_addr':
+        if origins.get(('.debug_info', attribute.offset)) != (section, 8):
+            raise ValueError('Inline DWARF address has no matching executable section relocation')
+        return attribute.value
+    if die.cu['version'] != 5 or attribute.form not in (
+            'DW_FORM_addrx', 'DW_FORM_addrx1', 'DW_FORM_addrx2', 'DW_FORM_addrx3', 'DW_FORM_addrx4'):
+        raise ValueError('Unsupported inline DWARF address form')
+    base = die.cu.get_top_DIE().attributes.get('DW_AT_addr_base')
+    if base is None or origins.get(('.debug_info', base.offset)) != ('.debug_addr', 4):
+        raise ValueError('DWARF5 address base has no matching table relocation')
+    start = base.value - 8
+    length, version, width, segment = struct.unpack('<IHBB', dwarf_bytes(dwarf.debug_addr_sec, start, 8))
+    end = start + 4 + length
+    if (version != 5 or width != 8 or segment or length < 4 or
+            end > dwarf.debug_addr_sec.size or (end - base.value) % 8):
+        raise ValueError('Invalid DWARF5 address-table contribution')
+    offset = base.value + attribute.raw_value * 8
+    if attribute.raw_value < 0 or offset + 8 > end or origins.get(('.debug_addr', offset)) != (section, 8):
+        raise ValueError('DWARF5 indexed address has no matching executable section relocation')
+    address = int.from_bytes(dwarf_bytes(dwarf.debug_addr_sec, offset, 8), 'little')
+    if address != attribute.value:
+        raise ValueError('DWARF5 indexed address value differs')
+    return address
+
+
+def dwarf5_ranges(die, dwarf, origins, section):
+    attribute = die.attributes['DW_AT_ranges']
+    base = die.cu.get_top_DIE().attributes.get('DW_AT_rnglists_base')
+    if (attribute.form != 'DW_FORM_rnglistx' or base is None or
+            origins.get(('.debug_info', base.offset)) != ('.debug_rnglists', 4)):
+        raise ValueError('Unsupported DWARF5 range-list table binding')
+    descriptor = dwarf.debug_rnglists_sec
+    start = base.value - 12
+    length, version, width, segment, count = struct.unpack('<IHBBI', dwarf_bytes(descriptor, start, 12))
+    end, table_end = start + 4 + length, base.value + 4 * count
+    if (version != 5 or width != 8 or segment or length < 8 or end > descriptor.size or
+            table_end > end or not 0 <= attribute.raw_value < count):
+        raise ValueError('Invalid DWARF5 range-list contribution')
+    offset = base.value + int.from_bytes(dwarf_bytes(descriptor, base.value + attribute.raw_value * 4, 4), 'little')
+    if offset != attribute.value or not table_end <= offset < end:
+        raise ValueError('DWARF5 range-list index leaves its contribution')
+    pc = die.cu.get_top_DIE().attributes.get('DW_AT_low_pc')
+    if pc is None:
+        raise ValueError('DWARF5 offset pairs require a verified compilation-unit base')
+    address = dwarf_address(pc, die, dwarf, origins, section)
+    data = dwarf_bytes(descriptor, offset, end - offset)
+    if any(name == '.debug_rnglists' and offset <= at < end for name, at in origins):
+        raise ValueError('Unexpected relocation in DWARF5 offset-pair range data')
+    position = 0
+
+    def uleb():
+        nonlocal position
+        value = 0
+        for shift in range(0, 70, 7):
+            if position >= len(data):
+                raise ValueError('Truncated DWARF5 range offset')
+            byte = data[position]
+            position += 1
+            value |= (byte & 127) << shift
+            if not byte & 128:
+                if value >= 1 << 64:
+                    break
+                return value
+        raise ValueError('DWARF5 range offset overflow')
+
+    ranges = []
+    while position < len(data):
+        kind = data[position]
+        position += 1
+        if kind == 0:  # DW_RLE_end_of_list
+            return ranges
+        if kind != 4:  # The shipped Clang contributions use DW_RLE_offset_pair.
+            raise ValueError('Unsupported DWARF5 range entry')
+        first, last = address + uleb(), address + uleb()
+        if first >= 1 << 64 or last >= 1 << 64:
+            raise ValueError('DWARF5 absolute range overflow')
+        ranges.append((first, last))
+    raise ValueError('Unterminated DWARF5 range list')
+
+
 def die_ranges(die, dwarf, origins, section):
-    if die.cu['version'] != 4 or die.cu['address_size'] != 8:
+    if die.cu['version'] not in (4, 5) or die.cu['address_size'] != 8 or die.cu.structs.dwarf_format != 32:
         raise ValueError('Unsupported inline DWARF address/range format')
     low, high = die.attributes.get('DW_AT_low_pc'), die.attributes.get('DW_AT_high_pc')
     if low is not None and high is not None:
-        if origins.get(('.debug_info', low.offset)) != (section, 8):
-            raise ValueError('Inline DWARF address has no matching executable section relocation')
-        high_class = describe_form_class(high.form)
-        if high_class == 'address' and origins.get(('.debug_info', high.offset)) != (section, 8):
-            raise ValueError('Inline DWARF end address has the wrong section relocation')
+        start = dwarf_address(low, die, dwarf, origins, section)
+        high_class = 'address' if high.form.startswith('DW_FORM_addr') else describe_form_class(high.form)
         if high_class not in ('constant', 'address'):
             raise ValueError('Unsupported inline DWARF end address')
-        ranges = [(low.value, low.value + high.value if high_class == 'constant' else high.value)]
+        ranges = [(start, start + high.value if high_class == 'constant' else dwarf_address(high, die, dwarf, origins, section))]
+    elif 'DW_AT_ranges' in die.attributes and die.cu['version'] == 5:
+        ranges = dwarf5_ranges(die, dwarf, origins, section)
     elif 'DW_AT_ranges' in die.attributes:
         attribute = die.attributes['DW_AT_ranges']
         base = die.cu.get_top_DIE().attributes.get('DW_AT_low_pc')

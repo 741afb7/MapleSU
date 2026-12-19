@@ -16,7 +16,7 @@ def code(*words):
 
 
 def elf_fixture(sites=(('caller', 0, 0, 4),), *, debug=True, caller_word=0xd10043ff,
-                duplicate=False, build_note=None, cu_base=None):
+                duplicate=False, build_note=None, cu_base=None, dwarf_version=4):
     """Two real A64 frames and relocated DWARF4; no compiler or host ELF needed."""
     sections = [dict(name='', type=0, data=b'', flags=0, align=1)]
 
@@ -31,7 +31,56 @@ def elf_fixture(sites=(('caller', 0, 0, 4),), *, debug=True, caller_word=0xd1004
     symbols = add('.symtab', 2, b'', align=8, link=strings, entsize=24)
     entries = [bytes(24), struct.pack('<IBBHQQ', 0, 3, 0, text, 0, 0),
                struct.pack('<IBBHQQ', 0, 3, 0, rodata, 0, 0)]
-    if debug:
+    if debug and dwarf_version == 5:
+        def uleb(value):
+            result = bytearray()
+            while value >= 128:
+                result.append((value & 127) | 128)
+                value >>= 7
+            result.append(value)
+            return bytes(result)
+
+        abbrev = bytes((1, 0x11, 1, 0x11, 0x1b, 0x73, 0x17, 0x74, 0x17, 0, 0,
+                        2, 0x2e, 1, 3, 8, 0x11, 0x1b, 0x12, 6, 0, 0,
+                        3, 0x1d, 0, 0x31, 0x13, 0x55, 0x23, 0, 0,
+                        4, 0x2e, 0, 3, 8, 0x20, 0x0b, 0, 0, 0))
+        add('.debug_abbrev', 1, abbrev)
+        addr = add('.debug_addr', 1, struct.pack('<IHBB', 28, 5, 8, 0) + bytes(24))
+        offsets, lists = [], bytearray()
+        for _, _, first, last in sites:
+            offsets.append(len(sites) * 4 + len(lists))
+            lists += b'\x04' + uleb(first) + uleb(last) + b'\0'
+        rng = add('.debug_rnglists', 1, struct.pack('<IHBBI', 8 + len(sites) * 4 + len(lists),
+            5, 8, 0, len(sites)) + b''.join(struct.pack('<I', offset) for offset in offsets) + lists)
+        entries.extend((struct.pack('<IBBHQQ', 0, 3, 0, addr, 0, 0),
+                        struct.pack('<IBBHQQ', 0, 3, 0, rng, 0, 0)))
+        info = bytearray(bytes(4) + struct.pack('<HBBI', 5, 1, 8, 0) + b'\x01\0')
+        info_relocations = [(len(info), (3 << 32) | 258, 8), (len(info) + 4, (4 << 32) | 258, 12)]
+        info += bytes(8)
+        references = []
+        for parent in dict.fromkeys(site[0] for site in sites) or ('caller',):
+            info += b'\x02' + parent.encode() + b'\0' + bytes([2 if parent == 'leaf' else 1]) + struct.pack('<I', 8)
+            for index, (candidate, origin, _, _) in enumerate(sites):
+                if candidate != parent:
+                    continue
+                info += b'\x03'
+                references.append((len(info), origin))
+                info += bytes(4) + uleb(index)
+            info += b'\0'
+        abstract = {}
+        for origin in dict.fromkeys(site[1] for site in sites):
+            abstract[origin] = len(info)
+            info += b'\x04missing\0\x01'
+        info += b'\0'
+        for offset, origin in references:
+            struct.pack_into('<I', info, offset, abstract[origin])
+        struct.pack_into('<I', info, 0, len(info) - 4)
+        debug_info = add('.debug_info', 1, bytes(info))
+        add('.rela.debug_info', 4, b''.join(struct.pack('<QQq', *row) for row in info_relocations),
+            align=8, link=symbols, info=debug_info, entsize=24)
+        add('.rela.debug_addr', 4, b''.join(struct.pack('<QQq', offset, (1 << 32) | 257, value)
+            for offset, value in ((8, 0), (16, 0), (24, 8))), align=8, link=symbols, info=addr, entsize=24)
+    elif debug:
         cu_attributes = (0x11, 1) if cu_base is not None else ()
         abbrev = bytes((1, 0x11, 1, *cu_attributes, 0, 0, 2, 0x2e, 1, 3, 8, 0x11, 1, 0x12, 6, 0, 0,
                         3, 0x1d, 0, 0x31, 0x13, 0x55, 0x17, 0, 0,
@@ -315,6 +364,45 @@ class InlineStackTest(unittest.TestCase):
         payload = replace_section_value(payload, '.rela.debug_info', 8, '<Q', 0)
         with self.assertRaisesRegex(ValueError, 'range has no matching executable section relocations'):
             self.inspect_fixture(payload)
+
+    def test_dwarf5_indexed_address_and_range_lists_are_bound(self):
+        report = self.inspect_fixture(elf_fixture(dwarf_version=5))
+        self.assertTrue(report['passed'])
+        self.assertEqual(report['frames'][1]['inlineEvidence'][0]['ranges'], [(0, 4)])
+
+    def test_dwarf5_parent_address_requires_a_relocation_to_the_same_code(self):
+        payload = replace_section_value(elf_fixture(dwarf_version=5), '.rela.debug_addr', 32, '<Q', (2 << 32) | 257)
+        with self.assertRaisesRegex(ValueError, 'indexed address has no matching executable section relocation'):
+            self.inspect_fixture(payload)
+
+    def test_dwarf5_cu_address_requires_a_relocation_to_the_same_code(self):
+        payload = replace_section_value(elf_fixture(dwarf_version=5), '.rela.debug_addr', 8, '<Q', (2 << 32) | 257)
+        with self.assertRaisesRegex(ValueError, 'indexed address has no matching executable section relocation'):
+            self.inspect_fixture(payload)
+
+    def test_dwarf5_address_table_header_is_verified(self):
+        payload = replace_section_value(elf_fixture(dwarf_version=5), '.debug_addr', 4, '<H', 4)
+        with self.assertRaisesRegex(ValueError, 'Invalid DWARF5 address-table contribution'):
+            self.inspect_fixture(payload)
+
+    def test_dwarf5_range_table_header_is_verified(self):
+        payload = replace_section_value(elf_fixture(dwarf_version=5), '.debug_rnglists', 4, '<H', 4)
+        with self.assertRaisesRegex(ValueError, 'Invalid DWARF5 range-list contribution'):
+            self.inspect_fixture(payload)
+
+    def test_dwarf5_range_index_is_bounded_by_the_contribution(self):
+        payload = replace_section_value(elf_fixture(dwarf_version=5), '.debug_rnglists', 12, '<I', 0xffff)
+        with self.assertRaisesRegex(ValueError, 'range-list index leaves its contribution'):
+            self.inspect_fixture(payload)
+
+    def test_dwarf5_unknown_range_entries_remain_failures(self):
+        payload = replace_section_value(elf_fixture(dwarf_version=5), '.debug_rnglists', 16, '<B', 7)
+        with self.assertRaisesRegex(ValueError, 'Unsupported DWARF5 range entry'):
+            self.inspect_fixture(payload)
+
+    def test_dwarf5_range_still_has_to_fit_the_compiled_parent(self):
+        with self.assertRaisesRegex(ValueError, 'range leaves its compiled ancestor'):
+            self.inspect_fixture(elf_fixture(sites=(('caller', 0, 0, 12),), dwarf_version=5))
 
     def test_real_compiled_frames_still_exceed_the_4096_budget(self):
         report = self.inspect_fixture(elf_fixture(caller_word=0xd14007ff),
