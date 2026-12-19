@@ -67,7 +67,7 @@ fun workModeSheetNotice(selected: WorkMode?, state: WorkModeUiState): WorkModeSh
     val failure = state.failure
     return when {
         state.phase == WorkModePhase.FAILED && failure != null ->
-            WorkModeSheetNotice.Failed(failure.code, state.recoverySwitchId, state.needsManualRecovery, failure.detail)
+            WorkModeSheetNotice.Failed(failure.code, state.recoverySwitchId, state.needsManualRecovery, failure.detail.orEmpty())
 
         state.phase == WorkModePhase.RUNNING || state.phase == WorkModePhase.ANALYZING -> null
         state.pendingSwitchId != null -> WorkModeSheetNotice.Pending(state.pendingSwitchId)
