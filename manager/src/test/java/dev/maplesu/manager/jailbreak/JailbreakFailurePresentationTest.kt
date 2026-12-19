@@ -4,6 +4,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class JailbreakFailurePresentationTest {
+    @Test fun sourceStageFailuresRetainTheirActualIdentifierAndChineseExplanation() {
+        assertEquals("DIRTYFRAG_PATCH_VERIFICATION_FAILED",
+            jailbreakFailureCode("DIRTYFRAG_PATCH_VERIFICATION_FAILED"))
+        assertEquals("原生修补阶段的 crash_dump64 校验失败，详细原因请查看导出日志",
+            jailbreakFailureText("DIRTYFRAG_PATCH_VERIFICATION_FAILED"))
+        assertEquals("本次原生修补未通过设备适用性验证，详细原因请查看导出日志",
+            jailbreakFailureText("DIRTYFRAG_DEVICE_NOT_VULNERABLE"))
+        assertEquals("原生文件修补失败，详细原因请查看导出日志",
+            jailbreakFailureText("DIRTYFRAG_PATCH_FAILED"))
+        assertEquals("GHOSTLOCK_PROVIDER_EXIT_BEFORE_HANDOVER:64",
+            jailbreakFailureCode("GHOSTLOCK_PROVIDER_EXIT_BEFORE_HANDOVER:64"))
+        assertEquals("提权来源进程在交接前已退出，详细原因请查看导出日志",
+            jailbreakFailureText("GHOSTLOCK_PROVIDER_EXIT_BEFORE_HANDOVER:64"))
+    }
+
     @Test fun dirtyfragOneShotGuardExplainsTheRequiredNextStep() {
         assertEquals("本次开机已运行过提权，请重启设备后重试",
             jailbreakFailureText("DIRTYFRAG_GUARD_PRESENT_REBOOT_REQUIRED"))

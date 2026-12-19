@@ -218,7 +218,10 @@ def main():
 { memcpy(apk_path,code_path,strlen(code_path)+1);return msu_kernel_stat_protected_path(code_path,false,held,stat); }
 '''
     else:
-        helper = between(code, 'struct msu_observed_apk_directory {', 'static int msu_observed_capture(')
+        capture = re.search(r'^static\s+(?:noinline\s+)?int\s+msu_observed_capture\(', code, re.M)
+        if capture is None:
+            raise ValueError('Production function missing: msu_observed_capture')
+        helper = code[code.index('struct msu_observed_apk_directory {'):capture.start()]
     fixture = FIXTURE.replace('@@STAT_EQUAL@@',stat_equal).replace('@@MACROS@@',macros).replace('@@HELPER@@',helper).replace('@@BASELINE@@','1' if is_baseline else '0')
     (output/'fixture.c').write_text(fixture, encoding='utf-8', newline='\n')
     env = dict(os.environ)

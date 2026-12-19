@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
@@ -86,6 +87,8 @@ public final class DirtyfragAttempt implements Closeable {
     private final File config;
     private final List<String> log = new ArrayList<>();
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final CountDownLatch outputFinished = new CountDownLatch(1);
+    private volatile boolean outputComplete;
     private volatile IOException channelFailure;
 
     private DirtyfragAttempt(RootShellLease.PendingLease pending, Process provider,
@@ -584,8 +587,11 @@ public final class DirtyfragAttempt implements Closeable {
     private void readProvider(Progress progress) {
         try (Reader reader = new InputStreamReader(provider.getInputStream(), StandardCharsets.UTF_8)) {
             ProviderOutputReader.read(reader, this::persist, value -> record(value, progress));
+            outputComplete = true;
         } catch (IOException error) {
             if (!closed.get()) { channelFailure = error; pending.close(); }
+        } finally {
+            outputFinished.countDown();
         }
     }
 
@@ -627,9 +633,24 @@ public final class DirtyfragAttempt implements Closeable {
      * caller must never destroy it first, or the device keeps the modified pages.
      */
     public boolean awaitStageExit(long timeout, TimeUnit unit) {
-        try { return provider.waitFor(timeout, unit); }
+        long started = System.nanoTime();
+        try {
+            if (!provider.waitFor(timeout, unit)) return false;
+            long remaining = unit.toNanos(timeout) - (System.nanoTime() - started);
+            if (remaining > 0) outputFinished.await(remaining, TimeUnit.NANOSECONDS);
+            return true;
+        }
         catch (InterruptedException error) { Thread.currentThread().interrupt(); return false; }
     }
+
+    /** Null while running; a caller must not synthesize an exit code from a timeout. */
+    public Integer stageExitCode() {
+        try { return provider.exitValue(); }
+        catch (IllegalThreadStateException running) { return null; }
+    }
+
+    /** EOF was consumed before the caller closes the pipes. */
+    public boolean stageOutputComplete() { return outputComplete && outputFinished.getCount() == 0; }
 
     /** Authenticated Process ownership transfers to the caller; stage is RAW_ROOT_LEASE. */
     public RootShellLease await(long timeout, TimeUnit unit) throws IOException {

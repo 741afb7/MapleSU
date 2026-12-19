@@ -185,6 +185,7 @@ jobs:
             --tests dev.maplesu.manager.modules.ModuleOperationWiringTest `
             --tests dev.maplesu.manager.modules.webui.ModuleWebUiOrchestrationTest `
             --tests dev.maplesu.manager.workmode.backend.KsuBackendRegistryTest `
+            --tests 'dev.maplesu.manager.jailbreak.*' `
             --tests dev.maplesu.manager.ksu.KsuSettingsFeatureOutputTest
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Preserve exact release Manager regression results

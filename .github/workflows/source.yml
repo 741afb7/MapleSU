@@ -256,6 +256,7 @@ jobs:
             --tests dev.maplesu.manager.modules.ModuleOperationWiringTest \
             --tests dev.maplesu.manager.modules.webui.ModuleWebUiOrchestrationTest \
             --tests dev.maplesu.manager.workmode.backend.KsuBackendRegistryTest \
+            --tests 'dev.maplesu.manager.jailbreak.*' \
             --tests dev.maplesu.manager.ksu.KsuSettingsFeatureOutputTest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
@@ -414,8 +415,15 @@ jobs:
           python runtime/ultra/boot/ultra-init/build.py --ndk "$ANDROID_HOME/ndk/26.1.10909125" \
             --cmake "$ANDROID_HOME/cmake/3.22.1/bin/cmake" --ninja "$ANDROID_HOME/cmake/3.22.1/bin/ninja" \
             --build-dir .build/ultra-native-cloud/handoff
+      - name: Verify compiled stack decoder
+        run: python -m unittest discover -s runtime/ultra/identity/kernel/tests -p test_kernel_stack_budget_decoder.py -v
       - name: Compile and package the current native KMI component
         run: python .github/scripts/ultra_native_cloud.py --family '${{ matrix.kmi }}'
+      - name: Bound the compiled UID sync native frames
+        run: |
+          python runtime/ultra/identity/kernel/tests/test_kernel_stack_budget.py \
+            --bridge .build/ultra-native-cloud/${{ matrix.kmi }}/module/maplesu_ultra_bridge.ko \
+            --report .build/ultra-native-cloud/${{ matrix.kmi }}/STACK.json
       - name: Preserve native objects and original receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -426,6 +434,7 @@ jobs:
           include-hidden-files: true
           path: |
             .build/ultra-native-cloud/${{ matrix.kmi }}.tar.gz
+            .build/ultra-native-cloud/${{ matrix.kmi }}/STACK.json
             .build/ultra-native-cloud/CURRENT-SOURCE-SELECTION.json
             .build/ultra-native-cloud/PYTHON-DEPENDENCY.json
             .build/ultra-native-cloud/handoff/ULTRA-INIT-BUILD.json
@@ -471,6 +480,26 @@ jobs:
           python scripts/tests/test-module-permission-bits.py --shell /bin/mksh
       - name: Install native test dependencies
         run: python -m pip install -r requirements-native.txt
+      - name: Verify UID sync allocation, authority and interruption boundaries
+        if: runner.os == 'Linux'
+        run: |
+          python -m unittest discover -s runtime/ultra/identity/kernel/tests -p test_kernel_stack_budget_decoder.py -v
+          python runtime/ultra/identity/kernel/tests/run_uid_refresh_diagnostics.py --cc /usr/bin/gcc --out .build/panic-regression/uid
+          python runtime/ultra/identity/kernel/tests/test_durable_authority_selection.py --cc /usr/bin/gcc --output .build/panic-regression/authority
+          python runtime/ultra/identity/kernel/tests/test_observed_apk_paths.py --cc /usr/bin/gcc --out .build/panic-regression/observed
+          python runtime/ultra/identity/kernel/tests/test_observed_publication_pending.py --cc /usr/bin/gcc --out .build/panic-regression/publication
+      - name: Verify source exit ends the original lease wait
+        run: python scripts/tests/test-jailbreak-pending-source.py --out .build/panic-regression/pending-source
+      - name: Preserve native and source lifetime regression receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: panic-source-regression-${{ matrix.os }}-${{ github.sha }}
+          include-hidden-files: true
+          path: |
+            .build/panic-regression/**/*.json
+            .build/panic-regression/**/*.log
+          if-no-files-found: error
       - name: Execute native SU gates with captured OEM branch veneers
         if: runner.os == 'Linux'
         run: python runtime/ultra/identity/kernel/tests/test_su_gate_null_path.py -v
@@ -637,6 +666,7 @@ jobs:
             --tests 'dev.maplesu.manager.workmode.snapshot.*' \
             --tests com.maplesu.core.ui.util.OperationErrorTextTest \
             --tests com.maplesu.core.ui.screen.settings.UltraEnvironmentPanelSchedulingTest \
+            --tests 'dev.maplesu.manager.jailbreak.*' \
             --tests dev.maplesu.manager.liteweb.daemon.DaemonManagerRecoveryReadinessTest \
             --tests dev.maplesu.manager.liteweb.daemon.DaemonManagerUninstallTest \
             --tests dev.maplesu.manager.liteweb.daemon.DaemonRecoveryKeyTest

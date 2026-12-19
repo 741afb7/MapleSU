@@ -29,6 +29,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /** Authenticated raw shell only. Policy restoration and daemon handoff remain separate gates. */
 public final class RootShellLease extends java.lang.Process implements Closeable {
@@ -209,6 +210,11 @@ public final class RootShellLease extends java.lang.Process implements Closeable
 
         /** Timeout covers accept, identity, ancillary transfer and actual shell-exec acknowledgement. */
         public RootShellLease await(long timeout, TimeUnit unit) throws IOException {
+            return await(timeout, unit, null);
+        }
+
+        /** Source lifetime is observed only while waiting for the original connection. */
+        public RootShellLease await(long timeout, TimeUnit unit, Supplier<String> sourceFailure) throws IOException {
             if (timeout <= 0 || unit == null) throw new IllegalArgumentException("LEASE_TIMEOUT_INVALID");
             if (!awaiting.compareAndSet(false, true)) throw new IllegalStateException("LEASE_AWAIT_ALREADY_USED");
             ScheduledFuture<?> deadline = TIMEOUTS.schedule(() -> {
@@ -219,7 +225,7 @@ public final class RootShellLease extends java.lang.Process implements Closeable
             Pipes pipes = null;
             boolean success = false;
             try {
-                awaitConnection();
+                awaitConnection(sourceFailure);
                 LocalSocket socket = server.accept();
                 synchronized (this) {
                     if (closed) { closeQuietly(socket); throw closedError(); }
@@ -258,12 +264,17 @@ public final class RootShellLease extends java.lang.Process implements Closeable
             }
         }
 
-        private void awaitConnection() throws IOException {
+        private void awaitConnection(Supplier<String> sourceFailure) throws IOException {
             StructPollfd event = new StructPollfd();
             event.fd = server.getFileDescriptor();
             event.events = (short) OsConstants.POLLIN;
             while (true) {
+                if (Thread.currentThread().isInterrupted()) throw new IOException("JAILBREAK_CANCELLED");
                 synchronized (this) { if (closed) throw closedError(); }
+                if (sourceFailure != null) {
+                    String failure = sourceFailure.get();
+                    if (failure != null) throw new IOException(failure);
+                }
                 try {
                     if (Os.poll(new StructPollfd[]{event}, 100) == 0) continue;
                 } catch (ErrnoException error) {

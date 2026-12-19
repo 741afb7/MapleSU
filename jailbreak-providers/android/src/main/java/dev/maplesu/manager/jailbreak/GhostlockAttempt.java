@@ -28,6 +28,8 @@ public final class GhostlockAttempt implements Closeable {
     private final RootShellLease.PendingLease pending;
     private final Process provider;
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicBoolean cancelled = new AtomicBoolean();
+    private volatile boolean outputComplete;
     private volatile IOException channelFailure;
     private final GhostlockProcessState processState = new GhostlockProcessState();
     private File nativeLog;
@@ -206,6 +208,7 @@ public final class GhostlockAttempt implements Closeable {
                     catch (RuntimeException ignored) { /* UI observers do not own provider transport. */ }
                 }
             });
+            outputComplete = true;
             // Native parent EOF is expected after dispatch; detached worker may
             // still be restoring before it connects. Do not cancel on log EOF.
         } catch (IOException error) {
@@ -231,14 +234,17 @@ public final class GhostlockAttempt implements Closeable {
 
     /** An exited parent before dispatch cannot produce a new worker receipt. */
     public String failureBeforeHandover() {
+        if (!outputComplete) return null;
         try { return processState.failure(provider.exitValue()); }
         catch (IllegalThreadStateException running) { return null; }
     }
 
     /** Authenticated Process ownership transfers to caller; stage is RAW_ROOT_LEASE. */
     public RootShellLease await(long timeout, TimeUnit unit) throws IOException {
-        try { return pending.await(timeout, unit); }
+        try { return pending.await(timeout, unit, this::failureBeforeHandover); }
         catch (IOException error) {
+            if (cancelled.get() || Thread.currentThread().isInterrupted())
+                throw new IOException("JAILBREAK_CANCELLED", error);
             IOException failure = channelFailure;
             if (failure != null) error.addSuppressed(failure);
             throw error;
@@ -246,7 +252,7 @@ public final class GhostlockAttempt implements Closeable {
     }
 
     /** Cancels the lease transport only; the provider owns its own restoration. */
-    public void cancelPending() { pending.close(); }
+    public void cancelPending() { cancelled.set(true); pending.close(); }
 
     /**
      * Closes admission and provider pipes only. A returned lease belongs to its

@@ -321,7 +321,9 @@ out:
     msu_durable_drop(&document);
     return error;
 }
-static int msu_durable_grant(const void *owner,
+/* Legacy parsing is entered only when the modern authority is absent. Keep
+ * its workspace off the modern read's filesystem call chain. */
+static noinline int msu_durable_legacy_grant(const void *owner,
     const struct msu_su_verified_install *installation, struct msu_su_saved_grant *grant)
 {
     const struct msu_durable_authority *authority = owner;
@@ -332,11 +334,6 @@ static int msu_durable_grant(const void *owner,
     bool legacy = false, explicit = false;
     int error;
     u32 i;
-    if (!authority || !installation || !installation->pin || !grant ||
-        !installation->member_count || installation->member_count > MSU_SU_INSTALL_MAX_MEMBERS ||
-        !installation->members) return -EINVAL;
-    error = msu_su_modern_authority_grant(installation, grant);
-    if (error != -ENODATA) return error;
     error = msu_durable_read(authority->path, &document);
     if (error) return error;
     rest.data = document.bytes; rest.size = document.length;
@@ -374,6 +371,17 @@ static int msu_durable_grant(const void *owner,
 out:
     msu_durable_drop(&document);
     return error;
+}
+static int msu_durable_grant(const void *owner,
+    const struct msu_su_verified_install *installation, struct msu_su_saved_grant *grant)
+{
+    int error;
+    if (!owner || !installation || !installation->pin || !grant ||
+        !installation->member_count || installation->member_count > MSU_SU_INSTALL_MAX_MEMBERS ||
+        !installation->members) return -EINVAL;
+    error = msu_su_modern_authority_grant(installation, grant);
+    if (error != -ENODATA) return error;
+    return msu_durable_legacy_grant(owner, installation, grant);
 }
 static void msu_durable_put(const void *owner)
 {

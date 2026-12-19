@@ -579,12 +579,15 @@ internal object JailbreakExecutor {
         val token = lines.firstNotNullOfOrNull { IR_FAILURE.find(it)?.groupValues?.get(1) }
             ?.let(::jailbreakErrorCode)
         val loaded = lines.any { it.contains(IR_LOADED) }
+        val sourceFailure = ProviderStageFailure.from(lines, attempt.stageExitCode(),
+            attempt.stageOutputComplete())
         attemptInFlight = null
         attempt.close()
         if (token != null) {
             return fail(publish, token, lines.lastOrNull { it.contains("ir: FAILED") } ?: "")
         }
         if (!loaded) {
+            sourceFailure?.let { return fail(publish, it.code, it.detail) }
             return fail(publish, "MAPLESU_IR_NOT_READY",
                 "provider exited=" + exited + " without an ir verdict")
         }
@@ -663,6 +666,8 @@ internal object JailbreakExecutor {
                     tail.any { it.contains(KSU_LOADED) }
             }
         }
+        val sourceFailure = ProviderStageFailure.from(lines, attempt.stageExitCode(),
+            attempt.stageOutputComplete())
         attemptInFlight = null
         runCatching { attempt.close() }
         val token = lines.firstNotNullOfOrNull { KSU_FAILURE.find(it)?.groupValues?.get(1) }
@@ -671,6 +676,7 @@ internal object JailbreakExecutor {
             return fail(publish, token, lines.lastOrNull { it.contains("ksu: FAILED") } ?: "")
         }
         if (!loaded) {
+            sourceFailure?.let { return fail(publish, it.code, it.detail) }
             return fail(publish, "MAPLESU_KSU_NOT_READY",
                 "provider finished without a ksu verdict (no KernelSU handoff observed)")
         }
@@ -763,9 +769,12 @@ internal object JailbreakExecutor {
         val exited = runCatching { attempt.awaitStageExit(STAGE_EXIT_SECONDS, TimeUnit.SECONDS) }
             .getOrDefault(false)
         val lines = runCatching { attempt.log() }.getOrDefault(emptyList())
+        val sourceFailure = ProviderStageFailure.from(lines, attempt.stageExitCode(),
+            attempt.stageOutputComplete())
         attemptInFlight = null
         attempt.close()
-        return finishHook(context, request, publish, admission.kernelRelease(), exited, lines)
+        return finishHook(context, request, publish, admission.kernelRelease(), exited, lines,
+            sourceFailure)
     }
 
     private fun finishHook(
@@ -775,6 +784,7 @@ internal object JailbreakExecutor {
         target: String,
         exited: Boolean,
         lines: List<String>,
+        sourceFailure: ProviderStageFailure? = null,
     ): JailbreakStatus {
         val evidenceDirectory = DirtyfragAttempt.hookEvidence(context)
         /*
@@ -812,7 +822,10 @@ internal object JailbreakExecutor {
             // at all (for example MAPLESU_IR_STAGE_MISSING).
             val token = lines.firstNotNullOfOrNull { IR_FAILURE.find(it)?.groupValues?.get(1) }
                 ?.let(::jailbreakErrorCode)
-            return fail(publish, token ?: HookEvidence.TOKEN_EVIDENCE_MISSING,
+            if (token != null) return fail(publish, token,
+                lines.lastOrNull { it.contains("ir: FAILED") } ?: "")
+            sourceFailure?.let { return fail(publish, it.code, it.detail) }
+            return fail(publish, HookEvidence.TOKEN_EVIDENCE_MISSING,
                 "no maplesu-hook.json from the UMH helper (provider exited=" + exited + ")")
         }
         // R5: the evidence has to be *this* attempt's and *this* boot's before any of it

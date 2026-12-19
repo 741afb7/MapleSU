@@ -84,6 +84,14 @@ internal fun jailbreakFailureText(rawCode: String): String {
     code.startsWith("JAILBREAK_METHOD_UNKNOWN") -> "未知的运行方式"
     code.startsWith("SECONDARY_USER_UNSUPPORTED") -> "不支持子用户"
     code.startsWith("PROVIDER_STALE_PAGE_CACHE") -> "分页缓存已过期"
+    code.startsWith("DIRTYFRAG_PATCH_VERIFICATION_FAILED") ->
+        "原生修补阶段的 crash_dump64 校验失败，详细原因请查看导出日志"
+    code.startsWith("DIRTYFRAG_DEVICE_NOT_VULNERABLE") ->
+        "本次原生修补未通过设备适用性验证，详细原因请查看导出日志"
+    code.startsWith("DIRTYFRAG_PATCH_FAILED") ->
+        "原生文件修补失败，详细原因请查看导出日志"
+    code.startsWith("GHOSTLOCK_PROVIDER_EXIT_BEFORE_HANDOVER") ->
+        "提权来源进程在交接前已退出，详细原因请查看导出日志"
     else -> "操作未完成，请重试或导出日志查看原因"
     }
 }
