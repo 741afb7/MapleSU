@@ -21,23 +21,25 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip install -r requirements-native.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify the new SDK packaging path and lineage contract
+        run: python diagnostics/zygisk-next/test_packaging_contract.py
       - name: Download the exact r48 baseline and native acceptance
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $plan = Get-Content -LiteralPath .inputs/zygisk-next-sdk-r1/BUILD-PLAN.json -Raw | ConvertFrom-Json
-          gh release download $plan.baseline.tag --repo FengQiuFQ/MapleSU --pattern $plan.baseline.asset --dir .inputs/zygisk-next-sdk-r1
+          $plan = Get-Content -LiteralPath .inputs/zygisk-next-sdk-r2/BUILD-PLAN.json -Raw | ConvertFrom-Json
+          gh release download $plan.baseline.tag --repo FengQiuFQ/MapleSU --pattern $plan.baseline.asset --dir .inputs/zygisk-next-sdk-r2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          gh release download $plan.baseline.tag --repo FengQiuFQ/MapleSU --pattern $plan.baseline.acceptance.asset --dir .inputs/zygisk-next-sdk-r1
+          gh release download $plan.baseline.tag --repo FengQiuFQ/MapleSU --pattern $plan.baseline.acceptance.asset --dir .inputs/zygisk-next-sdk-r2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Revalidate the unchanged original policy compiler proof
         run: python diagnostics/zygisk-next/bundle_preflight.py
       - name: Build all source members, backend, Helper and four payloads through strict production gates
-        run: python diagnostics/zygisk-next/formal_sdk_build.py
+        run: python diagnostics/zygisk-next/formal_sdk_build_r2.py
       - name: Preserve original build objects and receipts
         if: always()
-        run: python diagnostics/zygisk-next/formal_sdk_evidence.py
+        run: python diagnostics/zygisk-next/formal_sdk_evidence_r2.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
@@ -46,6 +48,6 @@ jobs:
           compression-level: 0
           path: |
             .build/zygisk-next-bundle-preflight/RESULT.json
-            .build/zygisk-next-sdk-r1/*.json
-            .build/zygisk-next-sdk-r1/*.log
-            .build/zygisk-next-sdk-r1/*.zip
+            .build/zygisk-next-sdk-r2/*.json
+            .build/zygisk-next-sdk-r2/*.log
+            .build/zygisk-next-sdk-r2/*.zip
