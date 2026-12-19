@@ -1,12 +1,13 @@
-name: Frozen complete source SDK and Helper Next candidate
+name: Replay original backend dependency closure with full before-after trace
 on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
-  sdk:
+  trace:
     runs-on: windows-latest
-    timeout-minutes: 150
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -14,47 +15,27 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
-      - name: Prepare the pinned production toolchain
+      - name: Prepare the same fixed production tools
         shell: pwsh
         run: |
           & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" 'ndk;26.1.10909125' 'cmake;3.22.1'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip install -r requirements-native.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Verify the new SDK packaging path and lineage contract
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path .build/zygisk-next-preflight-r3 -Force | Out-Null
-          python diagnostics/zygisk-next/test_packaging_contract.py *> .build/zygisk-next-preflight-r3/packaging-contract.log
-          $code = $LASTEXITCODE
-          Get-Content -LiteralPath .build/zygisk-next-preflight-r3/packaging-contract.log
-          exit $code
-      - name: Download the exact r48 baseline and native acceptance
-        shell: pwsh
+      - name: Download only the original failed generation artifact
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          $plan = Get-Content -LiteralPath .inputs/zygisk-next-sdk-r3/BUILD-PLAN.json -Raw | ConvertFrom-Json
-          gh release download $plan.baseline.tag --repo FengQiuFQ/MapleSU --pattern $plan.baseline.asset --dir .inputs/zygisk-next-sdk-r3
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          gh release download $plan.baseline.tag --repo FengQiuFQ/MapleSU --pattern $plan.baseline.acceptance.asset --dir .inputs/zygisk-next-sdk-r3
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Revalidate the unchanged original policy compiler proof
+        run: gh run download 50502922437 --repo FengQiuFQ/MapleSU --name zygisk-next-complete-sdk-0724e7585f2844b6ce339afdbfe2dfd272d8182f --dir .inputs/zygisk-next-sdk-r3-artifact
+      - name: Restore the unchanged policy proof
         run: python diagnostics/zygisk-next/bundle_preflight.py
-      - name: Build all source members, backend, Helper and four payloads through strict production gates
-        run: python diagnostics/zygisk-next/formal_sdk_build_r3.py
-      - name: Preserve original build objects and receipts
-        if: always()
-        run: python diagnostics/zygisk-next/formal_sdk_evidence_r3.py
+      - name: Replay the actual backend and preserve the actual rejection
+        run: python diagnostics/zygisk-next/backend_dependency_trace.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: zygisk-next-complete-sdk-${{ github.sha }}
+          name: zygisk-next-backend-trace-${{ github.sha }}
           if-no-files-found: error
-          compression-level: 0
           path: |
-            .build/zygisk-next-preflight-r3/*.log
             .build/zygisk-next-bundle-preflight/RESULT.json
-            .build/zygisk-next-sdk-r3/*.json
-            .build/zygisk-next-sdk-r3/*.log
-            .build/zygisk-next-sdk-r3/*.zip
+            .build/zygisk-next-backend-trace-r1/*.json
+            .build/zygisk-next-backend-trace-r1/backend/logs/*.txt
