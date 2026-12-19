@@ -122,4 +122,21 @@ class LiteModuleRuntimeStateTest {
         assertTrue(stages.indexOf("props") < stages.indexOf("mount"))
         assertTrue(stages.indexOf("mount") < stages.indexOf("post-mount"))
     }
+
+    @Test fun removalCatalogIdentityRoundTripsAndRejectsAmbiguousTokens() {
+        val file = temporary.newFile()
+        val state = LiteModuleRuntimeState(installed, remove = true,
+            removalCatalogToken = "0123456789abcdef0123456789abcdef")
+        state.save(file)
+        assertEquals(state, LiteModuleRuntimeState.read(file))
+        for (token in listOf("", "A".repeat(32), "a".repeat(31), "a".repeat(33), "g".repeat(32))) {
+            val values = Properties().apply { file.inputStream().use { load(it) } }
+            values.setProperty("removalCatalogToken", token)
+            file.outputStream().use { values.store(it, null) }
+            assertThrows(IllegalArgumentException::class.java) { LiteModuleRuntimeState.read(file) }
+        }
+        state.copy(remove = false, removalCatalogToken = null).save(file)
+        assertNull(LiteModuleRuntimeState.read(file).removalCatalogToken)
+    }
+
 }

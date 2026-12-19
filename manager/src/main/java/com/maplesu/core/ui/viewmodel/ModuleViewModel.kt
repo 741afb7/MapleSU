@@ -735,7 +735,9 @@ class ModuleViewModel(
             } finally {
                 moduleOperations.finish(module.id)
                 moduleOperationGeneration++
-                if (!lifetimeCurrent()) moduleOperationReadbackNeeded = true
+                // An archive-only removal completes immediately; read the actual list
+                // instead of leaving its optimistic "remove after reboot" card behind.
+                moduleOperationReadbackNeeded = true
                 _uiState.update {
                     if (lifetimeCurrent()) it.finishModuleRemoval(module.id).copy(pendingModuleIds = moduleOperations.ids)
                     else it.copy(removalChanges = it.removalChanges - module.id, pendingModuleIds = moduleOperations.ids)

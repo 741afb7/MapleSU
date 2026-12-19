@@ -396,6 +396,14 @@ class LiteScriptModuleBackend @JvmOverloads constructor(
             require(remove)
             catalog.uninstall(entry.report.type, entry.report.id)
         } else {
+            // A boot-pruned module can retain only its private archive. Removing that
+            // archive must not republish its old executable tree or require its owner.
+            if (remove && !entry.disk && absentTree(snapshot(entry.report))) {
+                check(catalog.uninstallIfRevision(entry.report.type, entry.report.id, entry.catalogToken)) {
+                    "MODULE_TREE_OWNER_CHANGED"
+                }
+                return@changeModule true
+            }
             if (!entry.disk) {
                 migrateEarlyRevision(entry.report)
                 refreshTrees()
@@ -413,7 +421,8 @@ class LiteScriptModuleBackend @JvmOverloads constructor(
                     // A script may have completed while the root marker was being written.
                     val latest = if (receipt(entry.report).isFile) state(entry.report) else current
                     latest.copy(remove = remove, removeRequestedBootId = if (remove) bootId() else null,
-                        removalIdentity = if (remove && !owned) identity else null).save(receipt(entry.report))
+                        removalIdentity = if (remove && !owned) identity else null,
+                        removalCatalogToken = if (remove) entry.catalogToken else null).save(receipt(entry.report))
                 }
             } catch (error: Exception) {
                 android.util.Log.w("MapleSUModules", "Module removal marker committed; receipt failed: $id", error)
@@ -425,7 +434,9 @@ class LiteScriptModuleBackend @JvmOverloads constructor(
 
     /** Reserve the module while root I/O runs; list reads and cancellation keep their state monitor. */
     private fun <T> changeModule(id: String, mutation: (ScriptEntry) -> T): T = synchronized(installLock) {
-        refreshTrees()
+        // This explicit mutation owns its target's catalog completion. Read-side
+        // settlement must not consume it before resolve() observes the same entry.
+        refreshTrees(null, retainRemovalId = id)
         val entry = synchronized(lock) {
             check(!migrationCleanupRunning) { "MODULE_CLEANUP_RUNNING" }
             resolve(id).also {
@@ -1358,7 +1369,7 @@ class LiteScriptModuleBackend @JvmOverloads constructor(
     // Root I/O never owns the short-lived scheduling/cancellation monitor.
     private fun refreshTrees(): List<ModuleCatalog.Entry> = refreshTrees(null)
 
-    private fun refreshTrees(targetId: String?): List<ModuleCatalog.Entry> = synchronized(installLock) {
+    private fun refreshTrees(targetId: String?, retainRemovalId: String? = null): List<ModuleCatalog.Entry> = synchronized(installLock) {
         if (migrationCleanupRunning) return@synchronized emptyList()
         inventoryReadAt = Long.MIN_VALUE
         inventoryActivation = null
@@ -1379,6 +1390,7 @@ class LiteScriptModuleBackend @JvmOverloads constructor(
         }
         interrupted.forEach { id -> rootTrees.recover(id, known[id]?.report?.let(::moduleKey).orEmpty(), known[id]?.revisionToken) }
         if (interrupted.isNotEmpty()) observed = readRootSnapshot(ids, discover = targetId == null)
+        val currentCatalog = settlePrunedRemovals(verifiedCatalog, observed, retainRemovalId)
         synchronized(lock) {
         if (migrationCleanupRunning) return@synchronized
         rootSnapshot = if (targetId == null) observed else rootSnapshot + observed
@@ -1412,8 +1424,29 @@ class LiteScriptModuleBackend @JvmOverloads constructor(
             else Long.MIN_VALUE
         inventoryActivation = activation.takeIf { inventoryReadAt != Long.MIN_VALUE }
         }
-        verifiedCatalog
+        currentCatalog
     }
+
+    private fun absentTree(snapshot: RootModuleTree.Snapshot): Boolean =
+        !snapshot.present && !snapshot.directory && snapshot.legacyTarget.isEmpty() &&
+            snapshot.pending == null && !snapshot.pendingTransaction
+
+    /** SDK boot owns executable pruning; settle only its original private installation. */
+    private fun settlePrunedRemovals(stored: List<ModuleCatalog.Entry>,
+                                     observed: Map<String, RootModuleTree.Snapshot>,
+                                     retainRemovalId: String?): List<ModuleCatalog.Entry> =
+        stored.mapNotNull { entry ->
+            if (entry.report.type != ModuleType.KERNEL_SU || entry.report.id == retainRemovalId) return@mapNotNull entry
+            val snapshot = observed[entry.report.id] ?: return@mapNotNull entry
+            if (!absentTree(snapshot) || synchronized(lock) { identityKey(entry.report) in installing }) return@mapNotNull entry
+            val receipt = receipt(entry.report)
+            if (!receipt.exists()) return@mapNotNull entry
+            // Do not use state(): it projects the current (now absent) root marker.
+            val saved = LiteModuleRuntimeState.read(receipt)
+            if (!saved.remove || saved.removalCatalogToken != entry.revisionToken) return@mapNotNull entry
+            if (catalog.uninstallIfRevision(entry.report.type, entry.report.id, entry.revisionToken)) null
+            else catalog.get(entry.report.type, entry.report.id)
+        }
 
     private fun snapshot(report: Report) = rootSnapshot[report.id] ?: RootModuleTree.Snapshot()
     private fun sameTree(report: Report, expected: RootModuleTree.Snapshot?) = expected == null || snapshot(report).let {

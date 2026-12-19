@@ -191,4 +191,37 @@ class RootModuleTreeTest {
         assertThrows(IllegalStateException::class.java) { tree.snapshot(listOf("fixture")) }
     }
 
+
+    @Test fun realShellDistinguishesMissingPathsFromFilesAndDanglingLinksInBothTrees() {
+        org.junit.Assume.assumeTrue(java.io.File("/bin/sh").isFile)
+        val base = java.nio.file.Files.createTempDirectory("root-snapshot-")
+        try {
+            val live = java.nio.file.Files.createDirectory(base.resolve("modules"))
+            val pending = java.nio.file.Files.createDirectory(base.resolve("modules_update"))
+            val tree = RootModuleTree(ModuleScriptRunner { script ->
+                val task = ProcessBuilder("/bin/sh", "-c", script).start()
+                val output = task.inputStream.bufferedReader().readText()
+                val errors = task.errorStream.bufferedReader().readText()
+                ModuleScriptOutput(task.waitFor(), output, errors)
+            }, live.toString(), base.resolve("transactions").toString())
+            val id = "snapshot_fixture"
+            var state = tree.snapshot(listOf(id)).getValue(id)
+            assertFalse(state.present)
+            assertNull(state.pending)
+            for ((parent, isPending) in listOf(live to false, pending to true)) {
+                val path = parent.resolve(id)
+                for (link in listOf(false, true)) {
+                    if (link) java.nio.file.Files.createSymbolicLink(path, base.resolve("absent-target"))
+                    else java.nio.file.Files.writeString(path, "not a directory")
+                    state = tree.snapshot(listOf(id)).getValue(id)
+                    val observed = if (isPending) requireNotNull(state.pending) else state
+                    assertTrue("Existing ${if (link) "link" else "file"} in $parent is not absence", observed.present)
+                    assertFalse(observed.directory)
+                    assertEquals(if (link) base.resolve("absent-target").toString() else "", observed.legacyTarget)
+                    java.nio.file.Files.delete(path)
+                }
+            }
+        } finally { base.toFile().deleteRecursively() }
+    }
+
 }

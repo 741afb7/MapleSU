@@ -4,7 +4,6 @@ import android.content.ContentResolver
 import android.content.ContextWrapper
 import dev.maplesu.manager.ModuleArchiveInspector
 import java.io.File
-import java.lang.reflect.InvocationTargetException
 import java.security.MessageDigest
 import java.util.Properties
 import java.util.zip.ZipEntry
@@ -169,4 +168,47 @@ class ScriptModuleUninstallReconciliationTest {
             assertTrue(f.entry.archive.isFile)
         }
     }
+
+    @Test fun explicitRemovalAfterPruneCompletesTheSameEntryWithoutAListRefreshFirst() {
+        val f = Fixture().apply { boundRemoval(); present = false }
+        assertTrue(f.backend().markRemove(f.report.id, true))
+        assertNull(f.catalog.get(f.report.type, f.report.id))
+        assertTrue(f.writes.isEmpty())
+    }
+
+    @Test fun liveTreeAndNonDirectoryPathsAreNeverAutomaticallyPrunedFromTheCatalog() {
+        val f = Fixture().apply { boundRemoval() }
+        assertEquals(1, f.rows().length())
+        f.present = false
+        for (row in listOf("E", "L", "PE", "PL")) {
+            val value = if (row.endsWith("L")) "\t/missing-target" else ""
+            f.readOutput = "$row\tuninstall_fixture$value\nMAPLESU_SNAPSHOT_OK\n"
+            assertEquals("A $row path is not a missing executable tree", 1, f.rows().length())
+            assertNotNull(f.catalog.get(f.report.type, f.report.id))
+            assertTrue(f.writes.isEmpty())
+        }
+    }
+
+    @Test fun oldUnboundReceiptNeedsAnExplicitRemoveAndNeverDeletesAnArchiveByInference() {
+        val f = Fixture().apply { present = false }
+        LiteModuleRuntimeState(f.boot, remove = true, removeRequestedBootId = f.boot).save(f.receipt)
+        assertEquals(1, f.rows().length())
+        assertTrue(f.backend().markRemove(f.report.id, true))
+        assertEquals(0, f.rows().length())
+        assertTrue(f.writes.isEmpty())
+    }
+
+    @Test fun actualCancelClearsTheInstallationTokenAndSurvivesLaterTreeAbsence() {
+        val f = Fixture()
+        val backend = f.backend()
+        assertTrue(backend.markRemove(f.report.id, true))
+        assertEquals(f.entry.revisionToken, LiteModuleRuntimeState.read(f.receipt).removalCatalogToken)
+        assertTrue(backend.markRemove(f.report.id, false))
+        val saved = LiteModuleRuntimeState.read(f.receipt)
+        assertFalse(saved.remove)
+        assertNull(saved.removalCatalogToken)
+        f.present = false
+        assertEquals(1, f.rows().length())
+    }
+
 }

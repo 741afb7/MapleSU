@@ -26,6 +26,8 @@ internal data class LiteModuleRuntimeState(
     val propsBootId: String? = null,
     /** Explicit uninstall permission for an existing disk tree; grants no boot execution. */
     val removalIdentity: String? = null,
+    /** The exact catalog installation whose executable tree was requested for removal. */
+    val removalCatalogToken: String? = null,
 ) {
     /** `detail` is a single line; it is never the script's raw multi-line output. */
     data class Stage(
@@ -61,6 +63,7 @@ internal data class LiteModuleRuntimeState(
             setProperty("remove", remove.toString())
             removeRequestedBootId?.let { setProperty("removeRequestedBootId", it) }
             removalIdentity?.let { setProperty("removalIdentity", it) }
+            removalCatalogToken?.let { setProperty("removalCatalogToken", it) }
             // T1/T4 receipt contract: properties are their own section, never a stage.
             setProperty("props.applied", propsApplied.joinToString(";"))
             setProperty("props.failed", propsFailed.joinToString(";"))
@@ -126,6 +129,10 @@ internal data class LiteModuleRuntimeState(
             require(removalIdentity == null || removalIdentity.matches(Regex("[0-9]+:[0-9]+"))) {
                 "Invalid module removal identity"
             }
+            val removalCatalogToken = values.getProperty("removalCatalogToken")
+            require(removalCatalogToken == null || removalCatalogToken.matches(Regex("[0-9a-f]{32}"))) {
+                "Invalid module removal catalog token"
+            }
             val stages = stageNames.mapNotNull { name ->
                 val stageBoot = values.getProperty("stage.$name.bootId")
                     ?: values.getProperty("$name.boot") // pre-0.2 receipts
@@ -153,6 +160,7 @@ internal data class LiteModuleRuntimeState(
                 propsFailed = split(values.getProperty("props.failed")),
                 propsBootId = propsBootId,
                 removalIdentity = removalIdentity,
+                removalCatalogToken = removalCatalogToken,
             )
         }
 

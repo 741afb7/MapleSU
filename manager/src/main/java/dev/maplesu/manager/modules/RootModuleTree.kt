@@ -20,6 +20,7 @@ internal class RootModuleTree(
         val identity: String = "",
         val pendingTransaction: Boolean = false,
         val pending: Snapshot? = null,
+        val present: Boolean = directory || legacyTarget.isNotEmpty(),
     ) {
         val enabled get() = "disable" !in files
         val removed get() = "remove" in files
@@ -46,6 +47,7 @@ internal class RootModuleTree(
             appendLine("read_module() {")
             appendLine("d=\$1; id=\${d##*/}; metadata_path=; i=\$2; tag=")
             appendLine("case \$d in ${q(root + "_update")}/*) tag=P ;; esac")
+            appendLine("if [ -e \"\$d\" ] || [ -L \"\$d\" ]; then snapshot_line \"\${tag}E\t\$id\"; fi")
             appendLine("if [ -d \"\$d\" ]; then snapshot_line \"\${tag}D\t\$id\"; snapshot_line \"\${tag}I\t\$id\t\$i\"; fi")
             appendLine("if [ -L \"\$d\" ]; then snapshot_line \"\${tag}L\t\$id\t\$(readlink \"\$d\")\"; fi")
             val files = listOf("module.prop", "install.sh", "customize.sh", "action.sh", "uninstall.sh",
@@ -90,7 +92,7 @@ internal class RootModuleTree(
             }
             val pendingIds = ids.distinct()
             pendingIds.forEach {
-                appendLine("d=${q("${root}_update/$it")}; if [ -d \"\$d\" ] && [ ! -L \"\$d\" ]; then $queueDirectory; fi")
+                appendLine("d=${q("${root}_update/$it")}; if [ -d \"\$d\" ] && [ ! -L \"\$d\" ]; then $queueDirectory; else read_module \"\$d\" ''; fi")
             }
             if (discover) {
                 appendLine("for d in ${q(root + "_update")}/*; do")
@@ -146,12 +148,13 @@ internal class RootModuleTree(
             val pending = fields[0].startsWith("P")
             val current = if (pending) outer.pending ?: Snapshot() else outer
             val updated = when (fields[0].removePrefix("P")) {
-                "D" -> current.copy(directory = true)
+                "E" -> current.copy(present = true)
+                "D" -> current.copy(directory = true, present = true)
                 "F" -> current.copy(files = current.files + value)
                 "S" -> current.copy(directories = current.directories + value)
                 "Z" -> current.copy(zygisk = true)
                 "R" -> current.copy(revision = value)
-                "L" -> current.copy(legacyTarget = value)
+                "L" -> current.copy(legacyTarget = value, present = true)
                 "M" -> current.copy(metadata = decodeHex(value))
                 "B" -> {
                     val size = value.toIntOrNull()
