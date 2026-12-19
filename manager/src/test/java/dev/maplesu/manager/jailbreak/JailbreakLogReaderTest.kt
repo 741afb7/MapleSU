@@ -165,7 +165,8 @@ class JailbreakLogReaderTest {
         val snapshot = JailbreakLogReader(protected, files, "dirtyfrag", "hook", "branded-codes").poll()
         assertTrue(snapshot.text().contains("FAILED MAPLESU_IR_NOT_READY"))
         assertTrue(snapshot.text().contains("ERR_MAPLESU_ENV_UNPREPARED sdkErrorCode=-19916"))
-        assertFalse(snapshot.text().contains("MAPLESU_"))
+        assertEquals(raw.trimEnd('\n').lines(),
+            snapshot.lines.filter { it.source == native.name }.map { it.text })
         assertEquals(raw, native.readText())
     }
 

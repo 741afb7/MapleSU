@@ -7,6 +7,26 @@ import org.junit.Test
 import java.nio.file.Files
 
 class JailbreakErrorCompatibilityTest {
+    @Test fun repeatedStatusReadWriteKeepsTheExactProducerCode() {
+        val directory = Files.createTempDirectory("maplesu-error-roundtrip").toFile()
+        try {
+            val file = directory.resolve("status.json")
+            for (code in listOf("MAPLESU_IR_NOT_READY", "MAPLESU__PRODUCER_CODE",
+                "ERR_MAPLESU_ENV_UNPREPARED", "HOOK_BACKEND_NOT_READY:worker_unreachable")) {
+                file.writeText(JSONObject().put("method", "dirtyfrag").put("stage", "FAILED")
+                    .put("failure", code).put("bootId", "boot-a").toString())
+                repeat(3) {
+                    val status = requireNotNull(JailbreakStatus.readFile(file, "boot-a"))
+                    assertEquals(code, status.failure)
+                    assertEquals(true, JailbreakStatus.writeFile(file, status).isSuccess)
+                    assertEquals(code, JSONObject(file.readText()).getString("failure"))
+                }
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun legacyProviderTokensAreAcceptedAtTheInputBoundary() {
         for (suffix in listOf("IR_NOT_READY", "HANDOVER_NO_EXEC", "HOOK_RESTORE_UNVERIFIED", "KSU_NOT_READY")) {
             assertEquals("MAPLESU_$suffix", jailbreakErrorCode("MAPLESU_$suffix"))
