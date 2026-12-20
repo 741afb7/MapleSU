@@ -2,6 +2,7 @@ package dev.maplesu.manager.workmode.snapshot
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.util.Log
 import dev.maplesu.manager.workmode.Hashes
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.workmode.control.ControlPaths
@@ -50,6 +51,20 @@ interface ControlPlaneSnapshotBridge {
 }
 
 /**
+ * 快照 root 脚本回执失败：[message] 有界（进 UI 状态），[receipt] 保留完整
+ * 原生错误码/detail/输出，由 `snapshotError` 写日志，不靠截断消息当唯一副本。
+ */
+private class SnapshotReceiptException(
+    message: String,
+    val phase: String,
+    val receipt: dev.maplesu.manager.workmode.superuser.RootScriptResult,
+) : IOException(message)
+
+/** 有界保留首尾：开头是错误名/早期字段，结尾是最后的失败行，中间省略。 */
+private fun boundedReceiptText(value: String): String =
+    if (value.length <= 200) value else value.take(97) + "..." + value.takeLast(100)
+
+/**
  * 真机实现（root 脚本）：发布走 tmp → chown/chmod → sha 读回 → mv（原子替换）；
  * 读取先 `test -f manifest.json` 再复制，失败返回 false（不静默回落到 filesDir）。
  */
@@ -88,10 +103,17 @@ class RootScriptSnapshotBridge(
     private fun requireReceipt(result: dev.maplesu.manager.workmode.superuser.RootScriptResult,
                                phase: String, expected: String) {
         if (result.code != 0 || expected !in result.out.lineSequence().map(String::trim)) {
-            // Keep only the tail: the full root-script output has no display value
-            // (the UI maps the SNAPSHOT_ prefix) and can reach tens of KB.
-            throw IOException("SNAPSHOT_$phase:exit=${result.code};" +
-                "${result.detail.takeLast(200)};output=${result.out.takeLast(200)}")
+            // The message stays bounded (the UI maps the SNAPSHOT_ prefix and the
+            // rest lands in UI state; full root output can reach tens of KB), but
+            // keep the head as well as the tail so the native error name / early
+            // fields survive. The complete receipt rides on the exception and is
+            // logged by snapshotError, never copied into the bounded message.
+            throw SnapshotReceiptException(
+                "SNAPSHOT_$phase:exit=${result.code};" +
+                    "${boundedReceiptText(result.detail)};output=${boundedReceiptText(result.out)}",
+                phase,
+                result,
+            )
         }
     }
 
@@ -250,7 +272,30 @@ class ControlPlaneModeSwitchSnapshots(
             Thread.currentThread().interrupt()
             throw CancellationException("SNAPSHOT_INTERRUPTED").also { it.initCause(error) }
         }
+        if (error is SnapshotReceiptException) logFullReceipt(error)
         return error.message.orEmpty().ifEmpty { error.javaClass.simpleName }
+    }
+
+    /**
+     * 完整回执只进日志（分块避开单条 logcat 截断），不进 GatewayOutcome.detail /
+     * blockers —— 那条路通向 UI 状态，必须保持有界。runCatching 挡主机 JVM 测试
+     * 里的 android.util.Log stub。
+     */
+    private fun logFullReceipt(error: SnapshotReceiptException) {
+        val receipt = error.receipt
+        runCatching {
+            Log.w(
+                "MapleSuSnapshot",
+                "SNAPSHOT_${error.phase} receipt exit=${receipt.code} " +
+                    "detailChars=${receipt.detail.length} outputChars=${receipt.out.length}",
+            )
+            receipt.detail.chunked(3000).forEachIndexed { index, chunk ->
+                Log.w("MapleSuSnapshot", "SNAPSHOT_${error.phase} detail[$index]=$chunk")
+            }
+            receipt.out.chunked(3000).forEachIndexed { index, chunk ->
+                Log.w("MapleSuSnapshot", "SNAPSHOT_${error.phase} output[$index]=$chunk")
+            }
+        }
     }
 
     private fun failed(code: String, detail: String): GatewayOutcome =

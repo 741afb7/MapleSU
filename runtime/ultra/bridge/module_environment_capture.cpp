@@ -4,7 +4,9 @@
 #include "maplesu_sdk/maplesu_installer.h"
 #include "../../src/module_task_environment.h"
 #include <poll.h>
+#include <pthread.h>
 #include <sys/wait.h>
+#include <cstdint>
 #include <csignal>
 #include <ctime>
 #include <new>
@@ -42,15 +44,40 @@ bool transfer(int fd, void* bytes, size_t size, bool sending) {
     }
     return true;
 }
-bool reap_bounded(pid_t child, int& status, int timeout_ms) {
+// 1 = reaped, 0 = still running at the deadline, -1 = wait error (ECHILD: no
+// longer ours to wait for, so the pid must never be signalled again -- it may
+// already have been reused).
+int reap_bounded(pid_t child, int& status, int timeout_ms) {
     const int64_t deadline = now_ms() + timeout_ms;
     for (;;) {
         const pid_t waited = waitpid(child, &status, WNOHANG);
-        if (waited == child) return true;
-        if (waited < 0 && errno != EINTR) return false;
-        if (now_ms() >= deadline) return false;
+        if (waited == child) return 1;
+        if (waited < 0 && errno != EINTR) return -1;
+        if (now_ms() >= deadline) return 0;
         poll(nullptr, 0, 10);
     }
+}
+// Owned reaper: a child still running after the grace (kill() refused, or
+// uninterruptible sleep) is handed to a detached thread whose only job is the
+// blocking waitpid for that one pid, so its eventual exit is collected and
+// the pid cannot be reused until it is -- without blocking this caller. A
+// child that never dies costs one parked thread; if the thread cannot be
+// created the child is left as before rather than hanging the caller.
+void* reaper_main(void* arg) {
+    const pid_t child = static_cast<pid_t>(reinterpret_cast<intptr_t>(arg));
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+    }
+    return nullptr;
+}
+void hand_to_reaper(pid_t child) {
+    pthread_t thread;
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) return;
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_create(&thread, &attr, reaper_main,
+                   reinterpret_cast<void*>(static_cast<intptr_t>(child)));
+    pthread_attr_destroy(&attr);
 }
 }
 KModErr capture_module_environment(std::vector<std::string>& out) {
@@ -96,10 +123,15 @@ KModErr capture_module_environment(std::vector<std::string>& out) {
     const int io_error = received ? 0 : (errno ? errno : EPIPE);
     close(pipe[0]);
     int status = 0;
-    if (!reap_bounded(child, status, kReapGraceMs)) {
+    const int first = reap_bounded(child, status, kReapGraceMs);
+    if (first == 0) {
+        // Still running (not ECHILD): only then may the pid be signalled.
         kill(child, SIGKILL);
-        if (!reap_bounded(child, status, kReapGraceMs))
-            return static_cast<KModErr>(-ETIMEDOUT);
+        const int second = reap_bounded(child, status, kReapGraceMs);
+        if (second == 0) hand_to_reaper(child);
+        if (second != 1) return static_cast<KModErr>(-ETIMEDOUT);
+    } else if (first < 0) {
+        return static_cast<KModErr>(-ETIMEDOUT);
     }
     if (!received) return static_cast<KModErr>(-io_error);
     if (!WIFEXITED(status) || WEXITSTATUS(status)) return KModErr::ERR_READ_CHILD_ERRCODE;

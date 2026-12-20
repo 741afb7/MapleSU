@@ -152,9 +152,15 @@ object DownloadManager {
         }
     }
 
-    internal fun markCompleted(id: Int, uri: Uri) {
+    /**
+     * Returns whether the completion was accepted. A terminal record (already
+     * COMPLETED, or FAILED by a timeout/cancel) rejects a late completion, and
+     * the caller must not publish that attempt's result as a success.
+     */
+    internal fun markCompleted(id: Int, uri: Uri): Boolean {
         var transitioned = false
         _downloads.update { map ->
+            transitioned = false
             val state = map[id] ?: return@update map
             transitioned = state.status != Status.COMPLETED && state.status != Status.FAILED
             if (!transitioned) return@update map
@@ -165,6 +171,7 @@ object DownloadManager {
         if (callback != null) {
             mainHandler.post { callback(uri) }
         }
+        return transitioned
     }
 
     internal fun markFailed(

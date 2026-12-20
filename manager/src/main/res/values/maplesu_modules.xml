@@ -4,4 +4,5 @@
     <string name="module_maplesu_not_supported">MapleSU currently supports KernelSU-format module ZIPs only. MapleSU native modules are not supported.</string>
     <!-- T10：冷启动等待运行环境接线（不是失败，绝不与 module_load_failed 混用）。 -->
     <string name="module_environment_pending">Confirming the runtime environment…</string>
+    <string name="module_install_busy">Another module install is awaiting confirmation. Finish it, then open this file again.</string>
 </resources>

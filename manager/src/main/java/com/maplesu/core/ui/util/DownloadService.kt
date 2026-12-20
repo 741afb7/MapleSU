@@ -258,13 +258,19 @@ class DownloadService : Service() {
                 }
                 ensureActive()
                 pendingUri = null
-                DownloadManager.markCompleted(id, uri)
+                // A timeout/cancel may already have made this attempt FAILED, in
+                // which case the completion is rejected: do not offer an install/
+                // open action for a result the manager record disowns. The file
+                // itself stays where it was published; only the offer is dropped.
+                val accepted = DownloadManager.markCompleted(id, uri)
 
                 notificationManager.cancel(id)
-                notificationManager.notify(
-                    COMPLETION_NOTIFICATION_ID_BASE + id,
-                    buildCompletionNotification(id, displayName, uri, mimeType, completionAction)
-                )
+                if (accepted) {
+                    notificationManager.notify(
+                        COMPLETION_NOTIFICATION_ID_BASE + id,
+                        buildCompletionNotification(id, displayName, uri, mimeType, completionAction)
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

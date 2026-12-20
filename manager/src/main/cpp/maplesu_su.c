@@ -25,7 +25,8 @@
  * The child performs no allocation and no stdio between fork() and execv():
  * everything it needs was built in the parent, and its two error paths write a
  * fixed stack buffer. The parent drains both pipes with a deadline, kills the
- * child on timeout and reaps it; nothing is left running either way.
+ * child on timeout and reaps it (bounded; a child that outlives the grace is
+ * handed to an owned reaper thread, see msu_hand_to_reaper).
  *
  * argv strings are converted with GetStringUTFChars (modified UTF-8). A script
  * containing U+0000 cannot be represented as a C string and is rejected by the
@@ -93,12 +94,14 @@ static int64_t msu_now_ms(void) {
 }
 
 /*
- * Bounded reap: wait at most timeout_ms for child, return 1 if reaped.
+ * Bounded reap: wait at most timeout_ms for child. Returns 1 if reaped, 0 if
+ * the child is still running at the deadline, -1 on a wait error (ECHILD: the
+ * child is no longer ours to wait for, so it must never be signalled again --
+ * its pid may already have been reused).
  * A SIGKILLed child normally dies at once, but kill() can fail (EPERM when the
  * child's saved uid is 0) or the child can sit in uninterruptible sleep; an
  * unbounded waitpid there would hang the JNI caller forever and make the
- * caller's own timeout meaningless. Giving up leaves at most a zombie/orphan,
- * which is strictly better than a permanently stuck manager thread.
+ * caller's own timeout meaningless.
  */
 #define MSU_REAP_GRACE_MS 2000
 static int msu_reap_bounded(pid_t child, int *status, int64_t timeout_ms) {
@@ -106,10 +109,46 @@ static int msu_reap_bounded(pid_t child, int *status, int64_t timeout_ms) {
     for (;;) {
         pid_t waited = waitpid(child, status, WNOHANG);
         if (waited == child) return 1;
-        if (waited < 0 && errno != EINTR) return 0;
+        if (waited < 0 && errno != EINTR) return -1;
         if (msu_now_ms() >= deadline) return 0;
         (void)poll(NULL, 0, 10);
     }
+}
+
+/*
+ * Owned reaper: a child still running after the bounded grace is handed to a
+ * detached thread whose only job is the blocking waitpid for that one pid, so
+ * its eventual exit is always collected (no zombie, and the pid cannot be
+ * reused until it is) without ever blocking the JNI caller. The thread waits
+ * on exactly one pid, so it cannot steal another session's child. A child
+ * that never dies (uninterruptible sleep, or a root child kill() could not
+ * reach) costs one parked thread per incident, which is the bounded price of
+ * owning the cleanup; the foreground path stays bounded either way. If the
+ * thread cannot be created the child is left as before -- strictly better
+ * than hanging the caller.
+ */
+static void *msu_reaper_main(void *arg) {
+    pid_t child = (pid_t)(intptr_t)arg;
+    int status;
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+    }
+    return NULL;
+}
+
+static void msu_hand_to_reaper(pid_t child) {
+    pthread_t thread;
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) return;
+    (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    (void)pthread_create(&thread, &attr, msu_reaper_main, (void *)(intptr_t)child);
+    (void)pthread_attr_destroy(&attr);
+}
+
+/* Bounded reap, then hand a still-running child to the owned reaper. */
+static int msu_reap_or_hand_off(pid_t child, int *status) {
+    int reaped = msu_reap_bounded(child, status, MSU_REAP_GRACE_MS);
+    if (reaped == 0) msu_hand_to_reaper(child);
+    return reaped;
 }
 
 /* --- async-signal-safe formatting for the child's error lines ------------- */
@@ -505,7 +544,7 @@ Java_dev_maplesu_manager_runtime_NativeSu_run(JNIEnv *env, jobject thiz, jlong t
     if (!reaped) {
         timed_out = 1;
         (void)kill(child, SIGKILL);
-        if (msu_reap_bounded(child, &status, MSU_REAP_GRACE_MS)) has_status = 1;
+        if (msu_reap_or_hand_off(child, &status) == 1) has_status = 1;
         reaped = 1;
     }
 
@@ -808,9 +847,10 @@ Java_dev_maplesu_manager_runtime_NativeSu_startStreaming(JNIEnv *env, jobject th
         /* Refuse before anything can be armed: closing the pipe makes the child exit 126. */
         close(control[1]);
         pthread_mutex_unlock(&msu_fds_lock);
-        if (!msu_reap_bounded(child, NULL, MSU_REAP_GRACE_MS)) {
+        if (msu_reap_bounded(child, NULL, MSU_REAP_GRACE_MS) == 0) {
+            /* Still running (not ECHILD): only then may the pid be signalled. */
             (void)kill(child, SIGKILL);
-            (void)msu_reap_bounded(child, NULL, MSU_REAP_GRACE_MS);
+            (void)msu_reap_or_hand_off(child, NULL);
         }
         msu_free_argv(argv, (size_t)argc);
         return -4;
@@ -900,7 +940,9 @@ Java_dev_maplesu_manager_runtime_NativeSu_reapStreaming(JNIEnv *env, jobject thi
     return -1;
 }
 
-/* killStreaming: sends one signal; SIGKILL also reaps so no zombie survives the session. */
+/* killStreaming: sends one signal; SIGKILL also reaps (bounded, then the owned
+ * reaper) so no zombie survives the session and cleanup always has an owner
+ * before this returns, even when the child outlives the grace. */
 JNIEXPORT jint JNICALL
 Java_dev_maplesu_manager_runtime_NativeSu_killStreaming(JNIEnv *env, jobject thiz, jlong pid,
                                                         jint signal_number) {
@@ -919,7 +961,7 @@ Java_dev_maplesu_manager_runtime_NativeSu_killStreaming(JNIEnv *env, jobject thi
     pthread_mutex_unlock(&msu_fds_lock);
     result = kill((pid_t)pid, signal_number);
     if (signal_number == SIGKILL) {
-        (void)msu_reap_bounded((pid_t)pid, NULL, MSU_REAP_GRACE_MS);
+        (void)msu_reap_or_hand_off((pid_t)pid, NULL);
     }
     return result == 0 ? 0 : -1;
 }
@@ -1010,7 +1052,7 @@ Java_dev_maplesu_manager_runtime_NativeSuControl_apply(JNIEnv *env, jobject thiz
         if (waited < 0) return MSU_CONTROL_LOCAL_FAILURE;
         if (msu_now_ms() >= deadline) {
             (void)kill(child, SIGKILL);
-            (void)msu_reap_bounded(child, &status, MSU_REAP_GRACE_MS);
+            (void)msu_reap_or_hand_off(child, &status);
             return -ETIMEDOUT;
         }
         (void)poll(NULL, 0, 10);

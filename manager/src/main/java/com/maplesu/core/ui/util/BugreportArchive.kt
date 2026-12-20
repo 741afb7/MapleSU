@@ -10,6 +10,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -206,19 +207,113 @@ internal object BugreportArchive {
             lower.endsWith(".tar") || lower.endsWith(".zip") || lower.endsWith(".gz")
     }
 
+    /**
+     * Entry/decompressed-byte budget for one top-level archive, shared with
+     * every nested archive so recursion cannot reset the limits. Bytes are
+     * charged as they are read, before they reach a spool file or the
+     * redactor, so an oversized attachment is rejected while streaming
+     * instead of after it has been staged.
+     */
+    private class ArchiveBudget {
+        private var entries = 0
+        private var bytes = 0L
+
+        fun countEntry() {
+            entries++
+            if (entries > 10000) throw IOException("BUGREPORT_NESTED_ARCHIVE_TOO_LARGE")
+        }
+
+        fun counting(input: InputStream): InputStream = object : FilterInputStream(input) {
+            override fun read(): Int {
+                val value = super.read()
+                if (value >= 0) addBytes(1)
+                return value
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                val count = super.read(buffer, offset, length)
+                if (count > 0) addBytes(count)
+                return count
+            }
+        }
+
+        private fun addBytes(count: Int) {
+            bytes += count
+            if (bytes > 256L * 1024 * 1024) {
+                throw IOException("BUGREPORT_NESTED_ARCHIVE_TOO_LARGE")
+            }
+        }
+    }
+
+    /** Discard an entry's data through the budget instead of letting nextEntry skip it uncounted. */
+    private fun drain(input: InputStream) {
+        val buffer = ByteArray(8192)
+        while (input.read(buffer) >= 0) Unit
+    }
+
+    /**
+     * True when the spooled content is valid UTF-8 text without control
+     * characters (tab/CR/LF/FF and ESC for ANSI-coloured logs aside), i.e.
+     * content redactStream can round-trip without altering bytes.
+     */
+    private fun isTextLike(file: File): Boolean {
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            var remaining = 0
+            var codePoint = 0
+            var minCodePoint = 0
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                for (index in 0 until count) {
+                    val byte = buffer[index].toInt() and 0xFF
+                    if (remaining > 0) {
+                        if (byte !in 0x80..0xBF) return false
+                        codePoint = (codePoint shl 6) or (byte and 0x3F)
+                        remaining--
+                        if (remaining == 0 && (codePoint < minCodePoint ||
+                                codePoint > 0x10FFFF || codePoint in 0xD800..0xDFFF)) {
+                            return false
+                        }
+                        continue
+                    }
+                    when {
+                        byte < 0x80 -> {
+                            val char = byte.toChar()
+                            if ((char < ' ' && char !in "\t\r\n\u000C\u001B") ||
+                                char == '\u007F') return false
+                        }
+                        byte in 0xC2..0xDF -> {
+                            remaining = 1; codePoint = byte and 0x1F; minCodePoint = 0x80
+                        }
+                        byte in 0xE0..0xEF -> {
+                            remaining = 2; codePoint = byte and 0x0F; minCodePoint = 0x800
+                        }
+                        byte in 0xF0..0xF4 -> {
+                            remaining = 3; codePoint = byte and 0x07; minCodePoint = 0x10000
+                        }
+                        else -> return false
+                    }
+                }
+            }
+            return remaining == 0
+        }
+    }
+
     private fun writeSanitized(
         source: File,
         destination: File,
         redact: (String) -> String,
         depth: Int,
         name: String = source.name,
+        budget: ArchiveBudget = ArchiveBudget(),
     ) {
         if (!isArchive(name)) {
             writeRedacted(source, destination, redact)
             return
         }
         try {
-            sanitizeArchive(source, destination, redact, depth, name)
+            sanitizeArchive(source, destination, redact, depth, name, budget)
         } catch (_: Exception) {
             // Fail closed: an archive we cannot inspect is replaced, never
             // packed verbatim with whatever secrets it may contain.
@@ -233,20 +328,31 @@ internal object BugreportArchive {
         directory: File?,
         redact: (String) -> String,
         depth: Int,
+        budget: ArchiveBudget,
     ): File {
         val spooled = File.createTempFile(".entry-", ".tmp", directory)
         try {
+            // Every read from the entry stream is charged to the budget as
+            // it happens: raw spooling, text redaction and binary copies
+            // alike stop at the limit instead of staging first.
+            val counted = budget.counting(input)
             when {
                 isArchive(name) && depth < 2 -> {
                     val raw = File.createTempFile(".entry-raw-", ".tmp", directory)
                     try {
-                        raw.outputStream().use { input.copyTo(it) }
-                        writeSanitized(raw, spooled, redact, depth + 1, name)
+                        raw.outputStream().use { counted.copyTo(it) }
+                        writeSanitized(raw, spooled, redact, depth + 1, name, budget)
                     } finally { raw.delete() }
                 }
+                isArchive(name) -> {
+                    // Too deeply nested to inspect: fail closed with a
+                    // marker instead of packing the archive verbatim.
+                    drain(counted)
+                    spooled.writeText("bugreportRedactionError: NESTED_ARCHIVE_TOO_DEEP\n")
+                }
                 name.substringAfterLast('.', "").lowercase() in textExtensions ->
-                    spooled.outputStream().use { redactStream(input, it, redact) }
-                else -> spooled.outputStream().use { input.copyTo(it) }
+                    spooled.outputStream().use { redactStream(counted, it, redact) }
+                else -> spooled.outputStream().use { counted.copyTo(it) }
             }
             return spooled
         } catch (error: Exception) {
@@ -261,80 +367,154 @@ internal object BugreportArchive {
         redact: (String) -> String,
         depth: Int,
         name: String,
+        budget: ArchiveBudget,
     ) {
         val lower = name.lowercase()
         val directory = destination.parentFile
-        var entries = 0
-        var totalBytes = 0L
-        fun account(file: File) {
-            entries++
-            totalBytes += file.length()
-            if (entries > 10000 || totalBytes > 256L * 1024 * 1024) {
-                throw IOException("BUGREPORT_NESTED_ARCHIVE_TOO_LARGE")
-            }
-        }
         when {
             lower.endsWith(".zip") -> {
-                ZipInputStream(source.inputStream().buffered()).use { zip ->
-                    ZipOutputStream(destination.outputStream().buffered()).use { out ->
-                        var entry = zip.nextEntry
-                        while (entry != null) {
-                            if (entry.isDirectory) {
-                                out.putNextEntry(ZipEntry(entry.name))
-                                out.closeEntry()
-                            } else {
-                                val spooled = sanitizeEntry(entry.name, zip, directory, redact, depth)
-                                try {
-                                    account(spooled)
-                                    out.putNextEntry(ZipEntry(entry.name))
-                                    spooled.inputStream().use { it.copyTo(out) }
-                                    out.closeEntry()
-                                } finally { spooled.delete() }
+                // Raw streams are owned by their own use scopes before any
+                // wrapper is constructed, so a failing wrapper constructor
+                // cannot leak them.
+                source.inputStream().buffered().use { rawInput ->
+                    ZipInputStream(rawInput).use { zip ->
+                        destination.outputStream().buffered().use { rawOutput ->
+                            ZipOutputStream(rawOutput).use { out ->
+                                var entry = zip.nextEntry
+                                while (entry != null) {
+                                    // Count every entry, directories included,
+                                    // before processing it.
+                                    budget.countEntry()
+                                    if (entry.isDirectory) {
+                                        drain(budget.counting(zip))
+                                        out.putNextEntry(ZipEntry(entry.name))
+                                        out.closeEntry()
+                                    } else {
+                                        val spooled = sanitizeEntry(
+                                            entry.name, zip, directory, redact, depth, budget)
+                                        try {
+                                            out.putNextEntry(ZipEntry(entry.name))
+                                            spooled.inputStream().use { it.copyTo(out) }
+                                            out.closeEntry()
+                                        } finally { spooled.delete() }
+                                    }
+                                    entry = zip.nextEntry
+                                }
                             }
-                            entry = zip.nextEntry
                         }
                     }
                 }
             }
             lower.endsWith(".tar") || lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> {
-                val rawInput = source.inputStream().buffered()
-                val input = if (lower.endsWith(".tar")) rawInput else GZIPInputStream(rawInput)
-                TarArchiveInputStream(input).use { tar ->
-                    val rawOutput = destination.outputStream().buffered()
-                    val output = if (lower.endsWith(".tar")) rawOutput else GZIPOutputStream(rawOutput)
-                    TarArchiveOutputStream(output, "UTF-8").use { out ->
-                        out.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
-                        var entry = tar.nextEntry
-                        while (entry != null) {
-                            if (entry.isDirectory) {
-                                val copy = TarArchiveEntry(entry.name)
-                                copy.mode = entry.mode
-                                out.putArchiveEntry(copy)
-                                out.closeArchiveEntry()
-                            } else if (entry.isFile) {
-                                val spooled = sanitizeEntry(entry.name, tar, directory, redact, depth)
-                                try {
-                                    account(spooled)
-                                    val copy = TarArchiveEntry(entry.name)
-                                    copy.mode = entry.mode
-                                    copy.size = spooled.length()
-                                    out.putArchiveEntry(copy)
-                                    spooled.inputStream().use { it.copyTo(out) }
-                                    out.closeArchiveEntry()
-                                } finally { spooled.delete() }
+                val gzipped = !lower.endsWith(".tar")
+                source.inputStream().buffered().use { rawInput ->
+                    val input = if (gzipped) GZIPInputStream(rawInput) else rawInput
+                    input.use { stream ->
+                        TarArchiveInputStream(stream).use { tar ->
+                            destination.outputStream().buffered().use { rawOutput ->
+                                val output = if (gzipped) GZIPOutputStream(rawOutput) else rawOutput
+                                output.use { outStream ->
+                                    TarArchiveOutputStream(outStream, "UTF-8").use { out ->
+                                        out.setLongFileMode(
+                                            TarArchiveOutputStream.LONGFILE_POSIX)
+                                        var entry = tar.nextEntry
+                                        while (entry != null) {
+                                            budget.countEntry()
+                                            when {
+                                                entry.isDirectory -> {
+                                                    drain(budget.counting(tar))
+                                                    val copy = TarArchiveEntry(entry.name)
+                                                    copy.mode = entry.mode
+                                                    out.putArchiveEntry(copy)
+                                                    out.closeArchiveEntry()
+                                                }
+                                                entry.isFile -> {
+                                                    val spooled = sanitizeEntry(
+                                                        entry.name, tar, directory,
+                                                        redact, depth, budget)
+                                                    try {
+                                                        val copy = TarArchiveEntry(entry.name)
+                                                        copy.mode = entry.mode
+                                                        copy.size = spooled.length()
+                                                        out.putArchiveEntry(copy)
+                                                        spooled.inputStream().use {
+                                                            it.copyTo(out)
+                                                        }
+                                                        out.closeArchiveEntry()
+                                                    } finally { spooled.delete() }
+                                                }
+                                                // Links and other types are not
+                                                // repacked, but their data is
+                                                // still charged to the budget.
+                                                else -> drain(budget.counting(tar))
+                                            }
+                                            entry = tar.nextEntry
+                                        }
+                                        out.finish()
+                                    }
+                                }
                             }
-                            entry = tar.nextEntry
                         }
-                        out.finish()
                     }
                 }
             }
-            else -> { // single-file .gz, e.g. defconfig.gz: decompress, redact, recompress
-                GZIPInputStream(source.inputStream().buffered()).use { input ->
-                    GZIPOutputStream(destination.outputStream().buffered()).use { output ->
-                        redactStream(input, output, redact)
+            else -> { // single-file .gz, e.g. defconfig.gz or foo.log.gz
+                budget.countEntry()
+                // GZIPInputStream does not expose the header's original
+                // file name, so the member name is the outer name minus
+                // ".gz"; its type decides how the content is treated.
+                val innerName = name.dropLast(3)
+                val decompressed = File.createTempFile(".entry-", ".tmp", directory)
+                try {
+                    source.inputStream().buffered().use { rawInput ->
+                        GZIPInputStream(rawInput).use { input ->
+                            decompressed.outputStream().use { output ->
+                                budget.counting(input).copyTo(output)
+                            }
+                        }
                     }
-                }
+                    val processed = File.createTempFile(".entry-", ".tmp", directory)
+                    try {
+                        val innerExtension =
+                            innerName.substringAfterLast('.', "").lowercase()
+                        when {
+                            isArchive(innerName) && depth < 2 -> writeSanitized(
+                                decompressed, processed, redact, depth + 1, innerName, budget)
+                            isArchive(innerName) -> processed.writeText(
+                                "bugreportRedactionError: NESTED_ARCHIVE_TOO_DEEP\n")
+                            // Text content (declared or not, e.g. the
+                            // extensionless defconfig) is redacted; valid
+                            // UTF-8 round-trips through redactStream
+                            // byte-identically apart from the redactions.
+                            isTextLike(decompressed) ->
+                                decompressed.inputStream().use { input ->
+                                    processed.outputStream().use { output ->
+                                        redactStream(input, output, redact)
+                                    }
+                                }
+                            // Named binary content is preserved verbatim,
+                            // as binary entries inside ZIP/TAR already are,
+                            // instead of being silently corrupted by a
+                            // text decode.
+                            innerExtension.isNotEmpty() &&
+                                innerExtension !in textExtensions ->
+                                decompressed.inputStream().use { input ->
+                                    processed.outputStream().use { output ->
+                                        input.copyTo(output)
+                                    }
+                            // Extensionless or text-named binary content
+                            // cannot be classified safely: explicit
+                            // marker rather than altered or leaked bytes.
+                            else -> processed.writeText(
+                                "bugreportRedactionError: UNSUPPORTED_GZIP_CONTENT\n")
+                        }
+                        destination.outputStream().buffered().use { rawOutput ->
+                            GZIPOutputStream(rawOutput).use { output ->
+                                processed.inputStream().use { it.copyTo(output) }
+                            }
+                        }
+                    } finally { processed.delete() }
+                } finally { decompressed.delete() }
             }
         }
     }

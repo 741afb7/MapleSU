@@ -224,7 +224,10 @@ fun IntentDispatcher(intentChannel: ReceiveChannel<Intent>) {
                     // A confirmation is already showing: a second ZIP intent must not
                     // swap the pending install out from under the dialog the user is
                     // reading. It has to be opened again after this one is resolved.
-                    if (pendingZipInstall != null) return@CollectIntentChannel
+                    if (pendingZipInstall != null) {
+                        Toast.makeText(context, R.string.module_install_busy, Toast.LENGTH_LONG).show()
+                        return@CollectIntentChannel
+                    }
                     pendingZipInstall = action
                     installDialog.showConfirm(
                         title = resources.getString(R.string.module),
