@@ -695,15 +695,37 @@ resume_hidden_recovery() {
   record "$code" recovery-start
 }
 policies() {
-  local directory
+  local directory compatibility= next=0 code=0
   set --
   for directory in "$modules"/*; do
-    active "$directory" && [ -f "$directory/sepolicy.rule" ] && [ ! -L "$directory/sepolicy.rule" ] || continue
-    set -- "$@" --rules "$directory/sepolicy.rule"
+    active "$directory" || continue
+    if [ -f "$directory/sepolicy.rule" ] && [ ! -L "$directory/sepolicy.rule" ]; then
+      set -- "$@" --rules "$directory/sepolicy.rule"
+    fi
+    [ "${directory##*/}" != zygisksu ] || next=1
   done
-  [ "$#" -gt 0 ] || return 0
-  "$bin/maplesu-policy" module-apply --require-boot-policy "$@" 9>&-
-  record "$?" policy
+  # Next's watcher is forked by init before zygote exec. Only its active,
+  # SDK-owned module opts into this permission; ordinary SDK/SU calls do not.
+  if [ "$next" = 1 ]; then
+    compatibility=$(umask 077; mktemp "$state/.next-policy.XXXXXX")
+    code=$?
+    if [ "$code" = 0 ]; then
+      printf '%s\n' 'allow init zygote process ptrace' > "$compatibility"
+      code=$?
+      [ "$code" != 0 ] || set -- "$@" --rules "$compatibility"
+    fi
+  fi
+  if [ "$code" = 0 ]; then
+    [ "$#" -gt 0 ] || return 0
+    "$bin/maplesu-policy" module-apply --require-boot-policy "$@" 9>&-
+    code=$?
+  fi
+  record "$code" policy
+  if [ -n "$compatibility" ]; then
+    rm -f -- "$compatibility"
+    code=$?
+    [ "$code" = 0 ] || record "$code" policy-compat-cleanup
+  fi
 }
 properties_and_mount() {
   local directory meta mount_code

@@ -570,6 +570,22 @@ jobs:
       - name: Verify first-boot paired policy backend delivery
         if: runner.os == 'Linux'
         run: sudo -E python3 scripts/tests/test-policy-boot-backend.py --out "${{ runner.temp }}/policy-firstboot"
+      - name: Verify conditional Next policy and ordinary-UID file visibility
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          bash scripts/tests/run-next-boot-policy.sh "$GITHUB_WORKSPACE" "${{ runner.temp }}/next-boot-policy"
+      - name: Preserve conditional Next policy regression receipts
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: next-boot-policy-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/next-boot-policy/INPUTS.txt
+            ${{ runner.temp }}/next-boot-policy/boot-entry.log
+            ${{ runner.temp }}/next-boot-policy/unprivileged-visibility.log
+          if-no-files-found: error
+          retention-days: 14
       - name: Verify current claim source selection
         shell: bash
         run: |

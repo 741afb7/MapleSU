@@ -78,10 +78,10 @@
     },
     {
       "path": ".github/workflows/source.yml",
-      "bytes": 38774,
-      "sha256": "c39aa469aefec86083a08d6de9f7dded0f93fa1bea776ec28997f38bd17c5e04",
+      "bytes": 39563,
+      "sha256": "591f1ed9db74d33f5b35f4ff03d98463aa34b820773def28197aad47964b7c35",
       "allOriginalTestCommandsPreserved": true,
-      "newRegressionCommands": 2
+      "newRegressionCommands": 3
     },
     {
       "path": ".inputs/zygisk-next-sdk-r7/SDK-SOURCE-SELECTION.json",
@@ -97,6 +97,21 @@
       "bytes": 27790,
       "sha256": "8ec5e15054eb305c8ec0b41c5971007a772f9a32d6c8b3024bcfd7c72b250783",
       "change": "One repository-map row for retained source selection"
+    },
+    {
+      "path": "manager/src/main/assets/maplesu/modules/boot.sh",
+      "bytes": 36133,
+      "sha256": "039e24becc4ffb4b05d6b02ba056f898a2401fa766188060c6404698f40a7dc5"
+    },
+    {
+      "path": "scripts/tests/run-next-boot-policy.sh",
+      "bytes": 2035,
+      "sha256": "220e0669c832bbec38eef4dddba9175130d6619577972575041dd2d539f481a6"
+    },
+    {
+      "path": "scripts/tests/test-next-boot-policy.sh",
+      "bytes": 5940,
+      "sha256": "e3ee6abd29de4edaea46273b0577153e00a7917f47090ef05b248682ef5d4fff"
     }
   ],
   "heldHistoricalPaths": [
