@@ -695,18 +695,19 @@ resume_hidden_recovery() {
   record "$code" recovery-start
 }
 policies() {
-  local directory compatibility= next=0 code=0
+  local directory compatibility= zygisk=0 code=0
   set --
   for directory in "$modules"/*; do
     active "$directory" || continue
     if [ -f "$directory/sepolicy.rule" ] && [ ! -L "$directory/sepolicy.rule" ]; then
       set -- "$@" --rules "$directory/sepolicy.rule"
     fi
-    [ "${directory##*/}" != zygisksu ] || next=1
+    case "${directory##*/}" in zygisksu|rezygisk) zygisk=1 ;; esac
   done
-  # Next's watcher is forked by init before zygote exec. Only its active,
-  # SDK-owned module opts into this permission; ordinary SDK/SU calls do not.
-  if [ "$next" = 1 ]; then
+  # Next, NyaZygisk and NeoZygisk use zygisksu; ReZygisk uses rezygisk.
+  # Their init-child tracers need this across zygote exec. Only active,
+  # SDK-owned providers opt in, never modules that merely consume Zygisk.
+  if [ "$zygisk" = 1 ]; then
     compatibility=$(umask 077; mktemp "$state/.next-policy.XXXXXX")
     code=$?
     if [ "$code" = 0 ]; then

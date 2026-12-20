@@ -100,8 +100,8 @@
     },
     {
       "path": "manager/src/main/assets/maplesu/modules/boot.sh",
-      "bytes": 36133,
-      "sha256": "039e24becc4ffb4b05d6b02ba056f898a2401fa766188060c6404698f40a7dc5"
+      "bytes": 36221,
+      "sha256": "181c533b9f1fde3cd4d7d816e49619c99b38e5b9b4aa7009d03d4f7963be4ce9"
     },
     {
       "path": "scripts/tests/run-next-boot-policy.sh",
@@ -110,8 +110,8 @@
     },
     {
       "path": "scripts/tests/test-next-boot-policy.sh",
-      "bytes": 5940,
-      "sha256": "e3ee6abd29de4edaea46273b0577153e00a7917f47090ef05b248682ef5d4fff"
+      "bytes": 7136,
+      "sha256": "11323c7dd94b2edf33af9605f85ddced30e61466b153a7760cd938adcce55d7a"
     }
   ],
   "heldHistoricalPaths": [

@@ -96,7 +96,7 @@ compat() {
   actual=$(grep -cx 'allow init zygote process ptrace' "$suite/collected" 2>/dev/null || :)
   actual=${actual:-0}
   if [ "$actual" != "$1" ]; then
-    printf 'FAIL conditional Next compatibility rule: expected=%s actual=%s\n' "$1" "$actual"
+    printf 'FAIL conditional Zygisk compatibility rule: expected=%s actual=%s\n' "$1" "$actual"
     cat "$suite/output" "$suite/error"
     exit 1
   fi
@@ -105,34 +105,57 @@ cleaned() {
   for file in "$suite/adb/maplesu/module-boot/events/".next-policy.*; do test ! -e "$file"; done
 }
 
-reset; owned zygisksu; execute; test "$code" = 0; compat 1; cleaned
-grep -qx 'allow zygote zygote process execmem' "$modules/zygisksu/sepolicy.rule"
-test "$(grep -cx module-apply "$suite/args")" = 1
-execute; test "$code" = 0; test "$(grep -cx module-apply "$suite/args")" = 1
-printf 'PASS enabled Next, original rules, single batch, duplicate boot\n'
+for provider in zygisksu rezygisk; do
+  reset; owned "$provider"; execute; test "$code" = 0; compat 1; cleaned
+  grep -qx 'allow zygote zygote process execmem' "$modules/$provider/sepolicy.rule"
+  test "$(grep -cx module-apply "$suite/args")" = 1
+  execute; test "$code" = 0; test "$(grep -cx module-apply "$suite/args")" = 1
+  printf 'PASS enabled provider %s, original rules, single batch, duplicate boot\n' "$provider"
+done
 
 reset; execute; test "$code" = 0; compat 0; test ! -e "$suite/args"; cleaned
 reset; owned other; execute; test "$code" = 0; compat 0; cleaned
-reset; owned zygisksu; touch "$modules/zygisksu/disable"; execute; test "$code" = 0; compat 0; cleaned
-reset; owned zygisksu; touch "$modules/zygisksu/remove"; execute; test "$code" = 0; compat 0; cleaned
-test ! -d "$modules/zygisksu"
-reset; owned zygisksu; printf bad > "$modules/zygisksu/.maplesu-ultra"; execute; test "$code" = 0; compat 0; cleaned
-reset; owned zygisksu; mv "$modules/zygisksu" "$suite/foreign"; ln -s "$suite/foreign" "$modules/zygisksu"
+reset; owned zygisk_consumer; mkdir "$modules/zygisk_consumer/zygisk"
 execute; test "$code" = 0; compat 0; cleaned
+for provider in zygisksu rezygisk; do
+  reset; owned "$provider"; touch "$modules/$provider/disable"; execute; test "$code" = 0; compat 0; cleaned
+  reset; owned "$provider"; touch "$modules/$provider/remove"; execute; test "$code" = 0; compat 0; cleaned
+  test ! -d "$modules/$provider"
+  reset; owned "$provider"; printf bad > "$modules/$provider/.maplesu-ultra"; execute; test "$code" = 0; compat 0; cleaned
+  reset; owned "$provider"; mv "$modules/$provider" "$suite/foreign"; ln -s "$suite/foreign" "$modules/$provider"
+  execute; test "$code" = 0; compat 0; cleaned
+  /bin/busybox rm -rf "$suite/foreign"
+done
 printf 'PASS absent, unrelated, disabled, removed, unowned and symlink modules\n'
 
-reset; owned zygisksu; execute service; test "$code" = 0; compat 0; cleaned
-reset; owned zygisksu; execute boot-completed; test "$code" = 0; compat 0; cleaned
-reset; owned zygisksu; /bin/busybox rm "$modules/zygisksu/sepolicy.rule"
+reset; owned zygisksu; owned rezygisk; execute; test "$code" = 0; compat 1; cleaned
+test "$(grep -cx module-apply "$suite/args")" = 1
+reset; owned zygisksu; owned rezygisk; touch "$modules/zygisksu/disable"
 execute; test "$code" = 0; compat 1; cleaned
-printf 'PASS stage isolation and active Next without a separate policy file\n'
+reset; owned zygisksu; owned rezygisk; touch "$modules/rezygisk/disable"
+execute; test "$code" = 0; compat 1; cleaned
+reset; owned zygisksu; owned rezygisk; touch "$modules/zygisksu/disable" "$modules/rezygisk/disable"
+execute; test "$code" = 0; compat 0; cleaned
+printf 'PASS provider coexistence deduplicates, inactive providers do not suppress an active one\n'
 
-reset; owned zygisksu; export FIXTURE_POLICY_EXIT=23; execute; test "$code" = 23; compat 1; cleaned
-grep -qx 'NATIVE_POLICY_FAILURE:23 errno=13' "$suite/output"
-grep -q ':23:policy$' "$suite/output"
-reset; owned zygisksu; export FIXTURE_FAIL_MKTEMP=1; execute; test "$code" = 19; compat 0; cleaned
-reset; owned zygisksu; export FIXTURE_FAIL_RM=1; execute; test "$code" = 21; compat 1
-grep -q ':21:policy-compat-cleanup$' "$suite/output"
+for provider in zygisksu rezygisk; do
+  reset; owned "$provider"; execute service; test "$code" = 0; compat 0; cleaned
+  reset; owned "$provider"; execute boot-completed; test "$code" = 0; compat 0; cleaned
+  reset; owned "$provider"; /bin/busybox rm "$modules/$provider/sepolicy.rule"
+  execute; test "$code" = 0; compat 1; cleaned
+  reset; owned "$provider"; /bin/busybox rm "$modules/$provider/module.prop"
+  execute; test "$code" = 0; compat 1; cleaned
+done
+printf 'PASS stage isolation and active providers without a separate policy file or retired metadata\n'
+
+for provider in zygisksu rezygisk; do
+  reset; owned "$provider"; export FIXTURE_POLICY_EXIT=23; execute; test "$code" = 23; compat 1; cleaned
+  grep -qx 'NATIVE_POLICY_FAILURE:23 errno=13' "$suite/output"
+  grep -q ':23:policy$' "$suite/output"
+  reset; owned "$provider"; export FIXTURE_FAIL_MKTEMP=1; execute; test "$code" = 19; compat 0; cleaned
+  reset; owned "$provider"; export FIXTURE_FAIL_RM=1; execute; test "$code" = 21; compat 1
+  grep -q ':21:policy-compat-cleanup$' "$suite/output"
+done
 printf 'PASS original policy, staging and cleanup failures remain failures\n'
 
 reset; owned zygisksu; export FIXTURE_HOLD=1
