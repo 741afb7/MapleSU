@@ -83,6 +83,11 @@ internal object BugreportArchive {
         }
     }
 
+    // Installer JSON nested deeper than this is rejected whole (marker)
+    // instead of recursing the parser/validators/redactor into a
+    // StackOverflowError on attacker-shaped diagnostics.
+    private const val MAX_JSON_DEPTH = 256
+
     private fun readInstallerFailure(file: File): JsonElement? {
         val text = file.readText()
         var inString = false
@@ -94,14 +99,21 @@ internal object BugreportArchive {
             else if (char == '"') inString = !inString
         }
         // The DOM parser also accepts bare words and non-JSON number forms.
-        return try { Json.parseToJsonElement(text).takeIf(::hasJsonLiterals) }
+        // The parser itself recurses, so a deeply nested document can also
+        // overflow the stack before the depth check below ever runs.
+        return try { Json.parseToJsonElement(text).takeIf { hasJsonLiterals(it) } }
             catch (_: SerializationException) { null }
+            catch (_: StackOverflowError) { null }
     }
 
-    private fun hasJsonLiterals(value: JsonElement): Boolean = when (value) {
-        is JsonObject -> value.values.all(::hasJsonLiterals)
-        is JsonArray -> value.all(::hasJsonLiterals)
-        is JsonPrimitive -> value.isString || jsonLiteral.matches(value.content)
+    private fun hasJsonLiterals(value: JsonElement, depth: Int = 0): Boolean = when {
+        // collectJsonSecrets/redactJson only run on documents that passed
+        // this check, so capping depth here bounds their recursion too.
+        depth > MAX_JSON_DEPTH -> false
+        value is JsonObject -> value.values.all { hasJsonLiterals(it, depth + 1) }
+        value is JsonArray -> value.all { hasJsonLiterals(it, depth + 1) }
+        value is JsonPrimitive -> value.isString || jsonLiteral.matches(value.content)
+        else -> false
     }
 
     private fun collectSecrets(text: String, secrets: MutableSet<String>) {
@@ -154,6 +166,25 @@ internal object BugreportArchive {
                 readInstallerFailure(file)?.let { collectJsonSecrets(it, secrets) }
             }
         }
+        // Labelled credentials that only appear inside a nested archive
+        // (tombstones.tar.gz, dropbox.zip, ...) must also reach the
+        // redactor: the same value repeated unlabelled in a top-level
+        // process list would otherwise survive. The scan mirrors the
+        // sanitizer's traversal, depth cap and byte/entry budget, so it
+        // cannot decompress anything the pack itself would not. An
+        // archive the scan cannot read is replaced by a marker during
+        // packing (fail closed), so its contents never ship either way.
+        files.filter { isArchive(it.name) }.forEach { file ->
+            try {
+                collectArchiveSecrets(
+                    file, file.name, depth = 0, destination.parentFile,
+                    ArchiveBudget(), secrets)
+            } catch (_: Exception) {
+                // Sanitizing below markers the unreadable archive.
+            } catch (_: StackOverflowError) {
+            } catch (_: OutOfMemoryError) {
+            }
+        }
         val redact = redactor(secrets)
         val temporary = File.createTempFile(".bugreport-", ".tmp", destination.parentFile)
         try {
@@ -190,12 +221,205 @@ internal object BugreportArchive {
         }
     }
 
+    // Upper bound on discovered secrets: each becomes a compiled regex in
+    // the redactor, so an archive full of labelled values must not turn
+    // collection into unbounded memory/CPU. Past the cap the scan stops;
+    // labelled occurrences are still redacted by pattern during packing.
+    private const val MAX_COLLECTED_SECRETS = 8192
+
+    /** Collect labelled secrets from one text stream, line by bounded line. */
+    private fun collectSecretsFromStream(input: InputStream, secrets: MutableSet<String>) {
+        // Replacement decoding is deliberate here (unlike redactStream's
+        // strict decode): a labelled ASCII credential inside otherwise
+        // invalid UTF-8 is still worth collecting, and the entry itself
+        // is markered by the sanitizer if it is not valid text.
+        val reader = InputStreamReader(input, Charsets.UTF_8).buffered()
+        val buffer = CharArray(8192)
+        val line = StringBuilder()
+        var overlong = false
+        fun flushLine() {
+            if (secrets.size > MAX_COLLECTED_SECRETS) {
+                throw IOException("BUGREPORT_TOO_MANY_SECRETS")
+            }
+            collectSecrets(line.toString(), secrets)
+            line.setLength(0)
+        }
+        while (true) {
+            val count = reader.read(buffer)
+            if (count < 0) break
+            for (index in 0 until count) {
+                val char = buffer[index]
+                when {
+                    overlong -> if (char == '\n') overlong = false
+                    char == '\n' -> flushLine()
+                    line.length >= MAX_REDACTED_LINE_CHARS -> {
+                        // Collect from the bounded prefix, then discard
+                        // the rest of the line as it streams.
+                        flushLine()
+                        overlong = true
+                    }
+                    else -> line.append(char)
+                }
+            }
+        }
+        if (!overlong && line.isNotEmpty()) flushLine()
+    }
+
+    /** Spool one counted entry stream to a temp file for rescanning. */
+    private fun spoolForScan(
+        input: InputStream,
+        directory: File?,
+        budget: ArchiveBudget,
+        expectedSize: Long,
+    ): File {
+        var readBytes = 0L
+        val counted = budget.counting(input) { readBytes += it }
+        val spooled = File.createTempFile(".scan-", ".tmp", directory)
+        try {
+            spooled.outputStream().use { counted.copyTo(it) }
+            if (expectedSize >= 0 && readBytes != expectedSize) {
+                throw IOException("BUGREPORT_MALFORMED_NESTED_ARCHIVE")
+            }
+            return spooled
+        } catch (error: Throwable) {
+            spooled.delete()
+            throw error
+        }
+    }
+
+    /** Scan one archive entry for labelled secrets, mirroring sanitizeEntry. */
+    private fun collectEntrySecrets(
+        name: String,
+        input: InputStream,
+        directory: File?,
+        depth: Int,
+        budget: ArchiveBudget,
+        secrets: MutableSet<String>,
+        expectedSize: Long = -1,
+    ) {
+        val extension = entryExtension(name)
+        when {
+            isArchive(name) && depth < 2 -> {
+                val raw = spoolForScan(input, directory, budget, expectedSize)
+                try {
+                    collectArchiveSecrets(raw, name, depth + 1, directory, budget, secrets)
+                } finally { raw.delete() }
+            }
+            isArchive(name) -> drainEntry(input, budget, expectedSize)
+            extension in textExtensions -> {
+                var readBytes = 0L
+                collectSecretsFromStream(budget.counting(input) { readBytes += it }, secrets)
+                if (expectedSize >= 0 && readBytes != expectedSize) {
+                    throw IOException("BUGREPORT_MALFORMED_NESTED_ARCHIVE")
+                }
+            }
+            extension.isEmpty() -> {
+                val raw = spoolForScan(input, directory, budget, expectedSize)
+                try {
+                    if (isTextLike(raw)) {
+                        raw.inputStream().use { collectSecretsFromStream(it, secrets) }
+                    }
+                } finally { raw.delete() }
+            }
+            else -> drainEntry(input, budget, expectedSize)
+        }
+    }
+
+    /**
+     * Read-only twin of sanitizeArchive for secret discovery: same entry
+     * types, same depth cap, same shared budget. Anything unreadable
+     * throws and is markered by the sanitizer during packing.
+     */
+    private fun collectArchiveSecrets(
+        source: File,
+        name: String,
+        depth: Int,
+        directory: File?,
+        budget: ArchiveBudget,
+        secrets: MutableSet<String>,
+    ) {
+        val lower = name.lowercase()
+        when {
+            lower.endsWith(".zip") -> {
+                validateZipStructure(source)
+                source.inputStream().buffered().use { rawInput ->
+                    ZipInputStream(rawInput).use { zip ->
+                        var entry = zip.nextEntry
+                        while (entry != null) {
+                            budget.countEntry()
+                            if (entry.isDirectory) {
+                                drainEntry(zip, budget, entry.size)
+                            } else {
+                                collectEntrySecrets(
+                                    entry.name, zip, directory, depth, budget,
+                                    secrets, entry.size)
+                            }
+                            entry = zip.nextEntry
+                        }
+                    }
+                }
+            }
+            lower.endsWith(".tar") || lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> {
+                source.inputStream().buffered().use { rawInput ->
+                    val input = if (lower.endsWith(".tar")) rawInput
+                        else GZIPInputStream(rawInput)
+                    input.use { stream ->
+                        TarArchiveInputStream(stream).use { tar ->
+                            var entry = tar.nextEntry
+                            while (entry != null) {
+                                budget.countEntry()
+                                if (entry.isFile) {
+                                    collectEntrySecrets(
+                                        entry.name, tar, directory, depth, budget,
+                                        secrets, entry.size)
+                                } else {
+                                    drainEntry(tar, budget, entry.size)
+                                }
+                                entry = tar.nextEntry
+                            }
+                        }
+                    }
+                }
+            }
+            else -> { // single-file .gz
+                budget.countEntry()
+                val innerName = name.dropLast(3)
+                val decompressed = File.createTempFile(".scan-", ".tmp", directory)
+                try {
+                    source.inputStream().buffered().use { rawInput ->
+                        GZIPInputStream(rawInput).use { input ->
+                            decompressed.outputStream().use { output ->
+                                budget.counting(input).copyTo(output)
+                            }
+                        }
+                    }
+                    val innerExtension = entryExtension(innerName)
+                    when {
+                        isArchive(innerName) && depth < 2 -> collectArchiveSecrets(
+                            decompressed, innerName, depth + 1, directory, budget, secrets)
+                        isArchive(innerName) -> Unit // too deep: markered when packing
+                        innerExtension in textExtensions || isTextLike(decompressed) ->
+                            decompressed.inputStream().use {
+                                collectSecretsFromStream(it, secrets)
+                            }
+                        else -> Unit
+                    }
+                } finally { decompressed.delete() }
+            }
+        }
+    }
+
     private fun writeRedacted(source: File, destination: File, redact: (String) -> String) {
         if (source.name == "installer-service-failure.json") {
             // Decode escaped paths first, then let the serializer escape replacements inside strings.
             val value = readInstallerFailure(source)
-            destination.writeText(if (value != null) redactJson(value, redact).toString()
-                else """{"bugreportRedactionError":"INVALID_INSTALLER_SERVICE_FAILURE_JSON"}""")
+            destination.writeText(
+                try {
+                    if (value != null) redactJson(value, redact).toString()
+                    else """{"bugreportRedactionError":"INVALID_INSTALLER_SERVICE_FAILURE_JSON"}"""
+                } catch (_: StackOverflowError) {
+                    """{"bugreportRedactionError":"INVALID_INSTALLER_SERVICE_FAILURE_JSON"}"""
+                })
             return
         }
         try {
@@ -416,6 +640,11 @@ internal object BugreportArchive {
             // Fail closed: an archive we cannot inspect is replaced, never
             // packed verbatim with whatever secrets it may contain.
             destination.writeText("bugreportRedactionError: UNREADABLE_NESTED_ARCHIVE\n")
+        } catch (_: StackOverflowError) {
+            // Deeply recursive archive metadata (e.g. TAR pax headers) can
+            // overflow the parser's stack; that is an unreadable archive,
+            // not a reason to crash the whole pack.
+            destination.writeText("bugreportRedactionError: UNREADABLE_NESTED_ARCHIVE\n")
         } catch (_: OutOfMemoryError) {
             destination.writeText("bugreportRedactionError: REDACTION_OUT_OF_MEMORY\n")
         }
@@ -490,7 +719,7 @@ internal object BugreportArchive {
                 throw IOException("BUGREPORT_MALFORMED_NESTED_ARCHIVE")
             }
             return spooled
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
             spooled.delete()
             throw error
         }
@@ -501,25 +730,34 @@ internal object BugreportArchive {
      * ZipInputStream returns no entries for garbage or an empty file, which
      * would otherwise be repacked as a valid empty archive. A real ZIP
      * starts with a local-header, empty-archive, ZIP64 or spanned signature
-     * and ends with an end-of-central-directory record (within the maximum
-     * comment size of the tail; a signature inside the comment itself is a
-     * harmless false positive). Returns true for an empty-archive signature,
-     * the one case where zero entries is legitimate.
+     * and ends with an end-of-central-directory record whose comment length
+     * exactly accounts for the trailing bytes. The EOCD fields are checked
+     * too: an "empty" signature followed by garbage, nonzero entry counts
+     * or a central directory that does not end where the EOCD begins is a
+     * pseudo-archive, not an empty one. Returns true only for a structurally
+     * valid empty archive, the one case where zero entries is legitimate.
      */
     private fun validateZipStructure(source: File): Boolean {
         fun malformed(): Nothing =
             throw IOException("BUGREPORT_MALFORMED_NESTED_ARCHIVE")
+        fun u16(bytes: ByteArray, offset: Int): Int =
+            (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+        fun u32(bytes: ByteArray, offset: Int): Long =
+            u16(bytes, offset).toLong() or (u16(bytes, offset + 2).toLong() shl 16)
+        fun u64(bytes: ByteArray, offset: Int): Long =
+            u32(bytes, offset) or (u32(bytes, offset + 4) shl 32)
         if (source.length() < 22) malformed()
         val localHeader = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
         val emptyArchive = byteArrayOf(0x50, 0x4B, 0x05, 0x06)
         val zip64End = byteArrayOf(0x50, 0x4B, 0x06, 0x06)
+        val zip64Locator = byteArrayOf(0x50, 0x4B, 0x06, 0x07)
         val spanned = byteArrayOf(0x50, 0x4B, 0x07, 0x08)
         RandomAccessFile(source, "r").use { file ->
             val signature = ByteArray(4)
             file.readFully(signature)
-            val empty = signature.contentEquals(emptyArchive) ||
-                signature.contentEquals(zip64End)
-            if (!empty && !signature.contentEquals(localHeader) &&
+            val empty = signature.contentEquals(emptyArchive)
+            val zip64 = signature.contentEquals(zip64End)
+            if (!empty && !zip64 && !signature.contentEquals(localHeader) &&
                 !signature.contentEquals(spanned)) {
                 malformed()
             }
@@ -527,17 +765,122 @@ internal object BugreportArchive {
             val tail = ByteArray(tailSize)
             file.seek(source.length() - tailSize)
             file.readFully(tail)
-            var found = false
-            for (index in 0..tail.size - 4) {
+            // The EOCD must end exactly at EOF: its comment length has to
+            // account for every byte after the fixed 22-byte record. A
+            // signature inside the comment cannot satisfy this unless it
+            // is itself a well-formed EOCD.
+            var eocdIndex = -1
+            for (index in tail.size - 22 downTo 0) {
                 if (tail[index] == emptyArchive[0] && tail[index + 1] == emptyArchive[1] &&
                     tail[index + 2] == emptyArchive[2] &&
-                    tail[index + 3] == emptyArchive[3]) {
-                    found = true
+                    tail[index + 3] == emptyArchive[3] &&
+                    index + 22 + u16(tail, index + 20) == tail.size) {
+                    eocdIndex = index
                     break
                 }
             }
-            if (!found) malformed()
-            return empty
+            if (eocdIndex < 0) malformed()
+            val eocdOffset = source.length() - tailSize + eocdIndex
+            val disk = u16(tail, eocdIndex + 4)
+            val centralDisk = u16(tail, eocdIndex + 6)
+            val entriesOnDisk = u16(tail, eocdIndex + 8)
+            val totalEntries = u16(tail, eocdIndex + 10)
+            val centralSize = u32(tail, eocdIndex + 12)
+            val centralOffset = u32(tail, eocdIndex + 16)
+            if (empty) {
+                // A genuine empty archive is just the EOCD (plus comment):
+                // no entries, no central directory, nothing before it.
+                if (eocdOffset != 0L || disk != 0 || centralDisk != 0 ||
+                    entriesOnDisk != 0 || totalEntries != 0 ||
+                    centralSize != 0L || centralOffset != 0L) {
+                    malformed()
+                }
+                return true
+            }
+            if (zip64) {
+                // Empty ZIP64: ZIP64 EOCD record + locator + EOCD, with
+                // zero entries in the record and zero-or-placeholder
+                // fields in the EOCD.
+                if (source.length() < 56 + 20 + 22) malformed()
+                val record = ByteArray(56)
+                file.seek(0)
+                file.readFully(record)
+                val recordSize = u64(record, 4)
+                if (recordSize < 44) malformed()
+                val locatorOffset = 12 + recordSize
+                if (locatorOffset + 20 != eocdOffset) malformed()
+                val locator = ByteArray(20)
+                file.seek(locatorOffset)
+                file.readFully(locator)
+                if (!locator.copyOf(4).contentEquals(zip64Locator)) malformed()
+                if (u32(record, 16) != 0L || u32(record, 20) != 0L ||
+                    u64(record, 24) != 0L || u64(record, 32) != 0L ||
+                    u64(record, 40) != 0L) {
+                    malformed()
+                }
+                if (disk != 0 || centralDisk != 0 ||
+                    (entriesOnDisk != 0 && entriesOnDisk != 0xFFFF) ||
+                    (totalEntries != 0 && totalEntries != 0xFFFF) ||
+                    (centralSize != 0L && centralSize != 0xFFFFFFFFL) ||
+                    (centralOffset != 0L && centralOffset != 0xFFFFFFFFL)) {
+                    malformed()
+                }
+                return true
+            }
+            // Local-header archive. Spanned/multi-disk archives cannot be
+            // read by ZipInputStream and are rejected rather than repacked
+            // as whatever subset happens to be in this file.
+            if (disk != 0 || centralDisk != 0) malformed()
+            val placeholder = entriesOnDisk == 0xFFFF || totalEntries == 0xFFFF ||
+                centralSize == 0xFFFFFFFFL || centralOffset == 0xFFFFFFFFL
+            if (!placeholder) {
+                if (entriesOnDisk != totalEntries ||
+                    centralOffset + centralSize != eocdOffset) {
+                    malformed()
+                }
+            } else {
+                // ZIP64 placeholders require the locator + record right
+                // before the EOCD, with a central directory that ends
+                // where the ZIP64 record begins.
+                if (eocdOffset < 20) malformed()
+                val locator = ByteArray(20)
+                file.seek(eocdOffset - 20)
+                file.readFully(locator)
+                if (!locator.copyOf(4).contentEquals(zip64Locator)) malformed()
+                val recordOffset = u64(locator, 8)
+                if (recordOffset < 0 || recordOffset + 56 > eocdOffset - 20) malformed()
+                val record = ByteArray(56)
+                file.seek(recordOffset)
+                file.readFully(record)
+                if (!record.copyOf(4).contentEquals(zip64End)) malformed()
+                if (u64(record, 24) != u64(record, 32) ||
+                    u64(record, 48) + u64(record, 40) != recordOffset) {
+                    malformed()
+                }
+            }
+            return false
+        }
+    }
+
+    /**
+     * A name for [name] that is not in [used] yet, renaming duplicates
+     * ("a.txt" -> "a (2).txt", "dir/" -> "dir (2)/") instead of letting
+     * ZipOutputStream throw on the second entry and losing the archive.
+     * Both copies are preserved; only the later name changes.
+     */
+    private fun uniqueZipEntryName(name: String, used: MutableSet<String>): String {
+        if (used.add(name)) return name
+        val directory = name.endsWith("/")
+        val base = if (directory) name.dropLast(1) else name
+        val extension = entryExtension(base)
+        val stem = if (extension.isEmpty()) base
+            else base.dropLast(extension.length + 1)
+        val suffix = if (extension.isEmpty()) "" else ".$extension"
+        var counter = 2
+        while (true) {
+            val candidate = "$stem ($counter)$suffix" + if (directory) "/" else ""
+            if (used.add(candidate)) return candidate
+            counter++
         }
     }
 
@@ -587,6 +930,7 @@ internal object BugreportArchive {
                         destination.outputStream().buffered().use { rawOutput ->
                             ZipOutputStream(rawOutput).use { out ->
                                 var entryCount = 0
+                                val usedNames = mutableSetOf<String>()
                                 var entry = zip.nextEntry
                                 while (entry != null) {
                                     // Count every entry, directories included,
@@ -595,14 +939,16 @@ internal object BugreportArchive {
                                     entryCount++
                                     if (entry.isDirectory) {
                                         drainEntry(zip, budget, entry.size)
-                                        out.putNextEntry(ZipEntry(entry.name))
+                                        out.putNextEntry(
+                                            ZipEntry(uniqueZipEntryName(entry.name, usedNames)))
                                         out.closeEntry()
                                     } else {
                                         val spooled = sanitizeEntry(
                                             entry.name, zip, directory, redact, depth,
                                             budget, entry.size)
                                         try {
-                                            out.putNextEntry(ZipEntry(entry.name))
+                                            out.putNextEntry(
+                                                ZipEntry(uniqueZipEntryName(entry.name, usedNames)))
                                             spooled.inputStream().use { it.copyTo(out) }
                                             out.closeEntry()
                                         } finally { spooled.delete() }

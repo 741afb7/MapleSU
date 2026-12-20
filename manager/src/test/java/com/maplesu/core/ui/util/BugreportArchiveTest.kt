@@ -1,6 +1,8 @@
 package com.maplesu.core.ui.util
 
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
+import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -9,6 +11,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.zip.GZIPInputStream
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import java.nio.file.Files
 import java.nio.file.attribute.BasicFileAttributes
 
@@ -239,6 +243,108 @@ class BugreportArchiveTest {
         }
     }
 
+
+    @Test fun labelledSecretsInsideNestedArchivesRedactUnlabelledRepeatsOutside() {
+        val directory = temporary.newFolder("nested-secret-report")
+        val token = "12abcdef34abcdef"
+        // The labelled credential exists only inside the nested archive;
+        // the top-level process list repeats it unlabelled.
+        File(directory, "nested.zip").outputStream().use { raw ->
+            ZipOutputStream(raw).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("inner.log"))
+                zip.write("suToken=$token\n".toByteArray())
+                zip.closeEntry()
+            }
+        }
+        File(directory, "a-process.txt").writeText("app_process --credential $token\n")
+        val entries = unpack(BugreportArchive.pack(
+            directory, File(temporary.root, "nested-secret.tar.gz")))
+        assertFalse(entries.getValue("a-process.txt").toString(Charsets.UTF_8).contains(token))
+        val inner = unzip(entries.getValue("nested.zip"))
+        assertFalse(inner.getValue("inner.log").contains(token))
+    }
+
+    @Test fun pseudoEmptyZipsAreMarkedWhileGenuineEmptyZipsSurvive() {
+        val directory = temporary.newFolder("empty-zip-report")
+        // EOCD signature with a nonzero entry count but no central directory.
+        val lying = ByteArray(22)
+        lying[0] = 0x50; lying[1] = 0x4B; lying[2] = 0x05; lying[3] = 0x06
+        lying[8] = 1; lying[10] = 1
+        File(directory, "lying.zip").writeBytes(lying)
+        // Empty-archive signature, garbage, then a well-formed EOCD.
+        val padded = ByteArray(22) { 0x50 } + ByteArray(40) { 0x41 } + ByteArray(22)
+        padded[1] = 0x4B; padded[2] = 0x05; padded[3] = 0x06
+        val eocd = padded.size - 22
+        padded[eocd] = 0x50; padded[eocd + 1] = 0x4B
+        padded[eocd + 2] = 0x05; padded[eocd + 3] = 0x06
+        File(directory, "padded.zip").writeBytes(padded)
+        // EOCD whose comment length does not account for the trailing bytes.
+        val badComment = ByteArray(30)
+        badComment[0] = 0x50; badComment[1] = 0x4B
+        badComment[2] = 0x05; badComment[3] = 0x06
+        badComment[20] = 3
+        File(directory, "bad-comment.zip").writeBytes(badComment)
+        // Genuine empty archives, with and without a comment.
+        File(directory, "empty.zip").outputStream().use { ZipOutputStream(it).use { } }
+        File(directory, "commented.zip").outputStream().use { raw ->
+            ZipOutputStream(raw).use { it.setComment("nothing here") }
+        }
+        val entries = unpack(BugreportArchive.pack(
+            directory, File(temporary.root, "empty-zip.tar.gz")))
+        for (name in listOf("lying.zip", "padded.zip", "bad-comment.zip")) {
+            assertTrue(name, entries.getValue(name).toString(Charsets.UTF_8)
+                .contains("UNREADABLE_NESTED_ARCHIVE"))
+        }
+        assertEquals(emptyMap<String, String>(), unzip(entries.getValue("empty.zip")))
+        assertEquals(emptyMap<String, String>(), unzip(entries.getValue("commented.zip")))
+    }
+
+    @Test fun duplicateZipEntriesAreRenamedAndPreserved() {
+        val directory = temporary.newFolder("duplicate-zip-report")
+        File(directory, "dup.zip").outputStream().use { raw ->
+            ZipArchiveOutputStream(raw).use { zip ->
+                for ((name, text) in listOf(
+                    "a.txt" to "one", "a.txt" to "two", "a (2).txt" to "three",
+                    "dir/" to "", "dir/" to "", "dir/b.log" to "four")) {
+                    zip.putArchiveEntry(ZipArchiveEntry(name))
+                    zip.write(text.toByteArray())
+                    zip.closeArchiveEntry()
+                }
+            }
+        }
+        val entries = unpack(BugreportArchive.pack(
+            directory, File(temporary.root, "duplicate-zip.tar.gz")))
+        val inner = unzip(entries.getValue("dup.zip"))
+        assertEquals("one", inner["a.txt"])
+        assertEquals("two", inner["a (2).txt"])
+        assertEquals("three", inner["a (2) (2).txt"])
+        assertEquals("four", inner["dir/b.log"])
+        assertTrue(inner.keys.count { it.startsWith("dir") && it.endsWith("/") } == 2)
+    }
+
+    @Test fun deeplyNestedInstallerJsonIsMarkedNotCrashing() {
+        val directory = temporary.newFolder("deep-json-report")
+        File(directory, "installer-service-failure.json")
+            .writeText("[".repeat(100_000) + "]".repeat(100_000))
+        File(directory, "basic.txt").writeText("plain\n")
+        val entries = unpack(BugreportArchive.pack(
+            directory, File(temporary.root, "deep-json.tar.gz")))
+        assertTrue(entries.getValue("installer-service-failure.json")
+            .toString(Charsets.UTF_8)
+            .contains("INVALID_INSTALLER_SERVICE_FAILURE_JSON"))
+        assertEquals("plain\n", entries.getValue("basic.txt").toString(Charsets.UTF_8))
+    }
+
+    private fun unzip(bytes: ByteArray): Map<String, String> {
+        val entries = linkedMapOf<String, String>()
+        ZipInputStream(bytes.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entries[entry.name] = zip.readBytes().toString(Charsets.UTF_8)
+            }
+        }
+        return entries
+    }
 
     private fun unpack(report: File): Map<String, ByteArray> {
         val entries = linkedMapOf<String, ByteArray>()

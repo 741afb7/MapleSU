@@ -310,11 +310,13 @@ internal class HookSuEndpoint(
         private val closed = AtomicBoolean(false)
         private val exited = CountDownLatch(1)
         @Volatile private var exit: Int? = null
-        // True only when stopChild proved the child still alive after SIGKILL
-        // and the native reap grace: the session is logically closed (registry
-        // slot released, result published) but termination was not observed.
-        // Absence of the flag is not a confirmation claim -- the native kill
-        // path reaps internally and does not report its outcome here.
+        // True only when stopChild observed the native SIGKILL path burn
+        // its whole reap grace, i.e. the child was still alive when the
+        // native owned reaper took over: the session is logically closed
+        // (registry slot released, result published) but termination was
+        // not observed. Absence of the flag is not a confirmation claim --
+        // the native kill path reaps internally and does not report its
+        // outcome here.
         @Volatile private var terminationUnconfirmed = false
         @Volatile private var registryId: String? = null
         @Volatile private var linked = false
@@ -347,8 +349,11 @@ internal class HookSuEndpoint(
                                 stopChild(NativeSu.EXIT_TIMEOUT)
                                 true
                             } else {
-                                // kill(SIGKILL) also waitpids. Keep every pid operation
-                                // and exit publication under this lock to prevent reuse.
+                                // kill(SIGKILL) also waitpids (and may hand the
+                                // pid to the native reaper). Keep every pid
+                                // operation and exit publication under this
+                                // lock, and never waitpid after that hand-off,
+                                // so the pid cannot be reused under a waiter.
                                 val wait = TimeUnit.NANOSECONDS.toMillis(remaining)
                                     .coerceIn(1, REAP_POLL_MILLIS.toLong()).toInt()
                                 val observed = runner.reap(pid, wait)
@@ -377,18 +382,27 @@ internal class HookSuEndpoint(
                 observed == NativeSu.REAP_RUNNING -> {
                     // kill(SIGKILL) reaps with a bounded grace and hands a
                     // still-running child to the native owned reaper, so
-                    // cleanup keeps an owner either way. Probe once,
-                    // non-blocking, to tell a confirmed termination from a
-                    // merely logical close: REAP_RUNNING here proves the
-                    // child outlived the grace (uninterruptible sleep, or a
-                    // kill the kernel refused). The probe cannot steal the
-                    // exit from the reaper in a harmful way -- whichever
-                    // waitpid collects it, the other sees ECHILD, and no
-                    // signal is ever sent after publishExit.
-                    runCatching { runner.kill(pid, SIGKILL) }
-                    val afterKill = runCatching { runner.reap(pid, 0) }
-                        .getOrDefault(NativeSu.REAP_ERROR)
-                    unconfirmed = afterKill == NativeSu.REAP_RUNNING
+                    // from here that reaper is the sole waitpid owner of
+                    // this pid. This side must never waitpid it again: a
+                    // consuming probe could reap the child first, after
+                    // which the pid can be reused -- and the reaper's
+                    // pending waitpid (or a later probe) would then wait
+                    // on, and steal the exit of, an unrelated new child
+                    // that happens to reuse the number. The reap above is
+                    // safe only because no reaper exists yet and the
+                    // monitor holds this same lock.
+                    // Termination is therefore judged without probing:
+                    // the native call returns early only when the child
+                    // was reaped (or already gone) inside the grace, so
+                    // a call that burns (nearly) the whole grace means
+                    // the child outlived it and was handed to the reaper.
+                    // Scheduling delay can only inflate the measurement,
+                    // i.e. err towards "unconfirmed", never towards a
+                    // false confirmation.
+                    val killStartedAt = elapsedNanos()
+                    val killFailed = runCatching { runner.kill(pid, SIGKILL) }.isFailure
+                    unconfirmed = killFailed || elapsedNanos() - killStartedAt >=
+                        TimeUnit.MILLISECONDS.toNanos(NATIVE_REAP_GRACE_MILLIS)
                     failureCode
                 }
                 else -> NativeSu.EXIT_EXEC_FAILED
@@ -511,6 +525,13 @@ internal class HookSuEndpoint(
         private const val GLOBAL_SESSION_LIMIT = 4
         private const val PER_UID_SESSION_LIMIT = 2
         private const val REAP_POLL_MILLIS = 100
+
+        /**
+         * Threshold just under the native SIGKILL reap grace
+         * (MSU_REAP_GRACE_MS in maplesu_su.c): a kill call lasting this
+         * long means the child outlived the grace. Keep the two in sync.
+         */
+        private const val NATIVE_REAP_GRACE_MILLIS = 1_500L
 
         /** Signals the restricted ABI allows (same set as `NativeSuBinder`). */
         private val ALLOWED_SIGNALS = setOf(
