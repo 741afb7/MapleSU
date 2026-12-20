@@ -122,25 +122,75 @@ static int msu_reap_bounded(pid_t child, int *status, int64_t timeout_ms) {
  * reused until it is) without ever blocking the JNI caller. The thread waits
  * on exactly one pid, so it cannot steal another session's child. A child
  * that never dies (uninterruptible sleep, or a root child kill() could not
- * reach) costs one parked thread per incident, which is the bounded price of
- * owning the cleanup; the foreground path stays bounded either way. If the
- * thread cannot be created the child is left as before -- strictly better
- * than hanging the caller.
+ * reach) costs one parked thread per incident; the foreground path stays
+ * bounded either way. If the thread cannot be created the child is left as
+ * before -- strictly better than hanging the caller.
+ *
+ * Parked reapers are counted, and the count is admission state, not just
+ * bookkeeping: HookSuEndpoint releases a session's registry slot on logical
+ * close even when termination is unconfirmed, so without this the session
+ * limits would not bound how many deferred waiters (and still-running
+ * privileged children) accumulate across repeated incidents. Only this
+ * layer can count them exactly -- the reaper thread is the sole waitpid
+ * owner of its pid, so it is also the only place that learns the child
+ * exited; the Kotlin side must never waitpid the pid again (reuse hazard)
+ * and therefore cannot decrement a counter of its own. startStreaming
+ * refuses new sessions with the existing START_LIMIT result while the
+ * deferred count is at the cap. The cap mirrors HookSuEndpoint's
+ * GLOBAL_SESSION_LIMIT: deferred waiters may not exceed the global session
+ * budget itself. Keep the two in sync. Children already in flight when the
+ * cap is reached can still hand off, so the count can overshoot by at most
+ * the number of concurrently admitted/streaming children, which the
+ * registry and the stream table already bound. Deferred children from the
+ * one-shot and control paths count toward the cap too (they are the same
+ * native work), but those manager-internal entries are not themselves
+ * gated: refusing them would need new result semantics, and their callers
+ * are synchronous and concurrency-bound.
  */
+#define MSU_MAX_DEFERRED_REAPERS 4
+
+static pthread_mutex_t msu_reapers_lock = PTHREAD_MUTEX_INITIALIZER;
+static int msu_deferred_reapers = 0;
+
+static void msu_reaper_count_add(int delta) {
+    pthread_mutex_lock(&msu_reapers_lock);
+    msu_deferred_reapers += delta;
+    pthread_mutex_unlock(&msu_reapers_lock);
+}
+
+static int msu_deferred_reapers_at_cap(void) {
+    int at_cap;
+    pthread_mutex_lock(&msu_reapers_lock);
+    at_cap = msu_deferred_reapers >= MSU_MAX_DEFERRED_REAPERS;
+    pthread_mutex_unlock(&msu_reapers_lock);
+    return at_cap;
+}
+
 static void *msu_reaper_main(void *arg) {
     pid_t child = (pid_t)(intptr_t)arg;
     int status;
     while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
     }
+    /* Exit collected (or no longer ours): the deferred slot is free again. */
+    msu_reaper_count_add(-1);
     return NULL;
 }
 
 static void msu_hand_to_reaper(pid_t child) {
     pthread_t thread;
     pthread_attr_t attr;
-    if (pthread_attr_init(&attr) != 0) return;
+    /* Count before creating so a concurrent admission check never sees a
+     * waiter that exists but is not yet accounted; uncount on failure,
+     * when no waiter is retained. */
+    msu_reaper_count_add(1);
+    if (pthread_attr_init(&attr) != 0) {
+        msu_reaper_count_add(-1);
+        return;
+    }
     (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    (void)pthread_create(&thread, &attr, msu_reaper_main, (void *)(intptr_t)child);
+    if (pthread_create(&thread, &attr, msu_reaper_main, (void *)(intptr_t)child) != 0) {
+        msu_reaper_count_add(-1);
+    }
     (void)pthread_attr_destroy(&attr);
 }
 
@@ -787,7 +837,9 @@ static void msu_stream_child(jlong token, char **argv, int in_fd, int out_fd, in
  * startStreaming: fork a child that is blocked on the control pipe and return its pid.
  *
  * Returns the pid (>0) or a negative transport error: -1 argv/JVM, -2 zero token,
- * -3 fork/pipe, -4 too many live children. Nothing is executed on any error path.
+ * -3 fork/pipe, -4 too many live children (stream table full, or the deferred
+ * reaper count at its cap -- see MSU_MAX_DEFERRED_REAPERS). Nothing is executed
+ * on any error path.
  */
 JNIEXPORT jlong JNICALL
 Java_dev_maplesu_manager_runtime_NativeSu_startStreaming(JNIEnv *env, jobject thiz, jlong token,
@@ -808,6 +860,10 @@ Java_dev_maplesu_manager_runtime_NativeSu_startStreaming(JNIEnv *env, jobject th
 
     if (token == 0) return -2;
     if (argv_array == NULL) return -1;
+    /* Deferred waiters count against admission: while the cap is reached,
+     * refuse before forking anything. The Kotlin side already maps -4 to
+     * SU_SESSION_LIMIT, so no new result semantics reach the client. */
+    if (msu_deferred_reapers_at_cap()) return -4;
     argc = (*env)->GetArrayLength(env, argv_array);
     if (argc <= 0) return -1;
     argv = (char **)calloc((size_t)argc + 1, sizeof(char *));

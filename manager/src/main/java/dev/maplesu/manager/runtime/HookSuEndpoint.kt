@@ -420,6 +420,14 @@ internal class HookSuEndpoint(
             // indefinitely, while the native owned reaper already retains
             // cleanup ownership of the pid. The audit/result marking below
             // is what distinguishes this logical close from an observed exit.
+            // Releasing the slot does not make the deferred waiter free:
+            // the native layer counts parked reapers (it is the sole
+            // waitpid owner, so only it learns when the child exits) and
+            // startStreaming refuses new sessions with SU_SESSION_LIMIT
+            // while that count is at its cap, so repeated unconfirmed
+            // closes cannot accumulate native work outside the session
+            // limits. This side cannot keep that count itself: it must
+            // never waitpid the pid again once the reaper owns it.
             registryId?.let { registry.release(it) }
             exited.countDown()
             audit(
@@ -522,6 +530,8 @@ internal class HookSuEndpoint(
         /** Audit reason for a logical close with unobserved termination. */
         const val TERMINATION_UNCONFIRMED = "TERMINATION_UNCONFIRMED"
         private const val MAX_FRAME = 140_000
+        // Mirrored by MSU_MAX_DEFERRED_REAPERS in maplesu_su.c, which caps
+        // parked native reapers at this same budget. Keep the two in sync.
         private const val GLOBAL_SESSION_LIMIT = 4
         private const val PER_UID_SESSION_LIMIT = 2
         private const val REAP_POLL_MILLIS = 100

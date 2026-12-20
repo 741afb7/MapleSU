@@ -301,18 +301,30 @@ class DownloadService : Service() {
                 )
             } finally {
                 // Release this attempt's claim on its result location and
-                // delete a disowned file only when no retry still claims
+                // delete disowned files only when no retry still claims
                 // that location and no completed record references it: a
                 // retry publishing to the same registry path must not have
                 // its verified file deleted by this attempt's cleanup,
-                // whether it has completed yet or is still in flight.
-                val mayDelete = claimedResultKey?.let {
-                    DownloadManager.releaseResultClaim(id, it)
-                } ?: DownloadManager.downloads.value.values.none {
-                    it.status == DownloadManager.Status.COMPLETED &&
-                        it.resultUri == pendingUri
+                // whether it has completed yet or is still in flight. If
+                // another claim still protects the location, release
+                // retains this attempt's pendingUri as a deferred
+                // deletion instead of dropping it, and the final
+                // claimant's release returns it here -- even if that
+                // attempt failed before publishing anything itself.
+                val disownedUri = pendingUri
+                val urisToDelete = claimedResultKey?.let {
+                    DownloadManager.releaseResultClaim(id, it, disownedUri)
+                } ?: if (disownedUri != null &&
+                    DownloadManager.downloads.value.values.none {
+                        it.status == DownloadManager.Status.COMPLETED &&
+                            it.resultUri == disownedUri
+                    }
+                ) {
+                    listOf(disownedUri)
+                } else {
+                    emptyList()
                 }
-                if (mayDelete) pendingUri?.let { deleteDownload(it) }
+                urisToDelete.forEach { deleteDownload(it) }
             }
         }
         activeJobs[id] = job

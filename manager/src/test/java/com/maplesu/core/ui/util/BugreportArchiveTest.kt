@@ -284,10 +284,17 @@ class BugreportArchiveTest {
         badComment[2] = 0x05; badComment[3] = 0x06
         badComment[20] = 3
         File(directory, "bad-comment.zip").writeBytes(badComment)
-        // Genuine empty archives, with and without a comment.
+        // Genuine empty archives, with and without a comment. The last
+        // comment itself holds an EOF-compatible fake EOCD signature;
+        // the real EOCD before it is the one that must validate.
         File(directory, "empty.zip").outputStream().use { ZipOutputStream(it).use { } }
         File(directory, "commented.zip").outputStream().use { raw ->
             ZipOutputStream(raw).use { it.setComment("nothing here") }
+        }
+        File(directory, "fake-eocd-comment.zip").outputStream().use { raw ->
+            ZipOutputStream(raw).use {
+                it.setComment("PK\u0005\u0006" + "\u0000".repeat(18))
+            }
         }
         val entries = unpack(BugreportArchive.pack(
             directory, File(temporary.root, "empty-zip.tar.gz")))
@@ -295,8 +302,107 @@ class BugreportArchiveTest {
             assertTrue(name, entries.getValue(name).toString(Charsets.UTF_8)
                 .contains("UNREADABLE_NESTED_ARCHIVE"))
         }
-        assertEquals(emptyMap<String, String>(), unzip(entries.getValue("empty.zip")))
-        assertEquals(emptyMap<String, String>(), unzip(entries.getValue("commented.zip")))
+        // unzip alone cannot tell a genuine empty ZIP from the
+        // UNREADABLE_NESTED_ARCHIVE marker (both decode to no entries),
+        // so verify the bytes hold a valid empty ZIP record first.
+        for (name in listOf("empty.zip", "commented.zip", "fake-eocd-comment.zip")) {
+            assertValidEmptyZip(name, entries.getValue(name))
+            assertEquals(name, emptyMap<String, String>(), unzip(entries.getValue(name)))
+        }
+    }
+
+    @Test fun zipCommentContainingFakeEocdStillKeepsItsEntries() {
+        val directory = temporary.newFolder("fake-eocd-report")
+        val token = "12abcdef34abcdef"
+        File(directory, "commented.zip").outputStream().use { raw ->
+            ZipOutputStream(raw).use { zip ->
+                zip.setComment("PK\u0005\u0006" + "\u0000".repeat(18))
+                zip.putNextEntry(java.util.zip.ZipEntry("a.log"))
+                zip.write("suToken=$token\n".toByteArray())
+                zip.closeEntry()
+            }
+        }
+        val entries = unpack(BugreportArchive.pack(
+            directory, File(temporary.root, "fake-eocd.tar.gz")))
+        val inner = unzip(entries.getValue("commented.zip"))
+        assertTrue(inner.getValue("a.log").contains("<REDACTED-TOKEN>"))
+        assertFalse(inner.getValue("a.log").contains(token))
+    }
+
+    @Test fun malformedChildArchiveDoesNotStopSecretDiscoveryOfLaterSiblings() {
+        val directory = temporary.newFolder("bad-child-report")
+        val token = "12abcdef34abcdef"
+        // Invalid empty ZIP first, then the labelled credential, then
+        // its unlabelled repeat: discovery must reach the later entries
+        // even though the child is markered during packing.
+        val lying = ByteArray(22)
+        lying[0] = 0x50; lying[1] = 0x4B; lying[2] = 0x05; lying[3] = 0x06
+        lying[8] = 1; lying[10] = 1
+        File(directory, "outer.zip").outputStream().use { raw ->
+            ZipOutputStream(raw).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("bad.zip"))
+                zip.write(lying)
+                zip.closeEntry()
+                zip.putNextEntry(java.util.zip.ZipEntry("status.log"))
+                zip.write("suToken=$token\n".toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(java.util.zip.ZipEntry("argv.log"))
+                zip.write("app_process --credential $token\n".toByteArray())
+                zip.closeEntry()
+            }
+        }
+        val entries = unpack(BugreportArchive.pack(
+            directory, File(temporary.root, "bad-child.tar.gz")))
+        val inner = unzip(entries.getValue("outer.zip"))
+        assertTrue(inner.getValue("bad.zip").contains("UNREADABLE_NESTED_ARCHIVE"))
+        assertFalse(inner.getValue("status.log").contains(token))
+        assertFalse(inner.getValue("argv.log").contains(token))
+    }
+
+    @Test fun secretLabelledOnlyInDiscardedOverlongLineTailIsStillDiscovered() {
+        val directory = temporary.newFolder("overlong-tail-report")
+        val token = "12abcdef34abcdef"
+        val paddedToken = "34abcdef12abcdef"
+        File(directory, "nested.zip").outputStream().use { raw ->
+            ZipOutputStream(raw).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("inner.log"))
+                // Labelled only past the redacted-line cap (and past
+                // several discovery windows), plus a label separated
+                // from its value by a long whitespace run in the tail.
+                zip.write(("x".repeat(300_000) + " suToken=$token " +
+                    "y".repeat(20_000) + " suToken" + " ".repeat(5_000) +
+                    "= $paddedToken\n").toByteArray())
+                zip.closeEntry()
+            }
+        }
+        File(directory, "a-process.txt")
+            .writeText("app_process --credential $token $paddedToken\n")
+        val entries = unpack(BugreportArchive.pack(
+            directory, File(temporary.root, "overlong-tail.tar.gz")))
+        val process = entries.getValue("a-process.txt").toString(Charsets.UTF_8)
+        assertFalse(process.contains(token))
+        assertFalse(process.contains(paddedToken))
+        val inner = unzip(entries.getValue("nested.zip"))
+        assertTrue(inner.getValue("inner.log").contains("<REDACTED-OVERLONG-LINE>"))
+        assertFalse(inner.getValue("inner.log").contains(token))
+    }
+
+    @Test fun tooManyDiscoveredSecretsAbortsPackInsteadOfPublishing() {
+        val directory = temporary.newFolder("too-many-secrets-report")
+        File(directory, "nested.zip").outputStream().use { raw ->
+            ZipOutputStream(raw).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("inner.log"))
+                for (index in 0..8192) {
+                    zip.write("suToken=%016x\n".format(index).toByteArray())
+                }
+                zip.closeEntry()
+            }
+        }
+        val destination = File(temporary.root, "too-many-secrets.tar.gz")
+        assertThrows(IOException::class.java) {
+            BugreportArchive.pack(directory, destination)
+        }
+        assertFalse(destination.exists())
     }
 
     @Test fun duplicateZipEntriesAreRenamedAndPreserved() {
@@ -333,6 +439,27 @@ class BugreportArchiveTest {
             .toString(Charsets.UTF_8)
             .contains("INVALID_INSTALLER_SERVICE_FAILURE_JSON"))
         assertEquals("plain\n", entries.getValue("basic.txt").toString(Charsets.UTF_8))
+    }
+
+    /** Bytes are exactly one EOCD record (plus comment) declaring no entries. */
+    private fun assertValidEmptyZip(name: String, bytes: ByteArray) {
+        fun u16(offset: Int): Int =
+            (bytes[offset].toInt() and 0xFF) or
+                ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+        fun u32(offset: Int): Long =
+            u16(offset).toLong() or (u16(offset + 2).toLong() shl 16)
+        assertTrue(name, bytes.size >= 22)
+        assertEquals(name, 0x50, bytes[0].toInt() and 0xFF)
+        assertEquals(name, 0x4B, bytes[1].toInt() and 0xFF)
+        assertEquals(name, 0x05, bytes[2].toInt() and 0xFF)
+        assertEquals(name, 0x06, bytes[3].toInt() and 0xFF)
+        assertEquals(name, 0, u16(4)) // disk
+        assertEquals(name, 0, u16(6)) // central-directory disk
+        assertEquals(name, 0, u16(8)) // entries on this disk
+        assertEquals(name, 0, u16(10)) // total entries
+        assertEquals(name, 0L, u32(12)) // central-directory size
+        assertEquals(name, 0L, u32(16)) // central-directory offset
+        assertEquals(name, bytes.size, 22 + u16(20)) // comment accounts for the rest
     }
 
     private fun unzip(bytes: ByteArray): Map<String, String> {

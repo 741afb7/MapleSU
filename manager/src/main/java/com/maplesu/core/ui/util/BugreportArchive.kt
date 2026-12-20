@@ -174,11 +174,17 @@ internal object BugreportArchive {
         // cannot decompress anything the pack itself would not. An
         // archive the scan cannot read is replaced by a marker during
         // packing (fail closed), so its contents never ship either way.
+        // The one failure that must not be swallowed is the discovery
+        // limit: sanitization has no equivalent cap, so publishing with
+        // the partial redactor would ship unlabelled repeats of every
+        // secret past the limit. That aborts the pack instead.
         files.filter { isArchive(it.name) }.forEach { file ->
             try {
                 collectArchiveSecrets(
                     file, file.name, depth = 0, destination.parentFile,
                     ArchiveBudget(), secrets)
+            } catch (error: SecretDiscoveryLimitException) {
+                throw error
             } catch (_: Exception) {
                 // Sanitizing below markers the unreadable archive.
             } catch (_: StackOverflowError) {
@@ -223,9 +229,22 @@ internal object BugreportArchive {
 
     // Upper bound on discovered secrets: each becomes a compiled regex in
     // the redactor, so an archive full of labelled values must not turn
-    // collection into unbounded memory/CPU. Past the cap the scan stops;
-    // labelled occurrences are still redacted by pattern during packing.
+    // collection into unbounded memory/CPU. Past the cap discovery fails
+    // and pack publishes nothing: sanitization enforces no equivalent
+    // limit, so a partial redactor would leave unlabelled repeats of the
+    // undiscovered secrets in the exported report.
     private const val MAX_COLLECTED_SECRETS = 8192
+
+    /** Discovery hit [MAX_COLLECTED_SECRETS]; never swallowed by a scan. */
+    private class SecretDiscoveryLimitException :
+        IOException("BUGREPORT_TOO_MANY_SECRETS")
+
+    // Discovery window for the tail of an overlong line, and the suffix
+    // kept as overlap when the window slides. A labelled match is at most
+    // ~150 chars once whitespace runs are collapsed (see below), so the
+    // overlap cannot split a label from its value.
+    private const val SECRET_SCAN_WINDOW_CHARS = 8192
+    private const val SECRET_SCAN_OVERLAP_CHARS = 1024
 
     /** Collect labelled secrets from one text stream, line by bounded line. */
     private fun collectSecretsFromStream(input: InputStream, secrets: MutableSet<String>) {
@@ -236,13 +255,31 @@ internal object BugreportArchive {
         val reader = InputStreamReader(input, Charsets.UTF_8).buffered()
         val buffer = CharArray(8192)
         val line = StringBuilder()
-        var overlong = false
-        fun flushLine() {
+        var scanningTail = false
+        fun collect(text: String) {
+            collectSecrets(text, secrets)
             if (secrets.size > MAX_COLLECTED_SECRETS) {
-                throw IOException("BUGREPORT_TOO_MANY_SECRETS")
+                throw SecretDiscoveryLimitException()
             }
-            collectSecrets(line.toString(), secrets)
+        }
+        fun flushLine() {
+            collect(line.toString())
             line.setLength(0)
+            scanningTail = false
+        }
+        // Whitespace runs collapse to one space for discovery only. The
+        // labelled patterns allow \s* around ':'/'=', so collapsing can
+        // never hide a value; it bounds the label-to-value distance so a
+        // sliding window's overlap always covers a whole match, however
+        // much padding separates them. (It may over-collect, e.g.
+        // "root  key=...", which only redacts more.)
+        fun appendDiscoveryChar(char: Char) {
+            val whitespace = char == ' ' || char == '\t' || char == '\r' ||
+                char == '\u000B' || char == '\u000C'
+            if (whitespace && line.isNotEmpty() && line[line.length - 1] == ' ') {
+                return
+            }
+            line.append(if (whitespace) ' ' else char)
         }
         while (true) {
             val count = reader.read(buffer)
@@ -250,19 +287,33 @@ internal object BugreportArchive {
             for (index in 0 until count) {
                 val char = buffer[index]
                 when {
-                    overlong -> if (char == '\n') overlong = false
                     char == '\n' -> flushLine()
-                    line.length >= MAX_REDACTED_LINE_CHARS -> {
-                        // Collect from the bounded prefix, then discard
-                        // the rest of the line as it streams.
-                        flushLine()
-                        overlong = true
+                    scanningTail -> {
+                        // The output line is replaced whole by a marker
+                        // (redactStream), but discovery must still scan
+                        // the discarded tail: a credential labelled only
+                        // there can repeat unlabelled on a short line
+                        // elsewhere. Slide a bounded window over it.
+                        appendDiscoveryChar(char)
+                        if (line.length >= SECRET_SCAN_WINDOW_CHARS) {
+                            collect(line.toString())
+                            line.delete(0, line.length - SECRET_SCAN_OVERLAP_CHARS)
+                        }
                     }
-                    else -> line.append(char)
+                    line.length >= MAX_REDACTED_LINE_CHARS -> {
+                        collect(line.toString())
+                        // Seed the tail window with the prefix suffix so
+                        // a label at the end of the prefix still pairs
+                        // with a value in the tail.
+                        line.delete(0, line.length - SECRET_SCAN_OVERLAP_CHARS)
+                        scanningTail = true
+                        appendDiscoveryChar(char)
+                    }
+                    else -> appendDiscoveryChar(char)
                 }
             }
         }
-        if (!overlong && line.isNotEmpty()) flushLine()
+        if (line.isNotEmpty()) flushLine()
     }
 
     /** Spool one counted entry stream to a temp file for rescanning. */
@@ -303,6 +354,14 @@ internal object BugreportArchive {
                 val raw = spoolForScan(input, directory, budget, expectedSize)
                 try {
                     collectArchiveSecrets(raw, name, depth + 1, directory, budget, secrets)
+                } catch (error: SecretDiscoveryLimitException) {
+                    throw error
+                } catch (_: Exception) {
+                    // Mirror the sanitizer: an unreadable child archive
+                    // is markered there and its siblings still ship, so
+                    // discovery must likewise continue with later
+                    // siblings instead of aborting the whole scan and
+                    // leaving their labelled secrets undiscovered.
                 } finally { raw.delete() }
             }
             isArchive(name) -> drainEntry(input, budget, expectedSize)
@@ -327,8 +386,10 @@ internal object BugreportArchive {
 
     /**
      * Read-only twin of sanitizeArchive for secret discovery: same entry
-     * types, same depth cap, same shared budget. Anything unreadable
-     * throws and is markered by the sanitizer during packing.
+     * types, same depth cap, same shared budget. An unreadable nested
+     * child is isolated by the caller (the sanitizer markers it and keeps
+     * its siblings); failures of this archive itself throw and are
+     * markered by the sanitizer during packing.
      */
     private fun collectArchiveSecrets(
         source: File,
@@ -395,8 +456,16 @@ internal object BugreportArchive {
                     }
                     val innerExtension = entryExtension(innerName)
                     when {
-                        isArchive(innerName) && depth < 2 -> collectArchiveSecrets(
-                            decompressed, innerName, depth + 1, directory, budget, secrets)
+                        isArchive(innerName) && depth < 2 -> try {
+                            collectArchiveSecrets(
+                                decompressed, innerName, depth + 1, directory, budget, secrets)
+                        } catch (error: SecretDiscoveryLimitException) {
+                            throw error
+                        } catch (_: Exception) {
+                            // As in collectEntrySecrets: the sanitizer
+                            // markers this inner archive and keeps its
+                            // siblings, so discovery continues too.
+                        }
                         isArchive(innerName) -> Unit // too deep: markered when packing
                         innerExtension in textExtensions || isTextLike(decompressed) ->
                             decompressed.inputStream().use {
@@ -767,98 +836,107 @@ internal object BugreportArchive {
             file.readFully(tail)
             // The EOCD must end exactly at EOF: its comment length has to
             // account for every byte after the fixed 22-byte record. A
-            // signature inside the comment cannot satisfy this unless it
-            // is itself a well-formed EOCD.
-            var eocdIndex = -1
+            // comment can itself contain an EOF-compatible signature
+            // (e.g. PK\x05\x06 followed by 18 NUL bytes), so a candidate
+            // is only accepted once its directory fields validate;
+            // otherwise the search continues to earlier candidates and
+            // the archive is malformed only when none validates. Returns
+            // true for a structurally valid empty archive, false for a
+            // valid non-empty one, null for an invalid candidate.
+            fun validateCandidate(eocdIndex: Int): Boolean? {
+                val eocdOffset = source.length() - tailSize + eocdIndex
+                val disk = u16(tail, eocdIndex + 4)
+                val centralDisk = u16(tail, eocdIndex + 6)
+                val entriesOnDisk = u16(tail, eocdIndex + 8)
+                val totalEntries = u16(tail, eocdIndex + 10)
+                val centralSize = u32(tail, eocdIndex + 12)
+                val centralOffset = u32(tail, eocdIndex + 16)
+                if (empty) {
+                    // A genuine empty archive is just the EOCD (plus
+                    // comment): no entries, no central directory,
+                    // nothing before it.
+                    if (eocdOffset != 0L || disk != 0 || centralDisk != 0 ||
+                        entriesOnDisk != 0 || totalEntries != 0 ||
+                        centralSize != 0L || centralOffset != 0L) {
+                        return null
+                    }
+                    return true
+                }
+                if (zip64) {
+                    // Empty ZIP64: ZIP64 EOCD record + locator + EOCD,
+                    // with zero entries in the record and
+                    // zero-or-placeholder fields in the EOCD.
+                    if (source.length() < 56 + 20 + 22) return null
+                    val record = ByteArray(56)
+                    file.seek(0)
+                    file.readFully(record)
+                    val recordSize = u64(record, 4)
+                    if (recordSize < 44) return null
+                    val locatorOffset = 12 + recordSize
+                    if (locatorOffset + 20 != eocdOffset) return null
+                    val locator = ByteArray(20)
+                    file.seek(locatorOffset)
+                    file.readFully(locator)
+                    if (!locator.copyOf(4).contentEquals(zip64Locator)) return null
+                    if (u32(record, 16) != 0L || u32(record, 20) != 0L ||
+                        u64(record, 24) != 0L || u64(record, 32) != 0L ||
+                        u64(record, 40) != 0L) {
+                        return null
+                    }
+                    if (disk != 0 || centralDisk != 0 ||
+                        (entriesOnDisk != 0 && entriesOnDisk != 0xFFFF) ||
+                        (totalEntries != 0 && totalEntries != 0xFFFF) ||
+                        (centralSize != 0L && centralSize != 0xFFFFFFFFL) ||
+                        (centralOffset != 0L && centralOffset != 0xFFFFFFFFL)) {
+                        return null
+                    }
+                    return true
+                }
+                // Local-header archive. Spanned/multi-disk archives
+                // cannot be read by ZipInputStream and are rejected
+                // rather than repacked as whatever subset happens to be
+                // in this file.
+                if (disk != 0 || centralDisk != 0) return null
+                val placeholder = entriesOnDisk == 0xFFFF || totalEntries == 0xFFFF ||
+                    centralSize == 0xFFFFFFFFL || centralOffset == 0xFFFFFFFFL
+                if (!placeholder) {
+                    if (entriesOnDisk != totalEntries ||
+                        centralOffset + centralSize != eocdOffset) {
+                        return null
+                    }
+                } else {
+                    // ZIP64 placeholders require the locator + record
+                    // right before the EOCD, with a central directory
+                    // that ends where the ZIP64 record begins.
+                    if (eocdOffset < 20) return null
+                    val locator = ByteArray(20)
+                    file.seek(eocdOffset - 20)
+                    file.readFully(locator)
+                    if (!locator.copyOf(4).contentEquals(zip64Locator)) return null
+                    val recordOffset = u64(locator, 8)
+                    if (recordOffset < 0 || recordOffset + 56 > eocdOffset - 20) {
+                        return null
+                    }
+                    val record = ByteArray(56)
+                    file.seek(recordOffset)
+                    file.readFully(record)
+                    if (!record.copyOf(4).contentEquals(zip64End)) return null
+                    if (u64(record, 24) != u64(record, 32) ||
+                        u64(record, 48) + u64(record, 40) != recordOffset) {
+                        return null
+                    }
+                }
+                return false
+            }
             for (index in tail.size - 22 downTo 0) {
                 if (tail[index] == emptyArchive[0] && tail[index + 1] == emptyArchive[1] &&
                     tail[index + 2] == emptyArchive[2] &&
                     tail[index + 3] == emptyArchive[3] &&
                     index + 22 + u16(tail, index + 20) == tail.size) {
-                    eocdIndex = index
-                    break
+                    validateCandidate(index)?.let { return it }
                 }
             }
-            if (eocdIndex < 0) malformed()
-            val eocdOffset = source.length() - tailSize + eocdIndex
-            val disk = u16(tail, eocdIndex + 4)
-            val centralDisk = u16(tail, eocdIndex + 6)
-            val entriesOnDisk = u16(tail, eocdIndex + 8)
-            val totalEntries = u16(tail, eocdIndex + 10)
-            val centralSize = u32(tail, eocdIndex + 12)
-            val centralOffset = u32(tail, eocdIndex + 16)
-            if (empty) {
-                // A genuine empty archive is just the EOCD (plus comment):
-                // no entries, no central directory, nothing before it.
-                if (eocdOffset != 0L || disk != 0 || centralDisk != 0 ||
-                    entriesOnDisk != 0 || totalEntries != 0 ||
-                    centralSize != 0L || centralOffset != 0L) {
-                    malformed()
-                }
-                return true
-            }
-            if (zip64) {
-                // Empty ZIP64: ZIP64 EOCD record + locator + EOCD, with
-                // zero entries in the record and zero-or-placeholder
-                // fields in the EOCD.
-                if (source.length() < 56 + 20 + 22) malformed()
-                val record = ByteArray(56)
-                file.seek(0)
-                file.readFully(record)
-                val recordSize = u64(record, 4)
-                if (recordSize < 44) malformed()
-                val locatorOffset = 12 + recordSize
-                if (locatorOffset + 20 != eocdOffset) malformed()
-                val locator = ByteArray(20)
-                file.seek(locatorOffset)
-                file.readFully(locator)
-                if (!locator.copyOf(4).contentEquals(zip64Locator)) malformed()
-                if (u32(record, 16) != 0L || u32(record, 20) != 0L ||
-                    u64(record, 24) != 0L || u64(record, 32) != 0L ||
-                    u64(record, 40) != 0L) {
-                    malformed()
-                }
-                if (disk != 0 || centralDisk != 0 ||
-                    (entriesOnDisk != 0 && entriesOnDisk != 0xFFFF) ||
-                    (totalEntries != 0 && totalEntries != 0xFFFF) ||
-                    (centralSize != 0L && centralSize != 0xFFFFFFFFL) ||
-                    (centralOffset != 0L && centralOffset != 0xFFFFFFFFL)) {
-                    malformed()
-                }
-                return true
-            }
-            // Local-header archive. Spanned/multi-disk archives cannot be
-            // read by ZipInputStream and are rejected rather than repacked
-            // as whatever subset happens to be in this file.
-            if (disk != 0 || centralDisk != 0) malformed()
-            val placeholder = entriesOnDisk == 0xFFFF || totalEntries == 0xFFFF ||
-                centralSize == 0xFFFFFFFFL || centralOffset == 0xFFFFFFFFL
-            if (!placeholder) {
-                if (entriesOnDisk != totalEntries ||
-                    centralOffset + centralSize != eocdOffset) {
-                    malformed()
-                }
-            } else {
-                // ZIP64 placeholders require the locator + record right
-                // before the EOCD, with a central directory that ends
-                // where the ZIP64 record begins.
-                if (eocdOffset < 20) malformed()
-                val locator = ByteArray(20)
-                file.seek(eocdOffset - 20)
-                file.readFully(locator)
-                if (!locator.copyOf(4).contentEquals(zip64Locator)) malformed()
-                val recordOffset = u64(locator, 8)
-                if (recordOffset < 0 || recordOffset + 56 > eocdOffset - 20) malformed()
-                val record = ByteArray(56)
-                file.seek(recordOffset)
-                file.readFully(record)
-                if (!record.copyOf(4).contentEquals(zip64End)) malformed()
-                if (u64(record, 24) != u64(record, 32) ||
-                    u64(record, 48) + u64(record, 40) != recordOffset) {
-                    malformed()
-                }
-            }
-            return false
+            malformed()
         }
     }
 
