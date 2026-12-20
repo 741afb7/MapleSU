@@ -1,0 +1,12 @@
+{
+  "parent": "d86773478ff5d13fb60096592835ccd5979d9ccb",
+  "inputs": [
+    {
+      "path": ".github/workflows/source.yml",
+      "size": 2484,
+      "sha256": "6366140180e33f4b2d044e8fac540142e4d3ba62186c0230563da1c8231b5cfc"
+    }
+  ],
+  "change": "Use allowed github.workspace job-env context; original R1 HTTP422 retained; no product script or SDK input changes",
+  "timeUtc": "2026-12-20T01:50:00.673526+00:00"
+}
