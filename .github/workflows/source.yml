@@ -481,6 +481,10 @@ jobs:
           python scripts/tests/test-module-permission-bits.py --shell /bin/mksh
       - name: Install native test dependencies
         run: python -m pip install -r requirements-native.txt
+      - name: Verify SDK final relink and provider trace boundaries
+        run: |
+          python runtime/maplesu-sdk/sdk/tests/test_build_delivery_boundary.py
+          python scripts/tests/test-provider-trace-boundaries.py
       - name: Verify UID sync allocation, authority and interruption boundaries
         if: runner.os == 'Linux'
         run: |
