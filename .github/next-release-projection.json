@@ -1,6 +1,6 @@
 {
-  "schema": "maplesu-next-release-source-projection/1",
-  "parent": "6df47b23081a6b15b876ea0c6380780c2dea6f54",
+  "schema": "maplesu-next-release-source-projection/2",
+  "parent": "b23b9f57262ac9a7f2a78f6d56aa2392663d95e5",
   "treeBase": "78383652497bdb8146627906a2b5f2fc0c2ec6f7",
   "sdkProducerRun": 50534240084,
   "sdkProducerSource": "5800ae9a9013812b2d47d0be36aceb22288d54d1",
@@ -82,6 +82,21 @@
       "sha256": "c39aa469aefec86083a08d6de9f7dded0f93fa1bea776ec28997f38bd17c5e04",
       "allOriginalTestCommandsPreserved": true,
       "newRegressionCommands": 2
+    },
+    {
+      "path": ".inputs/zygisk-next-sdk-r7/SDK-SOURCE-SELECTION.json",
+      "bytes": 922328,
+      "sha256": "61b5518c36e3bde8ceb56bebb72b458cc65bfc1a9452caf9f5498d8202204553",
+      "originalSdkInputRoles": [
+        "source_selection"
+      ],
+      "originalBytesRetained": true
+    },
+    {
+      "path": "docs/ARCHITECTURE.md",
+      "bytes": 27790,
+      "sha256": "8ec5e15054eb305c8ec0b41c5971007a772f9a32d6c8b3024bcfd7c72b250783",
+      "change": "One repository-map row for retained source selection"
     }
   ],
   "heldHistoricalPaths": [
@@ -118,7 +133,6 @@
     ".inputs/zygisk-next-sdk-r7/BUILD-PLAN.json",
     ".inputs/zygisk-next-sdk-r7/DELIVERY-CASE-INVENTORY.json",
     ".inputs/zygisk-next-sdk-r7/R4-NM-COMMAND-IDENTITY.json",
-    ".inputs/zygisk-next-sdk-r7/SDK-SOURCE-SELECTION.json",
     "diagnostics/zygisk-next/backend_dependency_trace.py",
     "diagnostics/zygisk-next/backend_dependency_trace_green.py",
     "diagnostics/zygisk-next/bundle_preflight.py",
@@ -186,5 +200,15 @@
   "nativeRuntimeProductionInputsStayPinnedR49": true,
   "mainUpdated": false,
   "published": false,
-  "timeUtc": "2026-12-20T02:36:29.266230+00:00"
+  "timeUtc": "2026-12-20T02:44:15.319309+00:00",
+  "sourceSelectionInputPreserved": true,
+  "previousProjectionFailure": {
+    "run": 50571427432,
+    "job": 156044040207,
+    "code": "ACTUAL_SDK_INPUT_HELD",
+    "path": ".inputs/zygisk-next-sdk-r7/SDK-SOURCE-SELECTION.json",
+    "roles": [
+      "source_selection"
+    ]
+  }
 }

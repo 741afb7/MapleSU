@@ -45,6 +45,7 @@ flowchart TD
 | `docs/` | Guides; start from [the index](README.md) | MapleSU |
 | `gradle/` | Version catalog, dependency verification metadata and the wrapper | n/a |
 | `.github/` | Workflows, issue templates and the pull-request template | MapleSU |
+| `.inputs/` | Digest-bound SDK source selections; complete producer commands and diagnostic inputs remain in the frozen build ancestry | MapleSU build records |
 | `maplesu-module-market/`, `maplesu-theme-market/`, `zygisk/` | Module and theme catalog workspaces and the Zygisk adapter: independent repositories with their own maintainer records | Catalog authors; see [Community repositories](#community-repositories) |
 | `.deps/` | Retained SELinux/libsepol source snapshot used by the policy-tool build | Pinned component source with its original notices |
 | `.analysis/`, `evidence/`, `work/` | Local research and candidate outputs, excluded from the source export | Development records; build inputs live in the retained source directories |
