@@ -502,6 +502,7 @@ internal object BugreportArchive {
                                     processed.outputStream().use { output ->
                                         input.copyTo(output)
                                     }
+                                }
                             // Extensionless or text-named binary content
                             // cannot be classified safely: explicit
                             // marker rather than altered or leaked bytes.
