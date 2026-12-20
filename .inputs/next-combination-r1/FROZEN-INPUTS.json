@@ -1,0 +1,35 @@
+{
+  "schema": "maplesu-next-combination-acceptance-source/1",
+  "parent": "2c6e5a433e10be5f2724b39130cb37b13cfe2a4c",
+  "packagingRun": 50566307092,
+  "packagingSource": "2c6e5a433e10be5f2724b39130cb37b13cfe2a4c",
+  "inputs": [
+    {
+      "path": ".github/retained-sdk-lineage.json",
+      "size": 207713,
+      "sha256": "733bdb6d0f8360d987a9c306cd588cb12a17b711f60824ca5f1903ee478a31ab"
+    },
+    {
+      "path": ".github/scripts/next_combination_acceptance.py",
+      "size": 6826,
+      "sha256": "3ada2ec8e1c6fad30513bd06f060a342879a44fc93b6f4722a8ff547af3b18f5"
+    },
+    {
+      "path": ".github/scripts/restore_next_native_assets.py",
+      "size": 4006,
+      "sha256": "4ea023b16f2c69e0755cb0e535bc1444be5fdb07d7c4f0eee952a2074e7da492"
+    },
+    {
+      "path": ".github/workflows/source.yml",
+      "size": 2472,
+      "sha256": "2c892b284c35456e32ce2482257cdfdc9956c6215122c33af40d7114a3813064"
+    },
+    {
+      "path": ".inputs/next-native-r48/NATIVE-PUBLICATION.json",
+      "size": 806,
+      "sha256": "9944142cedfb545095df227b8155bcba884194d22963700ea3a67961ea16f011"
+    }
+  ],
+  "scope": "New SDK combination; inherited r48 native bytes; unchanged final delivery/cleanup/acceptance scripts; no signing, device or publication",
+  "timeUtc": "2026-12-20T01:49:02.435951+00:00"
+}

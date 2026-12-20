@@ -1,4 +1,4 @@
-name: Package completed Next SDK with inherited native inputs
+name: Accept Next SDK and inherited native combination
 
 on:
   workflow_dispatch:
@@ -8,11 +8,13 @@ permissions:
   actions: read
 
 jobs:
-  package:
-    runs-on: windows-latest
-    timeout-minutes: 45
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
     env:
       GH_TOKEN: ${{ github.token }}
+      NATIVE_PUBLICATION_RUN: '50486848254'
+      GRADLE_USER_HOME: ${{ runner.temp }}/next-combination-host-dependencies
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -21,31 +23,42 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
-      - name: Prepare identical read-only SDK consumer tools
-        shell: pwsh
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare original final Carrier and QEMU dependencies
         run: |
-          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" 'ndk;26.1.10909125' 'cmake;3.22.1'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-system-arm
           python -m pip install -r requirements-native.txt
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Restore the successful producer closure and create the candidate package
-        run: python .github/scripts/next_sdk_package_job.py
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;37.0.0'
+          python tools/prepare_host_dependencies.py
+      - name: Restore exact packaged bytes and execute unchanged final gates
+        run: python .github/scripts/next_combination_acceptance.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: next-sdk-package-metadata-${{ github.sha }}
+          name: next-combination-receipts-${{ github.sha }}
           path: |
+            .build/next-combination-job/*.json
+            .build/next-combination-job/*.log
+            .build/next-combination-job/*.stderr
             .build/native-input-package/*.json
-            .build/next-sdk-package-job/*.json
-            .build/next-sdk-package-job/*.log
-            .build/next-sdk-package-job/*.stderr
+            .build/native-delivery-regression/*.json
+            .build/native-delivery-regression/*.log
+            .build/native-delivery-regression/flow/RESULT.json
+            .build/su-cleanup/*.json
+            .build/su-cleanup/*.log
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: success()
         with:
-          name: next-sdk-package-archives-${{ github.sha }}
-          path: .build/native-input-package/*.zip
+          name: next-combination-accepted-inputs-${{ github.sha }}
+          path: |
+            .build/native-input-package/MapleSU-5.2.1-manager-inputs-r49.zip
+            .build/native-input-package/MapleSU-5.2.1-manager-inputs-r49-ACCEPTED.json
           compression-level: 0
           if-no-files-found: error
           retention-days: 14

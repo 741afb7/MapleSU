@@ -1,665 +1,665 @@
 {
   "schema": "maplesu-retained-sdk-compile-lineage/1",
-  "baselineManifestSha256": "d74bb95f4e519a9f3a432519e94cf2e299f7a953513b186a415cfa4894af6e90",
+  "baselineManifestSha256": "98b47f4918f2871356b89b458162e92413718062d07fa950b4cb1b4e39c68102",
   "baselineReport": {
-    "path": ".build/sdk-closeout-r4/report/build-report.json",
-    "size": 33817013,
-    "sha256": "585b3757ab33e65fcca6c0eca3e5f1e8e41ca8ac8ae251863f6b0af233b93132"
+    "path": ".build/zygisk-next-sdk-r7/build/report/build-report.json",
+    "size": 33542701,
+    "sha256": "3fb1ae71c6f02416e765cbfce3d3e44052ce89bd6f245a9d148a871dbe30d1a5"
   },
   "archive": {
     "path": ".build/manager-inputs/sdk/lib/arm64-v8a/libkernel_module_kit_static.a",
-    "size": 24058562,
-    "sha256": "f4a3fffbea167096a279df2b6917217966e70cb054f103ba361a67c984d53d75"
+    "size": 24049090,
+    "sha256": "cc60e99989ec3ab78e1f70b82f090885824831f0626fec503d6518f7825cb8cc"
   },
-  "sdkBuildId": "maplesu-ultra-source-f4a3fffbea167096",
-  "helper": "f28a65ba60c49b173b7e8710b80a1835bc77ca5279b5c805753dd5d4d1fdb26c",
-  "backend": "bbb168d469674a2978dda6f5078101a871cb72880a2cf1ddf7103e58d967c0bc",
+  "sdkBuildId": "maplesu-ultra-source-cc60e99989ec3ab7",
+  "helper": "474102b8ca65510fa4efd550abd98e0398aea23a5945871abd360c0867a876ae",
+  "backend": "aa41e4fe28d638c16cd04e7442b8ad0808b9e0e705290b109bec5b756f0943f2",
   "translationUnits": 335,
   "compileDependencies": [
     {
-      "path": ".build/sdk-closeout-r4/assets-gen/autorun_bootstrap_file_data.h",
-      "size": 38500779,
-      "sha256": "509213e75b35c70ee10472489cec6ba931e573265b59c9fbb5bce5083f278547"
+      "path": ".build/zygisk-next-bundle-preflight/policy-bundles.cpp",
+      "size": 1352738,
+      "sha256": "77cc045dd1b992c6b5a1bd39e6af90fb0cf2343300b7da776d97bca08f86a128"
     },
     {
-      "path": ".build/sdk-closeout-r4/assets-gen/payload_assets.generated.h",
+      "path": ".build/zygisk-next-sdk-r7/build/assets-gen/autorun_bootstrap_file_data.h",
+      "size": 38506251,
+      "sha256": "313dbaff89ada60674d27b7368dab172fdeb6937d36684a04df65b44a3bb879d"
+    },
+    {
+      "path": ".build/zygisk-next-sdk-r7/build/assets-gen/payload_assets.generated.h",
       "size": 1025,
-      "sha256": "6bd0a81e50f2eca2136ad5d27f40faa440dea147b2e6970b1f9a34ca3c061fc7"
+      "sha256": "d836db33917c93468e93f033e4b2e40fc85ef8017c8b0ea7a9ef5938c59bac78"
     },
     {
-      "path": ".build/sdk-closeout-r4/assets-gen/payload_sizes.generated.h",
+      "path": ".build/zygisk-next-sdk-r7/build/assets-gen/payload_sizes.generated.h",
       "size": 903,
-      "sha256": "903b2afab0d88ab619c50047102c45fcddfa5ab043dab65e435c98479713c620"
+      "sha256": "130e22a18b1adb6d28776b4582e27f560fac2adef5af3b55ef7aeec0da66d38d"
     },
     {
-      "path": ".build/sdk-closeout-r4/assets-gen/resetprop_file_data.h",
+      "path": ".build/zygisk-next-sdk-r7/build/assets-gen/resetprop_file_data.h",
       "size": 1763984,
       "sha256": "d9534d5b16bbb8c1ed883b245854f23548a6985fd4d74c806dde386dd6152eb2"
     },
     {
-      "path": ".build/sdk-closeout-r4/assets-gen/su_data.h",
+      "path": ".build/zygisk-next-sdk-r7/build/assets-gen/su_data.h",
       "size": 1404038,
       "sha256": "8333b23cb8759d5d06d7eaa4bd7ebd19d3583e5bd1950cc0f1da2975f529bc9a"
     },
     {
-      "path": ".build/sdk-closeout-r4/assets-gen/webui_loader_data.h",
+      "path": ".build/zygisk-next-sdk-r7/build/assets-gen/webui_loader_data.h",
       "size": 5503526,
       "sha256": "f3b4c38bfcffd24ff18971954a6528eb8929476c7b77567513eebe9895a504f3"
     },
     {
-      "path": ".build/sdk-closeout-r4/backend/pairing/environment_backend_identity.h",
-      "size": 460,
-      "sha256": "0c3bbc177131aa28d9c2af67d3bcac815addf07770aa53deeca3dca779f6862f"
+      "path": ".build/zygisk-next-sdk-r7/build/backend/pairing/environment_backend_identity.h",
+      "size": 455,
+      "sha256": "00856d6e6d99ae240724e6786ff926931c0da250bd9458cee2a26bda321b3ece"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/aarch64_asm_arg.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/aarch64_asm_arg.h",
       "size": 2976,
       "sha256": "6efe126dc6330e7a3785d656cea7dab204d665cb07f473560c60fb5bcdcaa133"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/aarch64_asm_helper.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/aarch64_asm_helper.h",
       "size": 23871,
       "sha256": "d4d56017ce91c5b0ef75467ebde2dddd5f10137ed0d98321a37da469335d1018"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/aarch64_asm_idle_reg_pool.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/aarch64_asm_idle_reg_pool.h",
       "size": 4786,
       "sha256": "e077df49934426634c8174462b6c0ee0e6b763335091d03e72b06d4dad5b5a27"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/aarch64_asm_reg_protect_guard.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/aarch64_asm_reg_protect_guard.h",
       "size": 4513,
       "sha256": "6974e42b60bbbf6281be696e098d09af2d86f733c80f98c862ff3068dbf64065"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/aarch64_asm_stack_buf_guard.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/aarch64_asm_stack_buf_guard.h",
       "size": 3423,
       "sha256": "211156f5e3ec5345c2a445f2a0e1a6c82d1396f7848d79ec97925dda3c40cce6"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/aarch64_kernel_sym_call_helper.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/aarch64_kernel_sym_call_helper.h",
       "size": 14447,
       "sha256": "0a319e9548d9c0655179d0e4c8c9804da4f8c9096de59a768a9407c32369ff52"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_module_kit_umbrella.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_module_kit_umbrella.h",
       "size": 2202,
       "sha256": "745cff0abc5247fe91e80ee74b7f21c8e4c258800f6cf734bd7757fd8ebd7260"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/address_space.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/address_space.h",
       "size": 1069,
       "sha256": "a90f5918a8de0aca9c7cfb816a902e7dc1d58a98c079cd52259c12cd843f9db6"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/block_device.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/block_device.h",
       "size": 1135,
       "sha256": "d1830ac163ac182edd7463844315449cfcdc3240b10715742b9d5870cd8d9511"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/cred.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/cred.h",
       "size": 2441,
       "sha256": "051d0a5ffde76cf9e8ac3d2c61ba8bdd86fddec0a84c5eddcdb7814d91110124"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/dentry.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/dentry.h",
       "size": 2394,
       "sha256": "09503930c2d490584e95573f956116ef5cc1b1e71f460fb1faa1fc2266cb9243"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/fdtable.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/fdtable.h",
       "size": 628,
       "sha256": "c929d109bbe46ec9320230d1e55246e6286e80e3fc85555d8006f3b77d34d901"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/file.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/file.h",
       "size": 4114,
       "sha256": "6354daa6e8df40cf5cea451b5d9c44e7eb858d9c0ebe5851f96df6fcc956c095"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/file_operations.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/file_operations.h",
       "size": 5340,
       "sha256": "9759fc29020141f8a514caade8b4a6fcd68c37146b058e531ad136c25e887cea"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/file_struct.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/file_struct.h",
       "size": 1098,
       "sha256": "c551fb0b7398af1aa3ffaff1324017de0979a4ab6b592cd19da02c0178986a4b"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/gendisk.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/gendisk.h",
       "size": 1124,
       "sha256": "b27fc35a1be8d820a5034d461bd4b6930ccdbcf999a75b4414343733072f9167"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/inode.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/inode.h",
       "size": 7204,
       "sha256": "bc468b6c0cf20fa7f783b8ce64af801c855d3f47b4484789eb436f4e67f83439"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/inode_operations.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/inode_operations.h",
       "size": 4723,
       "sha256": "441fa88f0a4e254307ad13f19c3770b3bab485653b252a12dbfb2c6663b7ca87"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/kstat.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/kstat.h",
       "size": 604,
       "sha256": "e5b4e21ccebf85c811a6d2df8fc8c45eb59615e70b64fcf7eda7f0b10f3c08e9"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/miscdevice.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/miscdevice.h",
       "size": 781,
       "sha256": "764e85ef933d32794b553f7576bdfcff329e15ac2880ab2b5ddbe46b5a571473"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/mm_struct.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/mm_struct.h",
       "size": 4069,
       "sha256": "d0616f0e8360dd99a06304c22e1d76812026eb2d60f2586bd56c8daf7ab75c42"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/page.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/page.h",
       "size": 572,
       "sha256": "08a511ab07b0f041257147339a1b12b43b7fb2ca8ebc00041fab3e27bb3c128a"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/proc_ops.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/proc_ops.h",
       "size": 914,
       "sha256": "de704e9b002a159b7e41171a9d9153cb9d810e2ab578d8a722db56ab20e9765d"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/pte_fn_t.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/pte_fn_t.h",
       "size": 826,
       "sha256": "e2e4746ce2000945a5f9b684be7658da83b676b15c08261feff2f161d7d6971f"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/renamedata.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/renamedata.h",
       "size": 1173,
       "sha256": "6bafbcee95b8a0f12fe80d813fb62ca9119da5f1763c637600199f61e295c81d"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/seq_file.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/seq_file.h",
       "size": 1451,
       "sha256": "bb5136b4926a87323cdbd3e7c2e448925c723b023f12362b683a2570d2d79281"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/seq_operations.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/seq_operations.h",
       "size": 1291,
       "sha256": "109344fed5da9de6c2d7c1e1f0fe1afa7f3a5448fbadaa9051b2b078e6c21834"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/super_block.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/super_block.h",
       "size": 1048,
       "sha256": "803bfb599795b76594679b9b431ee90ab1c9ab0876fad8fec99185cea61737e1"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/task_struct.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/task_struct.h",
       "size": 8145,
       "sha256": "160f9be77fa61f7a361cf52bc881a16be2131d0a678aad9a563dea83c2676b7f"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/kernel_offsets/vm_area_struct.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/kernel_offsets/vm_area_struct.h",
       "size": 2175,
       "sha256": "aa5381aba022130db5a2a60c1ed8789f998543ee286a7d541ec8b1997693014d"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/maplesu/compat/legacy_sdk_abi.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/maplesu/compat/legacy_sdk_abi.h",
       "size": 8826,
       "sha256": "41b15aa66fba96b2f8857fd628503710145da881ce347c4f9b669f561c78404a"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/maplesu/compat/native_module_abi.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/maplesu/compat/native_module_abi.h",
       "size": 9988,
       "sha256": "555f8dfa97da47c6e1e7329981fac2b9bdc9938b945ea27841fcf8fb095aab27"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/maplesu_module_control.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/maplesu_module_control.h",
       "size": 1950,
       "sha256": "bb1ec6e14ea83fe16bbc8dca50f2e80fc0410e7092258041424fe89c5c3c517b"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/maplesu_parasite.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/maplesu_parasite.h",
       "size": 2201,
       "sha256": "94be6ab4127698a4e129fa6800eefd9c3a8f0548bda8e42b5f63fd18cf585b9f"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/maplesu_sdk/features/maplesu_module_webui_loader.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/maplesu_sdk/features/maplesu_module_webui_loader.h",
       "size": 649,
       "sha256": "7650710d7a6f62679a89866587eaad36fe231b2397d3b0978ee5bfc35fcca64f"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/maplesu_sdk/maplesu_installer.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/maplesu_sdk/maplesu_installer.h",
       "size": 3875,
       "sha256": "aa7d2eb6082f85682ee8ac679508e25eae06679f95dcbb00c48f768ba082bcc1"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/maplesu_sdk/maplesu_log.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/maplesu_sdk/maplesu_log.h",
       "size": 1297,
       "sha256": "94bbed8f12579c17ab7f4bfa6d7f0d09fb672f4a22150023f768c5517c8d0278"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/maplesu_sdk/maplesu_module.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/maplesu_sdk/maplesu_module.h",
       "size": 3176,
       "sha256": "b69126bf3bf7569d2285e4d71aa7e05c77657b4fd046f8662c550ddfbeb76180"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/maplesu_sdk/maplesu_root.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/maplesu_sdk/maplesu_root.h",
       "size": 696,
       "sha256": "dbf8c923136c0d36ccd158dc39464fd83fb693de9d6d7ae931d8a472511828cb"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/maplesu_sdk/maplesu_su_auth.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/maplesu_sdk/maplesu_su_auth.h",
       "size": 1629,
       "sha256": "9e0ae2e1d5896ef711f93c5c0b6a0babb0795797efdf793f11407229f23337ab"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/maplesu_sdk/maplesu_test.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/maplesu_sdk/maplesu_test.h",
       "size": 3576,
       "sha256": "cbc1fa40cfc357ce6d31c50c6328f96ee9a4bf7afc36b699aca3c953e53df02f"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_change_status.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_change_status.h",
       "size": 1142,
       "sha256": "d504da99d981cafa3868e9fc72b8a2db0cf86b7affaf4e43f205ca139b9ecf5b"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_disk_storage.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_disk_storage.h",
       "size": 2688,
       "sha256": "265f5d550b18d109eab62e6ea7118e2e658df41996d383d0860082dcc3aeb535"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_install_callback.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_install_callback.h",
       "size": 1228,
       "sha256": "5d5fcbb0f2a2e2510de4d57ec314ff066e30ddcf8eff01e6c28109980ff16e6f"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_kernel_btf_resolver.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_kernel_btf_resolver.h",
       "size": 1788,
       "sha256": "7f3154d2b6c32bdcfbd73f5f6b2e4e4dfd73ec858fd6cc8911a098d2b516e446"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_kernel_export_symbol.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_kernel_export_symbol.h",
       "size": 24354,
       "sha256": "7d2d9c68a7db86b43f5dad5dd1428c9b2bffb8b43a403e6a0b9ba27700d264f7"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_kernel_export_symbol.inl",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_kernel_export_symbol.inl",
       "size": 41587,
       "sha256": "f66caabd1535a49cbb4c034e6e2869edeea78b67939a0e77d0709274de0e60c7"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_kernel_func_executor.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_kernel_func_executor.h",
       "size": 1958,
       "sha256": "fb182fba398b6ddc6258bedd2499559c1c3a16316bf2bb2764cab5a7bcb1e295"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_kernel_func_hook.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_kernel_func_hook.h",
       "size": 6005,
       "sha256": "4dcec59be22b1c3c39d21f656fad5732e84a4f01b18e550a04e8b274355db159"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_kernel_func_hook_stack.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_kernel_func_hook_stack.h",
       "size": 2152,
       "sha256": "aa361d301ee6b61bc594b73f373359b38c80ceddd1245335060cdd17589c7c53"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_kernel_mem.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_kernel_mem.h",
       "size": 4971,
       "sha256": "03ce2ca412dc56125b68dcbb17a4f5298bea2af497fc304017e89c60196e16e0"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_kernel_string_ops.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_kernel_string_ops.h",
       "size": 6848,
       "sha256": "3047b343697b6e7efccb905de6a61d031650be574b37e0181dcabda8a0d9d3be"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_kernel_symbol_kaddr.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_kernel_symbol_kaddr.h",
       "size": 4772,
       "sha256": "9039833574924d6c5998796528b0d1d3c5c9e40a1378504517be648b3d56701f"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_base_linux_version.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_base_linux_version.h",
       "size": 965,
       "sha256": "a6192d38f4dc3e900ca4ced7d76d0129dc7cfc072a86af2956c7cae4da8ea709"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_descriptor.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_descriptor.h",
       "size": 3235,
       "sha256": "b274915e8a55ff8b00d77ff54a6d31c0f2388da2d94ab755155286497144733c"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_err_def.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_err_def.h",
       "size": 6016,
       "sha256": "b8304258cb65d179746d868639d1384c1ff538596124ece7736856a00975e2d0"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_math.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_math.h",
       "size": 1588,
       "sha256": "03697f35390ba265f57b111aa71dc7fd3ef2dce53c3cc47d960c2f28078f2ba7"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_web_ui_http_handler.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_web_ui_http_handler.h",
       "size": 4330,
       "sha256": "29fe3bd32dcfa0a7dda69330abd0a18a6be8f26ea7f50dc6dabfbceae7036a44"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/module_web_ui_http_utils.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/module_web_ui_http_utils.h",
       "size": 9232,
       "sha256": "a27aa5d64f19311c216eedaaab9599fdfff13d5358a357de829a84428def0344"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/____DO_NOT_EDIT____/private_desc_parser.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/____DO_NOT_EDIT____/private_desc_parser.h",
       "size": 10349,
       "sha256": "d52e7b2db5c64f11e1c61af4028520220e1d248538255602d2a34cf38f5b0003"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/____DO_NOT_EDIT____/private_maplesu_api_runtime_helper.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/____DO_NOT_EDIT____/private_maplesu_api_runtime_helper.h",
       "size": 3672,
       "sha256": "6211b946c56c3d601b0b6a5c700d40dde4fdb54e43e98fcad8f1b6b7001d69b9"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/____DO_NOT_EDIT____/private_mod_api_runtime_helper.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/____DO_NOT_EDIT____/private_mod_api_runtime_helper.h",
       "size": 4398,
       "sha256": "f1271b73a494589b282d8ad84fa4a02434a20018105d5c112b8e0e943065e3e6"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/a64.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/a64.h",
       "size": 2268,
       "sha256": "05c6ba617ce2839b507bc3ba75967db7d6a61c688ccb388adebb066d3356b0a1"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/arm.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/arm.h",
       "size": 3917,
       "sha256": "cf2e390981d8a337053c0cbd643dcf1d591be93e47502c033130b9a1ec7387c9"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/arm/a64assembler.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/arm/a64assembler.h",
       "size": 1355,
       "sha256": "5ed2a1ad9f783c8a0def5b4104c4e7350d5bb3999f8b9156d1afad53388b7e05"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/arm/a64builder.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/arm/a64builder.h",
       "size": 1220,
       "sha256": "ab0cd93a4a0719454c309e9e31ffd78f1b05796efafd2da6a8c7c4041ec9e6d8"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/arm/a64compiler.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/arm/a64compiler.h",
       "size": 10675,
       "sha256": "fc0085f4383a8e7f6f34a5995f3f4109f55cf790e34e4161e3214fa009674bd4"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/arm/a64emitter.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/arm/a64emitter.h",
       "size": 48833,
       "sha256": "d90ac355d80f39a87329083b95f612f24f72d66620f2ebdaed0c7ea59473fa73"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/arm/a64globals.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/arm/a64globals.h",
       "size": 129866,
       "sha256": "0414d1be85e9fe386922ce77f658441b11557f5ec79538714d1d28403f38cf07"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/arm/a64instdb.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/arm/a64instdb.h",
       "size": 2072,
       "sha256": "6cc8aa024ae2654a70ee43462c23f576bd521453450c4334a5737a00cdeb0790"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/arm/a64operand.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/arm/a64operand.h",
       "size": 30473,
       "sha256": "2f33ed439764527f88c6e8271ccfb84e453678ada26f6818c8a2712ee4c43a4b"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/arm/armglobals.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/arm/armglobals.h",
       "size": 475,
       "sha256": "175589eb589422509b34b7169abf019f5839ecf2f8285657baca262f21f1ee93"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/arm/armoperand.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/arm/armoperand.h",
       "size": 21137,
       "sha256": "7dac6ced7506a03caff1d842c85baed09924330a635b616b73506fae7c7dec98"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/arm/armutils.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/arm/armutils.h",
       "size": 8794,
       "sha256": "638f897684d15249569bc687d95aec6ca9a9d1c4b0c5a3994c001736daa65560"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/asmjit-scope-begin.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/asmjit-scope-begin.h",
       "size": 335,
       "sha256": "ac034e5ede26a6f4528f22d11dd9bc3a2e004f9c6e332279fb79444efc446dbd"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/asmjit-scope-end.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/asmjit-scope-end.h",
       "size": 249,
       "sha256": "17a5a52eccdbc748d0e26e6bf2f6aa472e0782fdbb2fd2c59108d7ebcd3386b9"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core.h",
       "size": 104601,
       "sha256": "347f54459ea67682b7da46fa07719ffde3fd8248d29fef6d5b06bc70621891bc"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/api-config.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/api-config.h",
       "size": 21694,
       "sha256": "338f89502add8963c61a100a4c9437864d01733eaaa5a74f7687249244518ce8"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/archcommons.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/archcommons.h",
       "size": 9893,
       "sha256": "d57d5563b58856a6ca3afeb6a9d30f50eaa6d7dd72c06ea780cc2f2e3438f7ca"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/archtraits.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/archtraits.h",
       "size": 11476,
       "sha256": "04f286bd46e17720d1e8468d5e1bc0f9bc8a0bb6fd7fa75d3fdfc40388b7b7da"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/assembler.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/assembler.h",
       "size": 4528,
       "sha256": "595913a2c8e4ee30f4ae060fe543b1fef50a62ef44dcb0117be9b21b9c3314e7"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/builder.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/builder.h",
       "size": 55975,
       "sha256": "672ca341035bf3d9e029ee10245b5813c55c77cdd49ba941507efdd2876d9cac"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/codebuffer.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/codebuffer.h",
       "size": 3725,
       "sha256": "35047b0cc72051de1c6c534a8db771881a36d28bfab9c5846113b4b01704e2ef"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/codeholder.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/codeholder.h",
       "size": 47483,
       "sha256": "bc5af0963ed2deb06c0eadf35d43ea9a4218d34f9346fd55dc4cbb2461821d0e"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/compiler.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/compiler.h",
       "size": 28129,
       "sha256": "b75a3106ae89164e0ba38c3b952f5949029c6e01ed7a3d1741cffd114899581e"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/compilerdefs.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/compilerdefs.h",
       "size": 9362,
       "sha256": "17127e2866bf1986328d996f3f22779cb462747884439837de03cb5478d3840d"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/constpool.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/constpool.h",
       "size": 7563,
       "sha256": "9582f8cf333accc21409a43901293f6824475193e74c175268e6d5e2fd5f416c"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/cpuinfo.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/cpuinfo.h",
       "size": 65163,
       "sha256": "5d02fb636520b7a69fa62b1e53ff774da0859864c4bb4cd133aaef4d04720953"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/emitter.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/emitter.h",
       "size": 38930,
       "sha256": "388be9775239060894ada2ff7a1a58bd9d67ce425f6c7021daa5a2b1a34001d3"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/environment.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/environment.h",
       "size": 20396,
       "sha256": "124f9d579730fac5b8c0257eb09f971bd9f84f77cf7748f06c6e09d7a2159ea2"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/errorhandler.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/errorhandler.h",
       "size": 8078,
       "sha256": "405f10f5b986618cc7f3fe75c52d921b9bff092f8ecb5d78bb731298bbb1cbb7"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/formatter.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/formatter.h",
       "size": 8747,
       "sha256": "98adbdb4b9a18d8ade93abdd07d39342c9e67d08631ded642a4aab33d026a93c"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/func.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/func.h",
       "size": 74026,
       "sha256": "643fbf1ac2ee1beb03dfcb76d669650362c158de5890c81751a41556d90e575c"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/globals.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/globals.h",
       "size": 15363,
       "sha256": "6706d300f37b4fd75adcb30ce6151500456f32d44d1690548abbb471ae6a1bc5"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/inst.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/inst.h",
       "size": 35498,
       "sha256": "2db57ff9b55131d1eec89b02d4efe62158f3c6564da6f7ebb14a872717037fe4"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/jitallocator.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/jitallocator.h",
       "size": 23705,
       "sha256": "329167f24b9e684172d91131cd38a4b23f912485175f42b9ffb14ebed88db266"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/jitruntime.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/jitruntime.h",
       "size": 3260,
       "sha256": "c7d79d6844644d223d5b6bb9765487a36a0b3c0e5a9e7b9f14366f7e7eb233e7"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/logger.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/logger.h",
       "size": 7653,
       "sha256": "873828d06cd214a0f7860367ed27b465971b6ed74a871f4f9c5eb6e123912e1d"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/operand.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/operand.h",
       "size": 91424,
       "sha256": "1333b53c7680dfe62d36043db1d2d61969908ddf27eb7bcd8e30225e62af489c"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/osutils.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/osutils.h",
       "size": 1252,
       "sha256": "de30d57d409751206dcde3337f1e2eaba02f0845f78247564d2f111b67efd737"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/string.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/string.h",
       "size": 13269,
       "sha256": "9866fdf978e13d49c40b3a4dd490c8b922df6e9b803482e727f23f401bbb435e"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/support.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/support.h",
       "size": 78561,
       "sha256": "045d7bab82a2c1ddc15ca57c1d90230fbada7c88c9bcc712ce8dc9a0c3866c8b"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/target.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/target.h",
       "size": 1654,
       "sha256": "f5f01f572558ae7477090548ee041736260251a10a8d7c9f5dda2e6bd78a4f7d"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/type.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/type.h",
       "size": 18513,
       "sha256": "d6d0c2fc56c9868b644412d9d0edaf463f647f9cec4b6a4a60399bcb41c93cc1"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/virtmem.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/virtmem.h",
       "size": 13740,
       "sha256": "ddc5a170c82fbe1909a85213f143b2ce72ca058b172133403e8436ad5be04bb3"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/zone.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/zone.h",
       "size": 23277,
       "sha256": "436363d8d40c255f92cb2aad052593df64ff7166c8539a8c5b48ea5155e88956"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/zonehash.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/zonehash.h",
       "size": 5565,
       "sha256": "93fad246112d58e03fcf4646d9faffdd29fb212749adede9f039cf7bd7ff8c3e"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/zonelist.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/zonelist.h",
       "size": 5267,
       "sha256": "193a6d9043f4c7ac3c0276a250b2d0f87c969745d4082808e52e23bef3e4cde6"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/zonestack.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/zonestack.h",
       "size": 7045,
       "sha256": "637a065da63eeff53601684485b2e3169f8e189f8cc150fc552e7e60651f17cc"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/zonestring.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/zonestring.h",
       "size": 3454,
       "sha256": "7322369f979708f328824b589dfec525167dfa664b1ae5c15936f6f263303663"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/zonetree.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/zonetree.h",
       "size": 12134,
       "sha256": "3ca949567dfff4ab06ae368789186b475043ad149655c601482ed727a42832db"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/asmjit2/core/zonevector.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/asmjit2/core/zonevector.h",
       "size": 26002,
       "sha256": "bbc728725e681f76037c088e3783556262dc4bdcc78b7080fd83a27bcd7b4eb3"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/civetweb-1.16/include/CivetServer.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/civetweb-1.16/include/CivetServer.h",
       "size": 22259,
       "sha256": "bdf8d54c160b29edf680fa6498d96f8594c4cb7df309ff5510428ed4844d83eb"
     },
     {
-      "path": ".build/sdk-closeout-r4/bootstrap/sdk/include/third_party/civetweb-1.16/include/civetweb.h",
+      "path": ".build/zygisk-next-sdk-r7/build/bootstrap/sdk/include/third_party/civetweb-1.16/include/civetweb.h",
       "size": 70312,
       "sha256": "9524a602e549c14dadc07f418b78975a86ef725418dde3d8873501affbada6e8"
     },
     {
-      "path": ".build/sdk-closeout-r4/obj/tu/0056_0_install.stage1.bc",
-      "size": 175628,
-      "sha256": "12bfd387bc9b7f5008c2d51da93278220621057539895e9231c1826907b55bf7"
+      "path": ".build/zygisk-next-sdk-r7/build/obj/tu/0056_0_install.stage1.bc",
+      "size": 175544,
+      "sha256": "598a01d4bb5d3aae48a01ab1572a9a900e6f1e672791b9251c0c5967effe4cf4"
     },
     {
-      "path": ".build/sdk-closeout-r4/obj/tu/0057_0_zip.stage1.bc",
-      "size": 84908,
-      "sha256": "9c67db2640cffc104102d9e659bbf0d707024441cfb9de7c42fb1b99621a4b39"
+      "path": ".build/zygisk-next-sdk-r7/build/obj/tu/0057_0_zip.stage1.bc",
+      "size": 84828,
+      "sha256": "74ed06a3ff58a478cc56019cf8959f4c9d65f7b1c58ea3f558f459475978a102"
     },
     {
-      "path": ".build/sdk-closeout-r4/obj/tu/0067_0_module_bypass_mtk_mkp.stage1.bc",
-      "size": 71956,
-      "sha256": "067632f6545231afc199ae61a049d5e258bf42322e70bd86fc7fe0386b688a46"
+      "path": ".build/zygisk-next-sdk-r7/build/obj/tu/0067_0_module_bypass_mtk_mkp.stage1.bc",
+      "size": 71876,
+      "sha256": "2f77ee41994086813d41c91de2cf3534e600fd763c20b1e8432874657623c45b"
     },
     {
-      "path": ".build/sdk-closeout-r4/obj/tu/0068_0_module_bypass_oplus_secure_guard.stage1.bc",
-      "size": 119220,
-      "sha256": "b37353b100a889a902df1bf6649a5179478d483bf53daebc243afcb8a8be94a8"
+      "path": ".build/zygisk-next-sdk-r7/build/obj/tu/0068_0_module_bypass_oplus_secure_guard.stage1.bc",
+      "size": 119136,
+      "sha256": "27796def2a07addf1def9df8ce3eb7f5e9da4ca6a86ba0d7ca186f01a54cbedb"
     },
     {
-      "path": ".build/sdk-closeout-r4/obj/tu/0069_0_module_bypass_oplus_inte.stage1.bc",
-      "size": 77876,
-      "sha256": "2c0c042a67c3968644f2eea17ddaa959c5939bf1079c94ef0f960513fcbc4d6d"
+      "path": ".build/zygisk-next-sdk-r7/build/obj/tu/0069_0_module_bypass_oplus_inte.stage1.bc",
+      "size": 77796,
+      "sha256": "f62e7fad8e436347ac82a644992f3a1a22568c57a5d4da676ab3f44bb0a7e9a1"
     },
     {
-      "path": ".build/sdk-closeout-r4/out/source/helper/.helper-build/helper_sdk_version.h",
+      "path": ".build/zygisk-next-sdk-r7/build/out/source/helper/.helper-build/helper_sdk_version.h",
       "size": 136,
       "sha256": "202ca6e559c63de0847f933a74207321f4aca8745225365ce7eb3a54dfe6c540"
     },
     {
-      "path": ".build/sdk-closeout-r4/out/source/helper/.helper-build/paired_backend.S",
-      "size": 503,
-      "sha256": "7d2219c7f9b355c30c88b58f4b7decb62faacd1cf766d35d123b1ed36783f637"
-    },
-    {
-      "size": 1352738,
-      "sha256": "77cc045dd1b992c6b5a1bd39e6af90fb0cf2343300b7da776d97bca08f86a128",
-      "pathSha256": "0a4d20fdf0428ab62959859cc2d758564f188cdcab1c88bbad46bd32a21f84d1"
+      "path": ".build/zygisk-next-sdk-r7/build/out/source/helper/.helper-build/paired_backend.S",
+      "size": 468,
+      "sha256": "a80fd7c5a7ab7fa7543f347d174c2380c0707713d63d3f04ca2a864b588109ef"
     },
     {
       "path": "runtime/maplesu-sdk/include/a_kernel_module_kit_umbrella.h",
@@ -2133,8 +2133,8 @@
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/helper/helper_boot.cpp",
-      "size": 29451,
-      "sha256": "29380d2a2dca1bbeb270136f9449db8af4c3bcb19cb254a62ebd0890f5ffd2b2"
+      "size": 32268,
+      "sha256": "cebb2a8e5c151c537412f9dca7eb0a9c3326a87fd459459ecafaa8cfafc1208d"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/helper/helper_platform_android.cpp",
@@ -2427,6 +2427,16 @@
       "sha256": "e61750e0b44b85efa56bb2b89d1fed266f3ff9e058d5ee113eb044b88e23bd32"
     },
     {
+      "path": "runtime/maplesu-sdk/sdk/src/maplesu/compat/module_install_exports_legacy_abi.h",
+      "size": 913,
+      "sha256": "00d21226ddfdf3fd7591404e59f2a632d152ace14288b8f77d93987d510104b9"
+    },
+    {
+      "path": "runtime/maplesu-sdk/sdk/src/maplesu/compat/module_install_legacy_abi.h",
+      "size": 3062,
+      "sha256": "0a1f92af51d1673c0d00a8ef1f710c0853733ff3cae2994f8101ea8faf8ab938"
+    },
+    {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/compat/module_legacy_credential.h",
       "size": 1541,
       "sha256": "be5633f91bd9b611be07b27b21926db61aab99f8e7ab869cc798d555b2d7a9e2"
@@ -2470,6 +2480,16 @@
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/compat/module_webui_exports_legacy_abi.h",
       "size": 98,
       "sha256": "6cc927c3880163a874387ad6e13a96c73eae033b585f2022c81eb3c6e74a6cc2"
+    },
+    {
+      "path": "runtime/maplesu-sdk/sdk/src/maplesu/compat/module_zip_abi.h",
+      "size": 1444,
+      "sha256": "2b66978a137accce46c59ad1bbad5b3f3d4833a263f64dc31dafc81d8096f9dd"
+    },
+    {
+      "path": "runtime/maplesu-sdk/sdk/src/maplesu/compat/module_zip_exports_legacy_abi.h",
+      "size": 918,
+      "sha256": "b528e7379cabfe4e1db98050e5e3be7fec1e6b2bbcf0af7850efb16dbe29859d"
     },
     {
       "path": "runtime/maplesu-sdk/sdk/src/maplesu/compat/root_legacy_abi.h",
@@ -4787,7 +4807,6 @@
       "sha256": "d4d26e7fc19b12e463588a792a92bcce2da419afa9e6d1a3c98bf5e3d878ca4f"
     }
   ],
-  "sourceReportClosureComplete": true,
-  "provenanceScope": "Projected dependency identities from the original digest-bound compile report; external file bytes retained locally",
-  "compileDependencyCount": 954
+  "compileDependencyCount": 958,
+  "sourceReportClosureComplete": true
 }
