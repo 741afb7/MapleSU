@@ -44,15 +44,17 @@ bool transfer(int fd, void* bytes, size_t size, bool sending) {
     }
     return true;
 }
-// 1 = reaped, 0 = still running at the deadline, -1 = wait error (ECHILD: no
-// longer ours to wait for, so the pid must never be signalled again -- it may
-// already have been reused).
+// 1 = reaped, 0 = still running at the deadline, negative = -errno of the
+// wait error (ECHILD: no longer ours to wait for, so the pid must never be
+// signalled again -- it may already have been reused). The errno is kept so
+// callers report the real wait failure instead of a fabricated ETIMEDOUT;
+// ETIMEDOUT is reserved for an actually expired grace period.
 int reap_bounded(pid_t child, int& status, int timeout_ms) {
     const int64_t deadline = now_ms() + timeout_ms;
     for (;;) {
         const pid_t waited = waitpid(child, &status, WNOHANG);
         if (waited == child) return 1;
-        if (waited < 0 && errno != EINTR) return -1;
+        if (waited < 0 && errno != EINTR) return errno ? -errno : -EIO;
         if (now_ms() >= deadline) return 0;
         poll(nullptr, 0, 10);
     }
@@ -128,10 +130,17 @@ KModErr capture_module_environment(std::vector<std::string>& out) {
         // Still running (not ECHILD): only then may the pid be signalled.
         kill(child, SIGKILL);
         const int second = reap_bounded(child, status, kReapGraceMs);
-        if (second == 0) hand_to_reaper(child);
-        if (second != 1) return static_cast<KModErr>(-ETIMEDOUT);
+        if (second == 0) {
+            // Grace expired with the child still alive: the owned reaper
+            // keeps cleanup ownership, and ETIMEDOUT is the honest code.
+            hand_to_reaper(child);
+            return static_cast<KModErr>(-ETIMEDOUT);
+        }
+        // A wait error (second < 0, already -errno) is not a timeout, and
+        // the pid must not be handed to the reaper: it is no longer ours.
+        if (second < 0) return static_cast<KModErr>(second);
     } else if (first < 0) {
-        return static_cast<KModErr>(-ETIMEDOUT);
+        return static_cast<KModErr>(first);
     }
     if (!received) return static_cast<KModErr>(-io_error);
     if (!WIFEXITED(status) || WEXITSTATUS(status)) return KModErr::ERR_READ_CHILD_ERRCODE;

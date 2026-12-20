@@ -310,6 +310,12 @@ internal class HookSuEndpoint(
         private val closed = AtomicBoolean(false)
         private val exited = CountDownLatch(1)
         @Volatile private var exit: Int? = null
+        // True only when stopChild proved the child still alive after SIGKILL
+        // and the native reap grace: the session is logically closed (registry
+        // slot released, result published) but termination was not observed.
+        // Absence of the flag is not a confirmation claim -- the native kill
+        // path reaps internally and does not report its outcome here.
+        @Volatile private var terminationUnconfirmed = false
         @Volatile private var registryId: String? = null
         @Volatile private var linked = false
         private val startedAt = clock()
@@ -365,20 +371,41 @@ internal class HookSuEndpoint(
         private fun stopChild(failureCode: Int) {
             if (exit != null) return
             val observed = runCatching { runner.reap(pid, 0) }.getOrDefault(NativeSu.REAP_ERROR)
+            var unconfirmed = false
             val code = when {
                 observed >= 0 -> observed
                 observed == NativeSu.REAP_RUNNING -> {
+                    // kill(SIGKILL) reaps with a bounded grace and hands a
+                    // still-running child to the native owned reaper, so
+                    // cleanup keeps an owner either way. Probe once,
+                    // non-blocking, to tell a confirmed termination from a
+                    // merely logical close: REAP_RUNNING here proves the
+                    // child outlived the grace (uninterruptible sleep, or a
+                    // kill the kernel refused). The probe cannot steal the
+                    // exit from the reaper in a harmful way -- whichever
+                    // waitpid collects it, the other sees ECHILD, and no
+                    // signal is ever sent after publishExit.
                     runCatching { runner.kill(pid, SIGKILL) }
+                    val afterKill = runCatching { runner.reap(pid, 0) }
+                        .getOrDefault(NativeSu.REAP_ERROR)
+                    unconfirmed = afterKill == NativeSu.REAP_RUNNING
                     failureCode
                 }
                 else -> NativeSu.EXIT_EXEC_FAILED
             }
-            publishExit(code)
+            publishExit(code, unconfirmed)
         }
 
-        @Synchronized private fun publishExit(code: Int) {
+        @Synchronized private fun publishExit(code: Int, unconfirmed: Boolean = false) {
             if (exit != null) return
             exit = code
+            terminationUnconfirmed = unconfirmed
+            // The registry slot is released even when termination is
+            // unconfirmed: holding one of the few session slots for a child
+            // stuck in uninterruptible sleep would block new sessions
+            // indefinitely, while the native owned reaper already retains
+            // cleanup ownership of the pid. The audit/result marking below
+            // is what distinguishes this logical close from an observed exit.
             registryId?.let { registry.release(it) }
             exited.countDown()
             audit(
@@ -387,6 +414,7 @@ internal class HookSuEndpoint(
                     bootId = status.bootId, callerUid = callerUid, sessionId = id,
                     argv0 = argv0, exitCode = code, durationMs = clock() - startedAt,
                     gate = SuGate.ARMED, rev = rev,
+                    reason = if (unconfirmed) TERMINATION_UNCONFIRMED else null,
                 ),
             )
         }
@@ -406,6 +434,10 @@ internal class HookSuEndpoint(
             return Bundle().apply {
                 putBoolean("finished", finished && code != null)
                 putInt("exitCode", code ?: -1)
+                // Additive: true only for a logical close whose child was
+                // proven still alive after SIGKILL + reap grace (see
+                // stopChild); older clients simply ignore the key.
+                putBoolean("terminationUnconfirmed", finished && terminationUnconfirmed)
             }
         }
 
@@ -472,6 +504,9 @@ internal class HookSuEndpoint(
 
     companion object {
         const val BACKEND_HOOK = "hook"
+
+        /** Audit reason for a logical close with unobserved termination. */
+        const val TERMINATION_UNCONFIRMED = "TERMINATION_UNCONFIRMED"
         private const val MAX_FRAME = 140_000
         private const val GLOBAL_SESSION_LIMIT = 4
         private const val PER_UID_SESSION_LIMIT = 2

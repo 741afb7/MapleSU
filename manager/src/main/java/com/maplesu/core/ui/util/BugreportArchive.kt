@@ -9,11 +9,17 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
+import java.io.OutputStreamWriter
+import java.io.RandomAccessFile
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import java.util.zip.ZipEntry
@@ -23,6 +29,11 @@ import java.nio.file.Files
 
 /** Packing and publishing use the app UID, including when no privileged channel is available. */
 internal object BugreportArchive {
+    // A line longer than this is replaced whole (see redactStream); the cap
+    // bounds redactor memory regardless of the entry size the budget allows.
+    private const val MAX_REDACTED_LINE_CHARS = 256 * 1024
+    private const val OVERLONG_LINE_MARKER = "<REDACTED-OVERLONG-LINE>"
+
     private val textExtensions = setOf("txt", "log", "json", "jsonl", "xml", "prop", "csv", "tsv", "md", "yaml", "yml")
     private val keyField = Regex("""(?i)(?<![A-Za-z0-9_])(["']?(?:root[-_ ]?key|ultra[-_ ]?key|key)["']?\s*[:=]\s*)(["']?)([A-Za-z0-9_-]{48})(?![A-Za-z0-9_-])""")
     private val tokenField = Regex("""(?i)(?<![A-Za-z0-9_])(["']?(?:su[-_]?token|token)["']?\s*[:=]\s*)(["']?)((?:0x)?[0-9a-f]{16,128})(?![A-Za-z0-9_-])""")
@@ -30,6 +41,17 @@ internal object BugreportArchive {
     private val privateSdkDirectory = Regex("""/data/[A-Za-z0-9]{16,17}(?=/|\s|["']|$)""")
     private val secretFields = listOf(keyField to "<REDACTED-KEY>", tokenField to "<REDACTED-TOKEN>")
     private val jsonLiteral = Regex("""(?:null|true|false|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)""")
+
+    /**
+     * Lowercase extension of an entry/file name, or "" when it has none.
+     * Only the base name counts, so "dir.name/tombstone_06" is extensionless
+     * and a dotfile like ".config" has no extension either.
+     */
+    private fun entryExtension(name: String): String {
+        val base = name.substringAfterLast('/').substringAfterLast('\\')
+        val dot = base.lastIndexOf('.')
+        return if (dot <= 0) "" else base.substring(dot + 1).lowercase()
+    }
 
     fun <T> withStagingDirectory(cache: File, collect: (File) -> T): T {
         val directory = Files.createTempDirectory(cache.toPath(), "bugreport-").toFile()
@@ -121,7 +143,10 @@ internal object BugreportArchive {
         val files = directory.walkTopDown().filter { it.isFile }.sortedBy { it.path }.toList()
         val secrets = knownSecrets.toMutableSet()
         // Discover labelled values before packing, including values repeated in process argv.
-        files.filter { it.extension.lowercase() in textExtensions }.forEach { file ->
+        files.filter { file ->
+            val extension = entryExtension(file.name)
+            extension in textExtensions || (extension.isEmpty() && isTextLike(file))
+        }.forEach { file ->
             file.useLines { lines -> lines.forEach { line ->
                 collectSecrets(line, secrets)
             } }
@@ -139,8 +164,9 @@ internal object BugreportArchive {
                         // Nested archives (tombstones.tar.gz, dropbox.tar.gz, ...)
                         // are repacked with their text entries redacted; packing
                         // them verbatim would bypass redaction entirely.
-                        val copy = if (file.extension.lowercase() in textExtensions ||
-                            isArchive(file.name)) {
+                        val extension = entryExtension(file.name)
+                        val copy = if (extension in textExtensions ||
+                            extension.isEmpty() || isArchive(file.name)) {
                             File.createTempFile(".redacted-", ".tmp", destination.parentFile)
                         } else null
                         try {
@@ -172,33 +198,79 @@ internal object BugreportArchive {
                 else """{"bugreportRedactionError":"INVALID_INSTALLER_SERVICE_FAILURE_JSON"}""")
             return
         }
-        source.inputStream().use { input ->
-            destination.outputStream().use { output -> redactStream(input, output, redact) }
+        try {
+            source.inputStream().use { input ->
+                destination.outputStream().use { output -> redactStream(input, output, redact) }
+            }
+        } catch (_: CharacterCodingException) {
+            destination.writeText("bugreportRedactionError: INVALID_UTF8_TEXT\n")
+        } catch (_: OutOfMemoryError) {
+            destination.writeText("bugreportRedactionError: REDACTION_OUT_OF_MEMORY\n")
         }
     }
 
     // Does not close either stream: callers may be mid-archive (tar/zip entry),
     // where closing the entry stream would end the whole archive read.
+    // Decoding is strict UTF-8: malformed input throws CharacterCodingException
+    // instead of being silently replaced with U+FFFD, and callers turn that
+    // into a marker. Line accumulation is bounded: a line past
+    // MAX_REDACTED_LINE_CHARS is discarded as it streams and replaced whole
+    // by a marker, because redacting it in chunks could split a secret
+    // across a chunk boundary and leak both halves.
     private fun redactStream(input: InputStream, output: OutputStream, redact: (String) -> String) {
-        val reader = input.bufferedReader()
-        val writer = output.bufferedWriter()
-        run {
-            val buffer = CharArray(8192)
-            val line = StringBuilder()
-            while (true) {
-                val count = reader.read(buffer)
-                if (count < 0) break
-                for (index in 0 until count) {
-                    line.append(buffer[index])
-                    if (buffer[index] == '\n') {
-                        writer.write(redact(line.toString()))
+        val reader = InputStreamReader(
+            input,
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT),
+        ).buffered()
+        val writer = OutputStreamWriter(
+            output,
+            Charsets.UTF_8.newEncoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT),
+        ).buffered()
+        val buffer = CharArray(8192)
+        val line = StringBuilder()
+        var overlong = false
+
+        fun flushLine() {
+            try {
+                writer.write(redact(line.toString()))
+            } catch (_: OutOfMemoryError) {
+                // Last resort under heap pressure: the bounded line is
+                // dropped for a marker rather than crashing the pack.
+                writer.write(OVERLONG_LINE_MARKER + "\n")
+            } finally {
+                line.setLength(0)
+            }
+        }
+
+        while (true) {
+            val count = reader.read(buffer)
+            if (count < 0) break
+            for (index in 0 until count) {
+                val char = buffer[index]
+                when {
+                    overlong -> if (char == '\n') {
+                        writer.write(OVERLONG_LINE_MARKER + "\n")
+                        overlong = false
+                    }
+                    char == '\n' -> {
+                        line.append(char)
+                        flushLine()
+                    }
+                    line.length >= MAX_REDACTED_LINE_CHARS -> {
+                        overlong = true
                         line.setLength(0)
                     }
+                    else -> line.append(char)
                 }
             }
-            if (line.isNotEmpty()) writer.write(redact(line.toString()))
-            writer.flush()
         }
+        if (overlong) writer.write(OVERLONG_LINE_MARKER)
+        else if (line.isNotEmpty()) flushLine()
+        writer.flush()
     }
 
     private fun isArchive(name: String): Boolean {
@@ -223,16 +295,25 @@ internal object BugreportArchive {
             if (entries > 10000) throw IOException("BUGREPORT_NESTED_ARCHIVE_TOO_LARGE")
         }
 
-        fun counting(input: InputStream): InputStream = object : FilterInputStream(input) {
+        fun counting(
+            input: InputStream,
+            onBytes: (Int) -> Unit = {},
+        ): InputStream = object : FilterInputStream(input) {
             override fun read(): Int {
                 val value = super.read()
-                if (value >= 0) addBytes(1)
+                if (value >= 0) {
+                    addBytes(1)
+                    onBytes(1)
+                }
                 return value
             }
 
             override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
                 val count = super.read(buffer, offset, length)
-                if (count > 0) addBytes(count)
+                if (count > 0) {
+                    addBytes(count)
+                    onBytes(count)
+                }
                 return count
             }
         }
@@ -249,6 +330,15 @@ internal object BugreportArchive {
     private fun drain(input: InputStream) {
         val buffer = ByteArray(8192)
         while (input.read(buffer) >= 0) Unit
+    }
+
+    /** Drain an entry and fail when fewer bytes arrive than its header promised. */
+    private fun drainEntry(input: InputStream, budget: ArchiveBudget, expectedSize: Long) {
+        var readBytes = 0L
+        drain(budget.counting(input) { readBytes += it })
+        if (expectedSize >= 0 && readBytes != expectedSize) {
+            throw IOException("BUGREPORT_MALFORMED_NESTED_ARCHIVE")
+        }
     }
 
     /**
@@ -309,7 +399,15 @@ internal object BugreportArchive {
         budget: ArchiveBudget = ArchiveBudget(),
     ) {
         if (!isArchive(name)) {
-            writeRedacted(source, destination, redact)
+            // Extensionless content (tombstone_06 and the like) is redacted
+            // when it is text; extensionless binary cannot be classified
+            // safely, so it fails closed instead of being packed verbatim.
+            if (entryExtension(name).isEmpty() && !isTextLike(source)) {
+                destination.writeText(
+                    "bugreportRedactionError: UNSUPPORTED_EXTENSIONLESS_CONTENT\n")
+            } else {
+                writeRedacted(source, destination, redact)
+            }
             return
         }
         try {
@@ -318,6 +416,8 @@ internal object BugreportArchive {
             // Fail closed: an archive we cannot inspect is replaced, never
             // packed verbatim with whatever secrets it may contain.
             destination.writeText("bugreportRedactionError: UNREADABLE_NESTED_ARCHIVE\n")
+        } catch (_: OutOfMemoryError) {
+            destination.writeText("bugreportRedactionError: REDACTION_OUT_OF_MEMORY\n")
         }
     }
 
@@ -329,13 +429,16 @@ internal object BugreportArchive {
         redact: (String) -> String,
         depth: Int,
         budget: ArchiveBudget,
+        expectedSize: Long = -1,
     ): File {
         val spooled = File.createTempFile(".entry-", ".tmp", directory)
         try {
             // Every read from the entry stream is charged to the budget as
             // it happens: raw spooling, text redaction and binary copies
             // alike stop at the limit instead of staging first.
-            val counted = budget.counting(input)
+            var readBytes = 0L
+            val counted = budget.counting(input) { readBytes += it }
+            val extension = entryExtension(name)
             when {
                 isArchive(name) && depth < 2 -> {
                     val raw = File.createTempFile(".entry-raw-", ".tmp", directory)
@@ -350,15 +453,117 @@ internal object BugreportArchive {
                     drain(counted)
                     spooled.writeText("bugreportRedactionError: NESTED_ARCHIVE_TOO_DEEP\n")
                 }
-                name.substringAfterLast('.', "").lowercase() in textExtensions ->
+                extension in textExtensions -> try {
                     spooled.outputStream().use { redactStream(counted, it, redact) }
+                } catch (_: CharacterCodingException) {
+                    // Not valid UTF-8 despite the name: drain the rest of
+                    // the entry through the budget and fail closed with a
+                    // marker instead of lossy replacement characters.
+                    drain(counted)
+                    spooled.writeText("bugreportRedactionError: INVALID_UTF8_TEXT\n")
+                }
+                extension.isEmpty() -> {
+                    // Extensionless entries are often text (tombstone_06,
+                    // dumpstate fragments): spool, classify, redact text,
+                    // and marker binary rather than copying either verbatim.
+                    val raw = File.createTempFile(".entry-raw-", ".tmp", directory)
+                    try {
+                        raw.outputStream().use { counted.copyTo(it) }
+                        if (isTextLike(raw)) {
+                            raw.inputStream().use { rawInput ->
+                                spooled.outputStream().use { output ->
+                                    redactStream(rawInput, output, redact)
+                                }
+                            }
+                        } else {
+                            spooled.writeText(
+                                "bugreportRedactionError: " +
+                                    "UNSUPPORTED_EXTENSIONLESS_CONTENT\n")
+                        }
+                    } finally { raw.delete() }
+                }
+                // Named binary entries (.so, .png, .bin, ...) are preserved
+                // verbatim; only unclassifiable content fails closed above.
                 else -> spooled.outputStream().use { counted.copyTo(it) }
+            }
+            if (expectedSize >= 0 && readBytes != expectedSize) {
+                throw IOException("BUGREPORT_MALFORMED_NESTED_ARCHIVE")
             }
             return spooled
         } catch (error: Exception) {
             spooled.delete()
             throw error
         }
+    }
+
+    /**
+     * Reject a ".zip" that is not structurally a ZIP before repacking it:
+     * ZipInputStream returns no entries for garbage or an empty file, which
+     * would otherwise be repacked as a valid empty archive. A real ZIP
+     * starts with a local-header, empty-archive, ZIP64 or spanned signature
+     * and ends with an end-of-central-directory record (within the maximum
+     * comment size of the tail; a signature inside the comment itself is a
+     * harmless false positive). Returns true for an empty-archive signature,
+     * the one case where zero entries is legitimate.
+     */
+    private fun validateZipStructure(source: File): Boolean {
+        fun malformed(): Nothing =
+            throw IOException("BUGREPORT_MALFORMED_NESTED_ARCHIVE")
+        if (source.length() < 22) malformed()
+        val localHeader = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+        val emptyArchive = byteArrayOf(0x50, 0x4B, 0x05, 0x06)
+        val zip64End = byteArrayOf(0x50, 0x4B, 0x06, 0x06)
+        val spanned = byteArrayOf(0x50, 0x4B, 0x07, 0x08)
+        RandomAccessFile(source, "r").use { file ->
+            val signature = ByteArray(4)
+            file.readFully(signature)
+            val empty = signature.contentEquals(emptyArchive) ||
+                signature.contentEquals(zip64End)
+            if (!empty && !signature.contentEquals(localHeader) &&
+                !signature.contentEquals(spanned)) {
+                malformed()
+            }
+            val tailSize = minOf(source.length(), 22L + 65535).toInt()
+            val tail = ByteArray(tailSize)
+            file.seek(source.length() - tailSize)
+            file.readFully(tail)
+            var found = false
+            for (index in 0..tail.size - 4) {
+                if (tail[index] == emptyArchive[0] && tail[index + 1] == emptyArchive[1] &&
+                    tail[index + 2] == emptyArchive[2] &&
+                    tail[index + 3] == emptyArchive[3]) {
+                    found = true
+                    break
+                }
+            }
+            if (!found) malformed()
+            return empty
+        }
+    }
+
+    /**
+     * True for a 512-byte TAR header block that is either an all-zero
+     * end-of-archive block or carries a valid header checksum (unsigned, or
+     * the signed-byte variant old writers used). Garbage renamed to .tar
+     * fails here instead of yielding zero entries and an empty repack.
+     */
+    private fun isValidTarHeader(block: ByteArray): Boolean {
+        if (block.all { it == 0.toByte() }) return true
+        val stored = String(block, 148, 8, Charsets.US_ASCII)
+            .trim { it == ' ' || it == '\u0000' }
+            .toLongOrNull(8) ?: return false
+        var unsigned = 0L
+        var signed = 0L
+        for (index in block.indices) {
+            if (index in 148..155) {
+                unsigned += 0x20
+                signed += 0x20
+            } else {
+                unsigned += block[index].toInt() and 0xFF
+                signed += block[index].toInt()
+            }
+        }
+        return stored == unsigned || stored == signed
     }
 
     private fun sanitizeArchive(
@@ -373,6 +578,7 @@ internal object BugreportArchive {
         val directory = destination.parentFile
         when {
             lower.endsWith(".zip") -> {
+                val emptyArchive = validateZipStructure(source)
                 // Raw streams are owned by their own use scopes before any
                 // wrapper is constructed, so a failing wrapper constructor
                 // cannot leak them.
@@ -380,18 +586,21 @@ internal object BugreportArchive {
                     ZipInputStream(rawInput).use { zip ->
                         destination.outputStream().buffered().use { rawOutput ->
                             ZipOutputStream(rawOutput).use { out ->
+                                var entryCount = 0
                                 var entry = zip.nextEntry
                                 while (entry != null) {
                                     // Count every entry, directories included,
                                     // before processing it.
                                     budget.countEntry()
+                                    entryCount++
                                     if (entry.isDirectory) {
-                                        drain(budget.counting(zip))
+                                        drainEntry(zip, budget, entry.size)
                                         out.putNextEntry(ZipEntry(entry.name))
                                         out.closeEntry()
                                     } else {
                                         val spooled = sanitizeEntry(
-                                            entry.name, zip, directory, redact, depth, budget)
+                                            entry.name, zip, directory, redact, depth,
+                                            budget, entry.size)
                                         try {
                                             out.putNextEntry(ZipEntry(entry.name))
                                             spooled.inputStream().use { it.copyTo(out) }
@@ -399,6 +608,10 @@ internal object BugreportArchive {
                                         } finally { spooled.delete() }
                                     }
                                     entry = zip.nextEntry
+                                }
+                                if (entryCount == 0 && !emptyArchive) {
+                                    throw IOException(
+                                        "BUGREPORT_MALFORMED_NESTED_ARCHIVE")
                                 }
                             }
                         }
@@ -409,20 +622,76 @@ internal object BugreportArchive {
                 val gzipped = !lower.endsWith(".tar")
                 source.inputStream().buffered().use { rawInput ->
                     val input = if (gzipped) GZIPInputStream(rawInput) else rawInput
-                    input.use { stream ->
-                        TarArchiveInputStream(stream).use { tar ->
+                    input.use stream@{ stream ->
+                        // Validate the first header block before trusting a
+                        // zero-entry read: garbage or a truncated header is
+                        // malformed, not an empty archive.
+                        val buffered = BufferedInputStream(stream)
+                        val firstBlock = ByteArray(512)
+                        var firstCount = 0
+                        buffered.mark(1024)
+                        while (firstCount < firstBlock.size) {
+                            val count = buffered.read(
+                                firstBlock, firstCount, firstBlock.size - firstCount)
+                            if (count < 0) break
+                            firstCount += count
+                        }
+                        if (firstCount < firstBlock.size ||
+                            !isValidTarHeader(firstBlock)) {
+                            throw IOException("BUGREPORT_MALFORMED_NESTED_ARCHIVE")
+                        }
+                        if (firstBlock.all { it == 0.toByte() }) {
+                            // End-of-archive blocks only: verify the whole
+                            // stream is zero padding (charged to the budget)
+                            // so entries hidden after a zero block cannot
+                            // be silently dropped, then write an empty tar.
+                            buffered.reset()
+                            var total = 0L
+                            val counted = budget.counting(buffered)
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                val count = counted.read(buffer)
+                                if (count < 0) break
+                                total += count
+                                for (index in 0 until count) {
+                                    if (buffer[index] != 0.toByte()) {
+                                        throw IOException(
+                                            "BUGREPORT_MALFORMED_NESTED_ARCHIVE")
+                                    }
+                                }
+                            }
+                            if (total % 512 != 0L) {
+                                throw IOException("BUGREPORT_MALFORMED_NESTED_ARCHIVE")
+                            }
+                            destination.outputStream().buffered().use { rawOutput ->
+                                val output =
+                                    if (gzipped) GZIPOutputStream(rawOutput) else rawOutput
+                                output.use { outStream ->
+                                    TarArchiveOutputStream(outStream, "UTF-8").use { out ->
+                                        out.setLongFileMode(
+                                            TarArchiveOutputStream.LONGFILE_POSIX)
+                                        out.finish()
+                                    }
+                                }
+                            }
+                            return@stream
+                        }
+                        buffered.reset()
+                        TarArchiveInputStream(buffered).use { tar ->
                             destination.outputStream().buffered().use { rawOutput ->
                                 val output = if (gzipped) GZIPOutputStream(rawOutput) else rawOutput
                                 output.use { outStream ->
                                     TarArchiveOutputStream(outStream, "UTF-8").use { out ->
                                         out.setLongFileMode(
                                             TarArchiveOutputStream.LONGFILE_POSIX)
+                                        var entryCount = 0
                                         var entry = tar.nextEntry
                                         while (entry != null) {
                                             budget.countEntry()
+                                            entryCount++
                                             when {
                                                 entry.isDirectory -> {
-                                                    drain(budget.counting(tar))
+                                                    drainEntry(tar, budget, entry.size)
                                                     val copy = TarArchiveEntry(entry.name)
                                                     copy.mode = entry.mode
                                                     out.putArchiveEntry(copy)
@@ -431,7 +700,7 @@ internal object BugreportArchive {
                                                 entry.isFile -> {
                                                     val spooled = sanitizeEntry(
                                                         entry.name, tar, directory,
-                                                        redact, depth, budget)
+                                                        redact, depth, budget, entry.size)
                                                     try {
                                                         val copy = TarArchiveEntry(entry.name)
                                                         copy.mode = entry.mode
@@ -446,9 +715,13 @@ internal object BugreportArchive {
                                                 // Links and other types are not
                                                 // repacked, but their data is
                                                 // still charged to the budget.
-                                                else -> drain(budget.counting(tar))
+                                                else -> drainEntry(tar, budget, entry.size)
                                             }
                                             entry = tar.nextEntry
+                                        }
+                                        if (entryCount == 0) {
+                                            throw IOException(
+                                                "BUGREPORT_MALFORMED_NESTED_ARCHIVE")
                                         }
                                         out.finish()
                                     }
@@ -475,8 +748,7 @@ internal object BugreportArchive {
                     }
                     val processed = File.createTempFile(".entry-", ".tmp", directory)
                     try {
-                        val innerExtension =
-                            innerName.substringAfterLast('.', "").lowercase()
+                        val innerExtension = entryExtension(innerName)
                         when {
                             isArchive(innerName) && depth < 2 -> writeSanitized(
                                 decompressed, processed, redact, depth + 1, innerName, budget)
@@ -502,7 +774,6 @@ internal object BugreportArchive {
                                     processed.outputStream().use { output ->
                                         input.copyTo(output)
                                     }
-                                }
                             // Extensionless or text-named binary content
                             // cannot be classified safely: explicit
                             // marker rather than altered or leaked bytes.

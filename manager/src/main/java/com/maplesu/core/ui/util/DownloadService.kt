@@ -257,12 +257,21 @@ class DownloadService : Service() {
                     published
                 }
                 ensureActive()
-                pendingUri = null
                 // A timeout/cancel may already have made this attempt FAILED, in
                 // which case the completion is rejected: do not offer an install/
-                // open action for a result the manager record disowns. The file
-                // itself stays where it was published; only the offer is dropped.
+                // open action for a result the manager record disowns, and do not
+                // leave the just-published file behind as an orphan that no
+                // resultUri points at. pendingUri therefore stays set, so the
+                // finally block deletes it, unless this attempt was accepted or
+                // another completed record already references the same Uri (e.g.
+                // a retry that landed on the same registry file), in which case
+                // the file belongs to that successful download.
                 val accepted = DownloadManager.markCompleted(id, uri)
+                if (accepted || DownloadManager.downloads.value.values.any {
+                        it.status == DownloadManager.Status.COMPLETED && it.resultUri == uri
+                    }) {
+                    pendingUri = null
+                }
 
                 notificationManager.cancel(id)
                 if (accepted) {
@@ -287,7 +296,14 @@ class DownloadService : Service() {
                     buildFailureNotification(displayName, verificationFailure)
                 )
             } finally {
-                pendingUri?.let { deleteDownload(it) }
+                // Re-check at delete time: a retry may have completed onto the
+                // same Uri after this attempt was rejected (or cancelled), and
+                // its file must not be deleted from under it.
+                pendingUri?.takeUnless { pending ->
+                    DownloadManager.downloads.value.values.any {
+                        it.status == DownloadManager.Status.COMPLETED && it.resultUri == pending
+                    }
+                }?.let { deleteDownload(it) }
             }
         }
         activeJobs[id] = job
