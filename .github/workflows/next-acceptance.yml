@@ -1,0 +1,188 @@
+name: Controlled signed Next acceptance APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_source:
+        description: Exact accepted candidate source commit
+        type: string
+        required: true
+      acceptance_run:
+        description: Completed final combination acceptance run
+        type: string
+        required: true
+      acceptance_artifact:
+        description: Accepted input archive and receipt artifact ID
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  acceptance:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      WORKFLOW_SOURCE: ${{ github.sha }}
+      CANDIDATE_SOURCE: ${{ inputs.candidate_source }}
+      ACCEPTANCE_RUN: ${{ inputs.acceptance_run }}
+      ACCEPTANCE_ARTIFACT: ${{ inputs.acceptance_artifact }}
+      GRADLE_USER_HOME: ${{ github.workspace }}/.build/acceptance-gradle
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out trusted default-branch controls
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the exact candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ inputs.candidate_source }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - name: Bind trusted workflow and candidate contexts before any signing material
+        run: |
+          python control/.github/scripts/next_acceptance_inputs.py --source $env:CANDIDATE_SOURCE --workflow-source $env:WORKFLOW_SOURCE --candidate-root "$env:GITHUB_WORKSPACE/source" guard
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Restore exact completed combination inputs
+        run: |
+          python control/.github/scripts/next_acceptance_inputs.py --source $env:CANDIDATE_SOURCE --workflow-source $env:WORKFLOW_SOURCE --candidate-root "$env:GITHUB_WORKSPACE/source" restore --run $env:ACCEPTANCE_RUN --artifact $env:ACCEPTANCE_ARTIFACT --output "$env:GITHUB_WORKSPACE/source/.build/acceptance-inputs" --github-env $env:GITHUB_ENV
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify native acceptance and restore the same SDK inputs
+        working-directory: source
+        run: |
+          python tools/check_release_acceptance.py --archive $env:MAPLESU_CANDIDATE_INPUTS --acceptance $env:MAPLESU_RELEASE_ACCEPTANCE --output "$env:GITHUB_WORKSPACE/source/NATIVE-ACCEPTANCE-VERIFIED.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/restore_release_inputs.py --archive $env:MAPLESU_CANDIDATE_INPUTS --github-env $env:GITHUB_ENV
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up MinGW host compiler
+        id: msys2
+        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Prepare the pinned production toolchains and locked dependencies
+        working-directory: source
+        run: |
+          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" 'platforms;android-37.0' 'build-tools;37.0.0' 'cmake;3.22.1' 'ndk;26.1.10909125' 'ndk;28.2.13676358'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal --target aarch64-linux-android
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m pip install -r requirements-native.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "MAPLESU_PYTHON=$((Get-Command python).Source)" >> $env:GITHUB_ENV
+          "ANDROID_SDK_ROOT=$env:ANDROID_HOME" >> $env:GITHUB_ENV
+          python tools/prepare_host_dependencies.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo +1.99.1-x86_64-pc-windows-gnu fetch --locked --manifest-path jailbreak-providers/ghostlock/extractor-native/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Freeze unpublished candidate version from candidate full history
+        run: |
+          python control/.github/scripts/next_acceptance_inputs.py --source $env:CANDIDATE_SOURCE --workflow-source $env:WORKFLOW_SOURCE --candidate-root "$env:GITHUB_WORKSPACE/source" prepare --identity "$env:GITHUB_WORKSPACE/source/manager-version.json" --github-env $env:GITHUB_ENV
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Regress the exact release candidate before signing
+        working-directory: source
+        env:
+          MINGW_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          ./gradlew.bat :image-core:checkUltraInitBootProducerFixtures :image-core:checkBootRecoveryFixtures :image-core:checkRamdiskRecoveryFileFixtures :manager:testReleaseUnitTest `
+            '-Pandroid.onlyEnableUnitTestForTheTestedBuildType=false' `
+            "-PmaplesuNormalPayloadDirectory=$env:MAPLESU_RELEASE_NORMAL_PAYLOAD" `
+            '-PmaplesuRustToolchain=1.99.1-x86_64-pc-windows-gnu' `
+            "-PmaplesuMingwBin=$env:MINGW_ROOT/ucrt64/bin" `
+            --dependency-verification strict --no-daemon --no-build-cache --no-configuration-cache --max-workers=2 --console=plain `
+            --tests 'com.maplesu.core.ui.screen.flash.*' `
+            --tests com.maplesu.core.ui.util.OperationErrorTextTest `
+            --tests com.maplesu.core.ui.component.OperationErrorsTest `
+            --tests dev.maplesu.manager.runtime.BoundedPageReadTest `
+            --tests com.maplesu.core.ui.screen.module.ModuleToggleStateTest `
+            --tests com.maplesu.core.ui.screen.module.ModuleRemovalStateTest `
+            --tests com.maplesu.core.ui.screen.module.ModuleOperationScopeTest `
+            --tests com.maplesu.core.ui.screen.module.FlashRecoveryActionContractTest `
+            --tests dev.maplesu.manager.runtime.ultra.UltraBugreportDiagnosticsTest `
+            --tests dev.maplesu.manager.workmode.ui.WorkModeSheetModelTest `
+            --tests dev.maplesu.manager.workmode.ui.SwitchFlowUltraEnvBlockerTest `
+            --tests dev.maplesu.manager.installer.InstallPartitionTest `
+            --tests dev.maplesu.manager.installer.InstallTargetDispatchTest `
+            --tests dev.maplesu.manager.installer.DirectInstallSourceWiringTest `
+            --tests dev.maplesu.manager.installer.DirectInstallPreparationContractTest `
+            --tests dev.maplesu.manager.ultrakernel.UltraInitBootRoutingTest `
+            --tests 'com.maplesu.core.ui.screen.install.*' `
+            --tests 'com.maplesu.core.ui.screen.settings.UltraEnvironmentPanel*' `
+            --tests dev.maplesu.manager.runtime.authorization.SuperuserEnabledOperationTest `
+            --tests dev.maplesu.manager.runtime.authorization.SuperuserSnapshotDetailedTest `
+            --tests dev.maplesu.manager.modules.compat.UltraModuleInstallCompletionTest `
+            --tests dev.maplesu.manager.modules.ModuleMutationFlowTest `
+            --tests dev.maplesu.manager.modules.ScriptModuleUninstallReconciliationTest `
+            --tests dev.maplesu.manager.modules.RootModuleTreeTest `
+            --tests dev.maplesu.manager.modules.RootModuleInventoryTest `
+            --tests dev.maplesu.manager.modules.ForeignDiskModuleTest `
+            --tests dev.maplesu.manager.modules.LiteModuleRuntimeStateTest `
+            --tests dev.maplesu.manager.ultrakernel.UltraKernelFragmentedCodeTest `
+            --tests dev.maplesu.manager.ultrakernel.UltraKernelInitTextPaddingTest `
+            --tests dev.maplesu.manager.ultrakernel.UltraKernelManagerClaimCarrierTest `
+            --tests dev.maplesu.manager.ultrakernel.UltraKernelManagerClaimSourceFragmentsTest `
+            --tests dev.maplesu.manager.ultrakernel.UltraKernelHeaderRetentionTest `
+            --tests dev.maplesu.manager.ultrakernel.InstallerRecoveryMetadataTest `
+            --tests dev.maplesu.manager.modules.ModuleInstallObservationTest `
+            --tests dev.maplesu.manager.modules.ModuleOperationWiringTest `
+            --tests dev.maplesu.manager.modules.webui.ModuleWebUiOrchestrationTest `
+            --tests dev.maplesu.manager.workmode.backend.KsuBackendRegistryTest `
+            --tests 'dev.maplesu.manager.jailbreak.*' `
+            --tests dev.maplesu.manager.ksu.KsuSettingsFeatureOutputTest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: next-acceptance-release-junit-${{ inputs.candidate_source }}
+          path: source/manager/build/test-results/testReleaseUnitTest/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 14
+      - name: Build the same-certificate acceptance APK without publication
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+          MAPLE_RELEASE_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          MAPLE_RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          MAPLE_RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          MINGW_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          & control/.github/scripts/sign_acceptance.ps1 -CandidateSource $env:CANDIDATE_SOURCE -WorkflowSource $env:WORKFLOW_SOURCE -CandidateRoot "$env:GITHUB_WORKSPACE/source"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify production certificate and exact same-build packaged inputs
+        run: |
+          $apks = @(Get-ChildItem -LiteralPath source/manager/build/outputs/apk/release -Filter '*.apk')
+          if ($apks.Count -ne 1) { throw 'Expected exactly one signed acceptance APK.' }
+          New-Item -ItemType Directory -Path source/manager/build/acceptance -Force | Out-Null
+          python control/.github/scripts/next_acceptance_inputs.py --source $env:CANDIDATE_SOURCE --workflow-source $env:WORKFLOW_SOURCE --candidate-root "$env:GITHUB_WORKSPACE/source" verify --apk $apks[0].FullName --inputs $env:MAPLESU_CANDIDATE_INPUTS --identity "$env:GITHUB_WORKSPACE/source/manager-version.json" --build-tools "$env:ANDROID_HOME/build-tools/37.0.0" --shim "$env:GITHUB_WORKSPACE/source/manager/build/generated/suShimJni/arm64-v8a/libmaplesu_l3_su.so" --output "$env:GITHUB_WORKSPACE/source/manager/build/acceptance/SIGNED-ACCEPTANCE.json"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: MapleSU-acceptance-${{ inputs.candidate_source }}
+          path: |
+            source/manager/build/outputs/apk/release/*.apk
+            source/manager/build/outputs/mapping/release/mapping.txt
+            source/manager/build/generated/suShimJni/arm64-v8a/libmaplesu_l3_su.so
+            source/manager/build/reports/su-shim/*.json
+            source/manager-version.json
+            source/NATIVE-ACCEPTANCE-VERIFIED.json
+            source/manager/build/acceptance/SIGNED-ACCEPTANCE.json
+          if-no-files-found: error
+          retention-days: 14
