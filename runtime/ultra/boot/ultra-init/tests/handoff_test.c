@@ -303,7 +303,7 @@ static const struct msu_deployment_namespace_record default_deployment = {
     .magic = MSU_DEPLOYMENT_NAMESPACE_MAGIC,
     .schema = MSU_DEPLOYMENT_NAMESPACE_SCHEMA,
     .bytes = sizeof(struct msu_deployment_namespace_record),
-    .name = "ABCD2345EFGH6789",
+    .name = {'A','B','C','D','2','3','4','5','E','F','G','H','6','7','8','9'},
 };
 
 static void reset(void) {
