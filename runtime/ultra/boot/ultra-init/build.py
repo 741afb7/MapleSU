@@ -78,7 +78,9 @@ def main():
     if build.exists():
         parser.error("build-dir must be new so a failed build retains no stale success receipt")
     inputs = [source / name for name in ("CMakeLists.txt", "main.c", "handoff.c", "handoff.h", "build.py",
-        "legacy_direct_bind.c", "legacy_direct_bind.h", "legacy_direct_loader.c", "legacy_direct_loader.h")]
+        "legacy_direct_bind.c", "legacy_direct_bind.h", "legacy_direct_loader.c", "legacy_direct_loader.h",
+        "work_layout.h", "work_layout.cpp", "work_graph.h", "work_graph.cpp", "work_layout_loader.c")]
+    inputs += [source.parents[1] / "policy" / name for name in ("kernel_layout.cpp", "kernel_layout.h")]
     inputs += [source.parents[1] / "identity/kernel" / name for name in
                ("manager_deployment_namespace.h", "manager_claim_loader.h")]
     before = [identity(path) for path in inputs]
@@ -88,7 +90,7 @@ def main():
     commands = [[str(args.cmake.resolve()), "-S", str(source), "-B", str(build), "-G", "Ninja",
                  "-DCMAKE_MAKE_PROGRAM=" + str(args.ninja.resolve()),
                  "-DCMAKE_TOOLCHAIN_FILE=" + str(toolchain), "-DANDROID_ABI=arm64-v8a",
-                 "-DANDROID_PLATFORM=android-31", "-DCMAKE_BUILD_TYPE=Release"],
+                 "-DANDROID_PLATFORM=android-31", "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release"],
                 [str(args.cmake.resolve()), "--build", str(build), "--target", "maplesu-ultra-init", "--", "-j2"]]
     for command in commands:
         subprocess.run(command, check=True)

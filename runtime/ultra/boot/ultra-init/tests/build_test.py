@@ -93,8 +93,13 @@ class BuildReceiptTest(unittest.TestCase):
         self.source = self.root / "runtime/ultra/boot/ultra-init"
         self.source.mkdir(parents=True)
         for name in ("CMakeLists.txt", "main.c", "handoff.c", "handoff.h", "legacy_direct_bind.c",
-                     "legacy_direct_bind.h", "legacy_direct_loader.c", "legacy_direct_loader.h"):
+                     "legacy_direct_bind.h", "legacy_direct_loader.c", "legacy_direct_loader.h",
+                     "work_layout.h", "work_layout.cpp", "work_graph.h", "work_graph.cpp", "work_layout_loader.c"):
             (self.source / name).write_bytes(("fixture:" + name).encode())
+        policy = self.root / "runtime/ultra/policy"
+        policy.mkdir(parents=True)
+        for name in ("kernel_layout.cpp", "kernel_layout.h"):
+            (policy / name).write_bytes(("fixture:" + name).encode())
         (self.source / "build.py").write_bytes(Path(spec.origin).read_bytes())
         headers = self.root / "runtime/ultra/identity/kernel"
         headers.mkdir(parents=True)
@@ -135,7 +140,8 @@ class BuildReceiptTest(unittest.TestCase):
         self.assertEqual(len(commands), 2)
         receipt = json.loads((self.output / "ULTRA-INIT-BUILD.json").read_bytes())
         bound = {Path(row["path"]).name: row for row in receipt["sources"]}
-        for name in ("legacy_direct_bind.c", "legacy_direct_bind.h", "legacy_direct_loader.c", "legacy_direct_loader.h"):
+        for name in ("legacy_direct_bind.c", "legacy_direct_bind.h", "legacy_direct_loader.c", "legacy_direct_loader.h",
+                     "work_layout.h", "work_layout.cpp", "work_graph.h", "work_graph.cpp", "work_layout_loader.c"):
             self.assertEqual(bound[name], self.api.identity(self.source / name))
         self.assertEqual(receipt["artifact"], self.api.identity(self.output / "maplesu-ultra-init"))
         self.assertFalse(receipt["elf"]["executed"])
@@ -143,6 +149,11 @@ class BuildReceiptTest(unittest.TestCase):
     def test_loader_change_during_build_leaves_no_success_receipt(self):
         with self.assertRaisesRegex(RuntimeError, "ULTRA_INIT_SOURCE_CHANGED_DURING_BUILD"):
             self.execute("legacy_direct_loader.c")
+        self.assertFalse((self.output / "ULTRA-INIT-BUILD.json").exists())
+
+    def test_work_graph_change_during_build_leaves_no_success_receipt(self):
+        with self.assertRaisesRegex(RuntimeError, "ULTRA_INIT_SOURCE_CHANGED_DURING_BUILD"):
+            self.execute("work_graph.cpp")
         self.assertFalse((self.output / "ULTRA-INIT-BUILD.json").exists())
 
 

@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "legacy_direct_loader.h"
 #include "legacy_direct_bind.h"
+#include "work_layout.h"
 #include <errno.h>
 #include <ctype.h>
 #include <fcntl.h>
@@ -187,6 +188,10 @@ long msu_load_bridge_fd(int fd, const char *parameters)
         at += (size_t)count;
     }
     long result = -1;
+    if (!error) {
+        const int selected = msu_load_bridge_layout(module, &bytes);
+        if (selected < 0) error = -selected;
+    }
     if (!error) {
         const int bound = msu_bind_legacy_direct(module, bytes, resolve_boot_symbols, NULL);
         if (bound < 0) error = -bound;
