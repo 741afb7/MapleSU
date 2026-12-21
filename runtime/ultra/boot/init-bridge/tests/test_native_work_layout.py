@@ -149,6 +149,22 @@ class NativeWorkChecks(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     native.verify(proof)
 
+    def test_legacy_reap_and_abandon_work_object_is_required(self):
+        proof = copy.deepcopy(self.fixture.proof)
+        self.assertIn('producer/module/maplesu_boot_sdk', proof['compilerObjects'])
+        del proof['compilerObjects']['producer/module/maplesu_boot_sdk']
+        with self.assertRaisesRegex(ValueError, 'CONSUMER_SET'):
+            native.verify(proof)
+
+    def test_rebound_command_must_still_consume_the_actual_overlay(self):
+        proof = copy.deepcopy(self.fixture.proof)
+        row = proof['compilerObjects']['producer/module/maplesu_boot_sdk']
+        path = Path(row['command']['path'])
+        path.write_text('deps_fixture := /other-kernel/include/linux/workqueue.h\n')
+        row['command'] = native.identity(path)
+        with self.assertRaisesRegex(ValueError, 'COMPILED_WORKQUEUE_HEADER'):
+            native.verify(proof)
+
     def test_changed_inner_bytes_fail_even_when_outer_build_is_rebound(self):
         raw = self.fixture.inputs.bridge.read_bytes()
         embedded = native.inspect_embedded(raw)

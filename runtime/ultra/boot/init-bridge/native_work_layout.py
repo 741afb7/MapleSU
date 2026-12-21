@@ -17,7 +17,7 @@ from claim_work_layout import (CompiledWorkContract, WORK_CONSUMERS, VARIANT,
                                explicit_dwarf_alignments, overlay_bytes)
 from bridge_work_layout import type_graphs, variant_section
 
-CONSUMERS = ('boot_events',) + tuple('host/' + name for name in WORK_CONSUMERS)
+CONSUMERS = ('boot_events', 'producer/module/maplesu_boot_sdk') + tuple('host/' + name for name in WORK_CONSUMERS)
 DELAYED_CONSUMERS = {'host/manager_resident_host', 'host/manager_su_runtime_factory',
                      'host/su_observed_install_source'}
 
