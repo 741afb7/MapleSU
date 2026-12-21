@@ -700,6 +700,7 @@ OwnedJson owner_request_failure_json() noexcept {
 template <typename Body>
 jstring guarded(JNIEnv* env, const char* operation, Body&& body, const KModErr* sdk_error = nullptr) {
     const auto trace_id = maplesu::sdk_call_trace_begin(operation);
+    int trace_errno = -1;
     kernel_module::maplesu_request_owner_failure_reset();
     cJSON* root = begin(operation);
     try {
@@ -714,7 +715,12 @@ jstring guarded(JNIEnv* env, const char* operation, Body&& body, const KModErr* 
             }
             // Snapshot before cleanup; its errno/session changes belong to cleanup.
             if (cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(root, "ok"))) {
-                auto diagnostic = owner_request_failure_json();
+                const auto failure = kernel_module::maplesu_request_owner_failure_diagnostic();
+                const auto* primary = cJSON_GetObjectItemCaseSensitive(root, "sdkErrorCode");
+                if (failure.phase != kernel_module::RequestOwnerFailurePhase::None &&
+                    cJSON_IsNumber(primary) && primary->valuedouble == static_cast<double>(failure.code))
+                    trace_errno = failure.system_errno;
+                auto diagnostic = owner_request_failure_json(failure);
                 if (diagnostic) (void)attach_owned_json(root, "sdkOwnerRequestDiagnostic", diagnostic.release());
             }
             // Finalize after the body and its receipt have returned, before the
@@ -756,7 +762,7 @@ jstring guarded(JNIEnv* env, const char* operation, Body&& body, const KModErr* 
     }
     const auto* result_code = cJSON_GetObjectItemCaseSensitive(root, "sdkErrorCode");
     maplesu::sdk_call_trace_event(operation, trace_id, "call_end",
-        cJSON_IsNumber(result_code) ? static_cast<int64_t>(result_code->valuedouble) : kBridgeAlloc, -1);
+        cJSON_IsNumber(result_code) ? static_cast<int64_t>(result_code->valuedouble) : kBridgeAlloc, trace_errno);
     return finish(env, root, operation, {});
 }
 
