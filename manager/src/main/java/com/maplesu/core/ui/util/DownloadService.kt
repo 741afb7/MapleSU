@@ -309,22 +309,24 @@ class DownloadService : Service() {
                 // another claim still protects the location, release
                 // retains this attempt's pendingUri as a deferred
                 // deletion instead of dropping it, and the final
-                // claimant's release returns it here -- even if that
-                // attempt failed before publishing anything itself.
+                // claimant's release deletes it -- even if that attempt
+                // failed before publishing anything itself. The unlink
+                // itself runs inside DownloadManager's state lock (see
+                // releaseResultClaim), so a retry cannot claim, publish
+                // and complete at the same path between the decision and
+                // the deletion and lose its verified file to this
+                // attempt's inherited cleanup.
                 val disownedUri = pendingUri
-                val urisToDelete = claimedResultKey?.let {
-                    DownloadManager.releaseResultClaim(id, it, disownedUri)
-                } ?: if (disownedUri != null &&
-                    DownloadManager.downloads.value.values.none {
-                        it.status == DownloadManager.Status.COMPLETED &&
-                            it.resultUri == disownedUri
+                val claimedKey = claimedResultKey
+                if (claimedKey != null) {
+                    DownloadManager.releaseResultClaim(id, claimedKey, disownedUri) {
+                        deleteDownload(it)
                     }
-                ) {
-                    listOf(disownedUri)
-                } else {
-                    emptyList()
+                } else if (disownedUri != null) {
+                    DownloadManager.deleteDisownedIfUnreferenced(disownedUri) {
+                        deleteDownload(it)
+                    }
                 }
-                urisToDelete.forEach { deleteDownload(it) }
             }
         }
         activeJobs[id] = job

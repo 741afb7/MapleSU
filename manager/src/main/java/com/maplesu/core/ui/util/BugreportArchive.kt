@@ -65,7 +65,20 @@ internal object BugreportArchive {
 
     fun redact(text: String, knownSecrets: Collection<String> = emptyList()): String = redactor(knownSecrets)(text)
 
-    private fun redactor(knownSecrets: Collection<String>): (String) -> String {
+    // Secret shapes without a label, redacted only when discovery was
+    // incomplete (see pack): an undiscovered labelled value repeated
+    // unlabelled in a trace is indistinguishable from a hash, so the
+    // degraded report sacrifices hash-shaped diagnostics rather than
+    // risk shipping the credential -- or denying the whole report.
+    private val unlabelledTokenLike =
+        Regex("(?<![A-Za-z0-9_-])(?:0x)?[0-9a-fA-F]{16,128}(?![A-Za-z0-9_-])")
+    private val unlabelledKeyLike =
+        Regex("(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{48}(?![A-Za-z0-9_-])")
+
+    private fun redactor(
+        knownSecrets: Collection<String>,
+        discoveryIncomplete: Boolean = false,
+    ): (String) -> String {
         val known = knownSecrets.filter { it.length >= 16 }.distinct().map {
             Regex("(?<![A-Za-z0-9_-])${Regex.escape(it)}(?![A-Za-z0-9_-])")
         }
@@ -78,6 +91,10 @@ internal object BugreportArchive {
                 }
             }
             known.forEach { safe = safe.replace(it, "<REDACTED>") }
+            if (discoveryIncomplete) {
+                safe = unlabelledKeyLike.replace(safe, "<REDACTED-KEY>")
+                safe = unlabelledTokenLike.replace(safe, "<REDACTED-TOKEN>")
+            }
             safe = keyLike.replace(safe, "<REDACTED-KEY>")
             privateSdkDirectory.replace(safe, "/data/<private>")
         }
@@ -174,24 +191,32 @@ internal object BugreportArchive {
         // cannot decompress anything the pack itself would not. An
         // archive the scan cannot read is replaced by a marker during
         // packing (fail closed), so its contents never ship either way.
-        // The one failure that must not be swallowed is the discovery
-        // limit: sanitization has no equivalent cap, so publishing with
-        // the partial redactor would ship unlabelled repeats of every
-        // secret past the limit. That aborts the pack instead.
-        files.filter { isArchive(it.name) }.forEach { file ->
+        // Discovery past the secret limit cannot be completed, and
+        // publishing the nested archives with the partial redactor
+        // would ship unlabelled repeats of every secret past the limit.
+        // Aborting the whole pack for that also denies the unrelated
+        // Manager traces, which need no privileged attachment to export.
+        // Degrade instead: omit every nested archive (marker entry
+        // below, so the omission is visible in the report), keep the
+        // traces, and redact secret-shaped unlabelled values in them,
+        // since an undiscovered secret repeated unlabelled there is
+        // indistinguishable from a hash.
+        var discoveryIncomplete = false
+        for (file in files.filter { isArchive(it.name) }) {
+            if (discoveryIncomplete) break
             try {
                 collectArchiveSecrets(
                     file, file.name, depth = 0, destination.parentFile,
                     ArchiveBudget(), secrets)
-            } catch (error: SecretDiscoveryLimitException) {
-                throw error
+            } catch (_: SecretDiscoveryLimitException) {
+                discoveryIncomplete = true
             } catch (_: Exception) {
                 // Sanitizing below markers the unreadable archive.
             } catch (_: StackOverflowError) {
             } catch (_: OutOfMemoryError) {
             }
         }
-        val redact = redactor(secrets)
+        val redact = redactor(secrets, discoveryIncomplete)
         val temporary = File.createTempFile(".bugreport-", ".tmp", destination.parentFile)
         try {
             GZIPOutputStream(temporary.outputStream().buffered()).use { gzip ->
@@ -203,11 +228,25 @@ internal object BugreportArchive {
                         // them verbatim would bypass redaction entirely.
                         val extension = entryExtension(file.name)
                         val copy = if (extension in textExtensions ||
-                            extension.isEmpty() || isArchive(file.name)) {
+                            extension.isEmpty() || isArchive(file.name) ||
+                            discoveryIncomplete) {
                             File.createTempFile(".redacted-", ".tmp", destination.parentFile)
                         } else null
                         try {
-                            if (copy != null) writeSanitized(file, copy, redact, depth = 0)
+                            if (discoveryIncomplete &&
+                                (isArchive(file.name) ||
+                                    (extension !in textExtensions &&
+                                        extension.isNotEmpty()))) {
+                                // Degraded pack: only redacted text ships.
+                                // Archives and named binaries are omitted
+                                // whole, since neither can be checked
+                                // against the undiscovered secrets.
+                                copy!!.writeText(
+                                    "bugreportRedactionError: " +
+                                        "SECRET_DISCOVERY_LIMIT_ARCHIVE_OMITTED\n")
+                            } else if (copy != null) {
+                                writeSanitized(file, copy, redact, depth = 0)
+                            }
                             val source = copy ?: file
                             val entry = TarArchiveEntry(source, file.relativeTo(directory).invariantSeparatorsPath)
                             tar.putArchiveEntry(entry)
@@ -229,13 +268,13 @@ internal object BugreportArchive {
 
     // Upper bound on discovered secrets: each becomes a compiled regex in
     // the redactor, so an archive full of labelled values must not turn
-    // collection into unbounded memory/CPU. Past the cap discovery fails
-    // and pack publishes nothing: sanitization enforces no equivalent
-    // limit, so a partial redactor would leave unlabelled repeats of the
-    // undiscovered secrets in the exported report.
+    // collection into unbounded memory/CPU. Past the cap discovery is
+    // incomplete and pack degrades (nested archives omitted, secret-
+    // shaped unlabelled values redacted) instead of publishing the
+    // archives with a partial redactor or denying the whole report.
     private const val MAX_COLLECTED_SECRETS = 8192
 
-    /** Discovery hit [MAX_COLLECTED_SECRETS]; never swallowed by a scan. */
+    /** Discovery hit [MAX_COLLECTED_SECRETS]; pack degrades, scans rethrow. */
     private class SecretDiscoveryLimitException :
         IOException("BUGREPORT_TOO_MANY_SECRETS")
 

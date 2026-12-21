@@ -87,23 +87,38 @@ object DownloadManager {
     }
 
     /**
-     * Releases [id]'s claim on [key] and returns the disowned files the
-     * caller must delete now: [pendingUri] (this attempt's own file, if
-     * it published one it does not own) plus any deletion deferred by an
-     * earlier attempt on the same location. Files are returned only
-     * when no other attempt still claims the location and no completed
-     * record references it.
+     * Releases [id]'s claim on [key] and deletes the disowned files:
+     * [pendingUri] (this attempt's own file, if it published one it does
+     * not own) plus any deletion deferred by an earlier attempt on the
+     * same location. Files are deleted only when no other attempt still
+     * claims the location and no completed record references it.
      *
      * If another claim still protects the location, [pendingUri] is
      * retained in [deferredResultDeletions] instead of being dropped:
      * the remaining claimant may fail before publishing anything, and
-     * its release -- as the final claimant -- then returns the deferred
+     * its release -- as the final claimant -- then deletes the deferred
      * file even though it has no pending file of its own. If a
      * completed record references the location, the file belongs to
      * that record, so any deferred obligation is discarded rather than
      * executed by a later release.
+     *
+     * [delete] runs inside [stateLock], atomically with the decision:
+     * claimResult and markCompleted take the same lock, and a registry
+     * attempt claims its deterministic path before publishing to it, so
+     * no retry can claim, publish and complete at this location between
+     * the decision and the unlink and then have its verified file
+     * removed by this attempt's inherited cleanup. Deleting outside the
+     * lock left exactly that window. The deletion is a local unlink or
+     * MediaStore IPC that never re-enters this object, so holding the
+     * lock across it cannot deadlock; it only briefly delays progress
+     * and completion transitions.
      */
-    internal fun releaseResultClaim(id: Int, key: String, pendingUri: Uri?): List<Uri> =
+    internal fun releaseResultClaim(
+        id: Int,
+        key: String,
+        pendingUri: Uri?,
+        delete: (Uri) -> Unit,
+    ) {
         synchronized(stateLock) {
             val claimants = resultClaims[key]
             claimants?.remove(id)
@@ -112,25 +127,37 @@ object DownloadManager {
                 it.status == Status.COMPLETED && it.resultUri?.toString() == key
             }
             when {
-                referencedByCompleted -> {
-                    deferredResultDeletions.remove(key)
-                    emptyList()
-                }
+                referencedByCompleted -> deferredResultDeletions.remove(key)
                 !claimants.isNullOrEmpty() -> {
                     if (pendingUri != null) {
                         deferredResultDeletions.getOrPut(key) { mutableSetOf() }
                             .add(pendingUri)
                     }
-                    emptyList()
                 }
                 else -> {
                     val toDelete = deferredResultDeletions.remove(key)
                         ?.toMutableSet() ?: mutableSetOf()
                     if (pendingUri != null) toDelete.add(pendingUri)
-                    toDelete.toList()
+                    toDelete.forEach(delete)
                 }
             }
         }
+    }
+
+    /**
+     * Deletes a disowned file that no claim was ever taken on, under the
+     * same lock and completed-reference check as [releaseResultClaim],
+     * so the check and the unlink cannot be split by a completion
+     * referencing the same location.
+     */
+    internal fun deleteDisownedIfUnreferenced(uri: Uri, delete: (Uri) -> Unit) {
+        synchronized(stateLock) {
+            val referenced = _downloads.value.values.any {
+                it.status == Status.COMPLETED && it.resultUri == uri
+            } || !resultClaims[uri.toString()].isNullOrEmpty()
+            if (!referenced) delete(uri)
+        }
+    }
 
     fun registerLocalSave(
         fileName: String,

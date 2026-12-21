@@ -387,7 +387,7 @@ class BugreportArchiveTest {
         assertFalse(inner.getValue("inner.log").contains(token))
     }
 
-    @Test fun tooManyDiscoveredSecretsAbortsPackInsteadOfPublishing() {
+    @Test fun tooManyDiscoveredSecretsOmitsArchivesButKeepsTraces() {
         val directory = temporary.newFolder("too-many-secrets-report")
         File(directory, "nested.zip").outputStream().use { raw ->
             ZipOutputStream(raw).use { zip ->
@@ -398,11 +398,20 @@ class BugreportArchiveTest {
                 zip.closeEntry()
             }
         }
-        val destination = File(temporary.root, "too-many-secrets.tar.gz")
-        assertThrows(IOException::class.java) {
-            BugreportArchive.pack(directory, destination)
-        }
-        assertFalse(destination.exists())
+        // The last labelled value is past the discovery cap; repeated
+        // unlabelled in a trace it must still not ship, and the trace
+        // itself must remain exportable instead of the whole pack
+        // aborting over the privileged attachment.
+        val undiscovered = "%016x".format(8192)
+        File(directory, "basic.txt").writeText(
+            "MapleSU stage=ATTESTING\napp_process --credential $undiscovered\n")
+        val entries = unpack(BugreportArchive.pack(
+            directory, File(temporary.root, "too-many-secrets.tar.gz")))
+        assertTrue(entries.getValue("nested.zip").toString(Charsets.UTF_8)
+            .contains("SECRET_DISCOVERY_LIMIT_ARCHIVE_OMITTED"))
+        val basic = entries.getValue("basic.txt").toString(Charsets.UTF_8)
+        assertTrue(basic.contains("stage=ATTESTING"))
+        assertFalse(basic.contains(undiscovered))
     }
 
     @Test fun duplicateZipEntriesAreRenamedAndPreserved() {

@@ -134,18 +134,21 @@ static int msu_reap_bounded(pid_t child, int *status, int64_t timeout_ms) {
  * layer can count them exactly -- the reaper thread is the sole waitpid
  * owner of its pid, so it is also the only place that learns the child
  * exited; the Kotlin side must never waitpid the pid again (reuse hazard)
- * and therefore cannot decrement a counter of its own. startStreaming
- * refuses new sessions with the existing START_LIMIT result while the
- * deferred count is at the cap. The cap mirrors HookSuEndpoint's
+ * and therefore cannot decrement a counter of its own. Every child entry
+ * point -- startStreaming, the one-shot run, and the control apply --
+ * refuses to fork while the deferred count is at the cap, each with its
+ * existing failure result (START_LIMIT, exit 127, -EAGAIN), so no new
+ * result semantics reach any caller. Gating only startStreaming left the
+ * other two able to fork, time out and hand off another reaper after the
+ * cap was reached, accumulating parked threads and still-running children
+ * across repeated serial calls. The cap mirrors HookSuEndpoint's
  * GLOBAL_SESSION_LIMIT: deferred waiters may not exceed the global session
  * budget itself. Keep the two in sync. Children already in flight when the
  * cap is reached can still hand off, so the count can overshoot by at most
- * the number of concurrently admitted/streaming children, which the
- * registry and the stream table already bound. Deferred children from the
- * one-shot and control paths count toward the cap too (they are the same
- * native work), but those manager-internal entries are not themselves
- * gated: refusing them would need new result semantics, and their callers
- * are synchronous and concurrency-bound.
+ * the number of concurrently admitted children, which the registry, the
+ * stream table and the synchronous one-shot/control callers already bound;
+ * once at the cap, no entry point admits another child until a deferred
+ * child exits and its reaper frees the slot.
  */
 #define MSU_MAX_DEFERRED_REAPERS 4
 
@@ -428,6 +431,15 @@ Java_dev_maplesu_manager_runtime_NativeSu_run(JNIEnv *env, jobject thiz, jlong t
             return msu_bundle_message(env, MSU_EXIT_EXEC_FAILED,
                                       "maplesu_su: argv conversion failed");
         }
+    }
+
+    /* Deferred-reaper budget: refuse before forking while parked waiters
+     * are at the cap (see MSU_MAX_DEFERRED_REAPERS). Exit 127 is the
+     * existing "nothing ran" result, so callers need no new handling. */
+    if (msu_deferred_reapers_at_cap()) {
+        msu_free_argv(argv, (size_t)argc);
+        return msu_bundle_message(env, MSU_EXIT_EXEC_FAILED,
+                                  "maplesu_su: deferred reaper limit");
     }
 
     /* Concurrent children must not retain another command's output writers. */
@@ -1077,6 +1089,12 @@ Java_dev_maplesu_manager_runtime_NativeSuControl_apply(JNIEnv *env, jobject thiz
     if (length < 88 || length > (jsize)MSU_CONTROL_REQUEST_MAX) return -22;
     (*env)->GetByteArrayRegion(env, request, 0, length, (jbyte *)buffer);
     if ((*env)->ExceptionCheck(env)) return -14; /* EFAULT */
+
+    /* Deferred-reaper budget, as in the other entry points: -EAGAIN is a
+     * plain negative errno, never success, and tells the caller the
+     * request was not applied and may be retried once a deferred child
+     * exits. */
+    if (msu_deferred_reapers_at_cap()) return -EAGAIN;
 
     child = fork();
     if (child < 0) return MSU_CONTROL_LOCAL_FAILURE;
