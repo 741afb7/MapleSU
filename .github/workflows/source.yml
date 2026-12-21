@@ -280,6 +280,20 @@ jobs:
           python-version: '3.12'
       - name: Fault-inject partial SU publication and asynchronous cleanup
         run: python .github/scripts/test_su_cleanup.py --out .build/su-cleanup
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify complete JNI child ownership and concurrency
+        run: sudo -E python3 scripts/tests/test-native-su-cleanup.py --out .build/su-cleanup/jni
+      - name: Verify complete module capture and Issue 64 record facts
+        run: |
+          sudo -E python3 scripts/tests/test-module-environment-capture.py --out .build/su-cleanup/capture
+          python scripts/tests/test-issue64-install-records.py --out .build/su-cleanup/issue64
+      - name: Rebuild the exact JNI reference with the pinned NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+          python tools/build_su_jni_shim.py --ndk "$ANDROID_HOME/ndk/28.2.13676358" --output .build/su-cleanup/reference/libmaplesu_l3_su.so --provenance .build/su-cleanup/reference/BUILD.json
       - name: Verify release acceptance and retained-input failure boundaries
         run: python -m unittest discover -s tools/tests -p test_release_acceptance.py -v
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -460,7 +474,10 @@ jobs:
           python-version: '3.12'
       - name: Verify bounded native module environment capture
         if: runner.os == 'Linux'
-        run: sudo -E python3 scripts/tests/test-module-environment-capture.py --out "${{ runner.temp }}/module-environment-capture"
+        run: |
+          sudo -E python3 scripts/tests/test-module-environment-capture.py --out "${{ runner.temp }}/module-environment-capture"
+          python scripts/tests/test-issue64-install-records.py --out "${{ runner.temp }}/issue64-install-records"
+          sudo -E python3 scripts/tests/test-native-su-cleanup.py --out "${{ runner.temp }}/native-su-cleanup"
       - name: Preserve native capture regression receipts
         if: always() && runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -469,6 +486,10 @@ jobs:
           path: |
             ${{ runner.temp }}/module-environment-capture/RESULT.json
             ${{ runner.temp }}/module-environment-capture/*.log
+            ${{ runner.temp }}/issue64-install-records/RESULT.json
+            ${{ runner.temp }}/issue64-install-records/*.log
+            ${{ runner.temp }}/native-su-cleanup/RESULT.json
+            ${{ runner.temp }}/native-su-cleanup/*.log
           if-no-files-found: error
       - name: Verify extractor dependency files
         run: python jailbreak-providers/ghostlock/build_extractor.py --verify-only

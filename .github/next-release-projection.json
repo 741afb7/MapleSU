@@ -78,10 +78,10 @@
     },
     {
       "path": ".github/workflows/source.yml",
-      "bytes": 40898,
-      "sha256": "742dba6f1237da584c22392f9d0d8b5fb746568b227eb40da4ae545e44b95fc2",
+      "bytes": 42335,
+      "sha256": "53332eae4669147465ac4d07ad25e52668090877e6bd85b8b13557ae3750adbd",
       "allOriginalTestCommandsPreserved": true,
-      "newRegressionCommands": 5
+      "newRegressionCommands": 7
     },
     {
       "path": ".inputs/zygisk-next-sdk-r7/SDK-SOURCE-SELECTION.json",

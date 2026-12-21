@@ -141,6 +141,7 @@ static int test_poll(pollfd* fds, nfds_t count, int timeout) {
 static ssize_t test_read(int fd, void* out, size_t bytes) {
     if (!synthetic) return read(fd, out, bytes);
     std::memset(out, scenario == "bad-frame" ? 'a' : 0, bytes);
+    if (scenario == "bad-frame") { const int64_t error = 0; std::memcpy(out, &error, sizeof(error)); }
     if (scenario == "frame-error") {
         const int64_t error = -EACCES;
         std::memcpy(out, &error, sizeof(error));
