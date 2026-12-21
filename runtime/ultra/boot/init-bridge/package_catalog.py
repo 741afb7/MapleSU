@@ -175,6 +175,16 @@ def inspect_component(row, plan_root):
     require(actual["cfiMode"] == manifest["cfiMode"], "ULTRA_CATALOG_COMPONENT_CFI_CLASSIFICATION")
     require(actual["pageBytes"] == manifest["pageSize"] and
             actual["metadataDisplacement"] == manifest["metadataDisplacement"], "ULTRA_CATALOG_COMPONENT_METADATA")
+    work_api = api.native_work_layout_api()
+    variant = api.inspect_work_variant((root / manifest["bridge"]).read_bytes(),
+        sources.get("workLayoutVariant"), common, manifest["kernelRelease"], config, actual)
+    require((variant is not None) == ("work_variant_proof" in sources["inputs"]),
+            "ULTRA_CATALOG_COMPONENT_WORK_PROOF_INPUT")
+    if variant is not None:
+        require(read_json(Path(sources["inputs"]["work_variant_proof"]["path"])) == variant,
+                "ULTRA_CATALOG_COMPONENT_WORK_PROOF")
+        dependencies += work_api.proof_dependencies(variant)
+        dependencies += selection_sources(read_json(Path(variant["sourceSelection"]["path"])))[1]
     proof = {"schema": "maplesu-init-bridge-component/1", "manifestSha256": files["manifest.json"]["sha256"],
              "sourceGenerationSha256": generation, "kmi": manifest["kmi"], "architecture": "arm64",
              "pageSize": manifest["pageSize"], "cfiMode": manifest["cfiMode"],

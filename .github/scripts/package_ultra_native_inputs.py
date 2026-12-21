@@ -54,6 +54,28 @@ def main():
                 if path.is_symlink() or not path.resolve().is_relative_to(directory.resolve()):
                     raise ValueError('Invalid asset path')
                 assets['assets/' + prefix + '/' + path.relative_to(directory).as_posix()] = path.read_bytes()
+    import sys
+    sys.path.insert(0, str(ROOT / 'runtime/ultra/boot/init-bridge'))
+    import native_work_layout
+    component_catalog = json.loads(assets['assets/ultra-init-bridge/catalog-kmi.json'])
+    work_variants = []
+    for component in component_catalog['components']:
+        prefix = 'assets/ultra-init-bridge/' + component['prefix']
+        declaration = json.loads(assets[prefix + 'manifest.json'])
+        module = assets[prefix + declaration['bridge']]
+        sources = json.loads(assets[prefix + declaration['bundleSources']])
+        embedded = native_work_layout.inspect_embedded(module)
+        proof = sources.get('workLayoutVariant')
+        if (embedded is not None) != (proof is not None):
+            raise ValueError('Embedded OEM bridge proof differs')
+        if embedded is not None:
+            inner = native_work_layout.verify_embedded(module, proof)
+            if component['kmi'] != 'android14-6.1':
+                raise ValueError('Embedded OEM bridge family differs')
+            work_variants.append(dict(kmi=component['kmi'], sha256=sha(inner), bytes=len(inner),
+                outerSha256=sha(module), proofSha256=sha(json.dumps(proof, sort_keys=True).encode())))
+    if len(work_variants) != 1:
+        raise ValueError('Exactly one compiled OEM bridge is required')
     def descriptor(family, item):
         checked(assets['assets/ultra-manager-claim/' + family + '/claim.so'], item)
         compressed = b''.join(checked(assets['assets/ultra-manager-claim/' + row['path']], row)
@@ -82,7 +104,6 @@ def main():
         sdk = json.loads(products['sdk/SDK-RELEASE.json'])
         sdk_archive = products['sdk/lib/arm64-v8a/libkernel_module_kit_static.a']
         checked(sdk_archive, sdk['archive'])
-        import sys
         sys.path.insert(0, str(ROOT / 'tools'))
         from check_retained_sdk_lineage import verify as verify_lineage
         lineage_path = ROOT / '.github/retained-sdk-lineage.json'
@@ -110,6 +131,7 @@ def main():
                     asset=archive.name, bytes=archive.stat().st_size, sha256=sha(archive.read_bytes()))
     receipt = dict(status='PACKAGED', deliverableAccepted=False, originalLock=lock, newLock=new_lock,
                    freshNativePublication=publication, descriptors=descriptors,
+                   nativeWorkLayoutVariants=work_variants,
                    inheritedSdkBuildId=sdk['sdkBuildId'], inheritedSdkArchive=sdk['archive'],
                    sdkHelperBackendUnchanged=True, sdkRecompiled=False,
                    changedSelectionOnlyInputs=changed_selected_only,

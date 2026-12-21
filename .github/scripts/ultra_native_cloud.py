@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -63,14 +64,19 @@ def freeze():
     return path, builder
 
 
-def module_inner(family):
-    folder = BASE / family
+def module_inner(family, work_variant=False):
+    folder = BASE / family / 'work56' if work_variant else BASE / family
     selection, _ = freeze()
     source = Path('/opt/ddk/src') / family
     kernel = Path('/opt/ddk/kdir') / family
     llvm, = sorted(Path('/opt/ddk/clang').glob('*/bin'))
     environment = dict(os.environ, PATH=str(llvm) + os.pathsep + os.environ['PATH'],
                        PYTHONDONTWRITEBYTECODE='1', SOURCE_DATE_EPOCH='1700000000')
+    if work_variant:
+        if family != 'android14-6.1':
+            raise ValueError('OEM work variant belongs to android14-6.1 only')
+        from claim_work_layout import install_overlay
+        install_overlay(source / 'include/linux/workqueue.h', folder)
     for name in ('module', 'reference-stage'):
         run(folder, 'stage-' + name, [sys.executable, BRIDGE / 'stage.py', '--repo-root', ROOT,
             '--kernel-source', source, '--kernel-build', kernel, '--current-source-selection', selection,
@@ -80,6 +86,24 @@ def module_inner(family):
         '--module-source', folder / 'reference-stage', '--kernel-build', kernel,
         '--llvm-bin', llvm, '--evidence', folder / 'reference-evidence'], env=environment)
     module = folder / 'module'
+    work_proof = None
+    if family == 'android14-6.1' and not work_variant:
+        sys.path.insert(0, str(BRIDGE))
+        import native_work_layout
+        work_proof = folder / 'work56/work-layout-proof/PROOF.json'
+        proof = native_work_layout.verify(json.loads(work_proof.read_bytes()))
+        if (source / 'include/linux/workqueue.h').read_bytes() != Path(proof['beforeHeader']['path']).read_bytes():
+            raise ValueError('Standard workqueue header was not preserved')
+        section = module / 'work-layout-section.bin'
+        shutil.copyfile(proof['section']['path'], section)
+        shutil.copyfile(work_proof, module / 'WORK-LAYOUT-VARIANT.json')
+        if not re.fullmatch(r'[A-Za-z0-9_./-]+', str(section)):
+            raise ValueError('Unexpected native section assembly path')
+        (module / 'work_layout_variant.S').write_text(
+            '.section .msu.bridge.work56,"",%progbits\n.incbin "' + str(section) +
+            '"\n.section .note.GNU-stack,"",%progbits\n')
+        (module / 'work-layout-variant.mk').write_text('maplesu_ultra_bridge-y += work_layout_variant.o\n')
+        work_proof = module / 'WORK-LAYOUT-VARIANT.json'
     inputs = sorted(path for path in module.rglob('*') if path.is_file())
     command = [sys.executable, BRIDGE / 'build_target.py', '--repo-root', ROOT,
         '--kernel-source', source, '--kernel-build', kernel, '--llvm-bin', llvm,
@@ -91,18 +115,33 @@ def module_inner(family):
             '--python-dependency-manifest-sha256', identity(BASE / 'PYTHON-DEPENDENCY.json')['sha256']]
     for path in inputs:
         command += ['--source', path]
+    if work_variant:
+        command += ['--source', source / 'include/linux/workqueue.h']
     run(folder, 'build', command, env=environment)
+    if work_variant:
+        facts_command = list(command)
+        facts_command[facts_command.index('--evidence') + 1] = folder / 'facts-build'
+        facts_command += ['--object', 'native_work_layout_facts.o']
+        run(folder, 'facts-build', facts_command, env=environment)
+        sys.path.insert(0, str(BRIDGE))
+        import native_work_layout
+        native_work_layout.collect(module, folder / 'build/BUILD.json', folder / 'facts-build/BUILD.json',
+            kernel, folder / 'work-layout-variant.json', folder / 'work-layout-proof', llvm,
+            module / 'SOURCE-SELECTION.json')
     # Retain the original compressed DWARF and derive only the stack-analysis copy.
     # The gate binds all executable sections, function extents and Build ID.
     run(folder, 'stack-debug', [llvm / 'llvm-objcopy', '--decompress-debug-sections',
         folder / 'build/maplesu_ultra_bridge.unstripped.ko',
         folder / 'build/maplesu_ultra_bridge.stack-debug.ko'], env=environment)
-    run(folder, 'package', [sys.executable, BRIDGE / 'package.py', 'component',
+    package_command = [sys.executable, BRIDGE / 'package.py', 'component',
         '--kernel-build', kernel, '--bridge', module / 'maplesu_ultra_bridge.ko',
         '--handoff', BASE / 'handoff/maplesu-ultra-init', '--handoff-verifier', ROOT / 'runtime/ultra/boot/ultra-init/build.py',
         '--source-selection', module / 'SOURCE-SELECTION.json', '--strict-build', folder / 'build/BUILD.json',
         '--output', folder / 'bundle', '--kmi', family, '--cfi-mode',
-        'legacy-lto-cfi' if family in ('android12-5.10', 'android13-5.15') else 'kcfi'], env=environment)
+        'legacy-lto-cfi' if family in ('android12-5.10', 'android13-5.15') else 'kcfi']
+    if work_proof is not None:
+        package_command += ['--work-variant-proof', work_proof]
+    run(folder, 'package', package_command, env=environment)
     # Preserve the selected DDK-private headers at their exact original paths for aggregation.
     chosen = json.loads((module / 'SOURCE-SELECTION.json').read_bytes())
     headers = []
@@ -290,6 +329,7 @@ def main():
     parser.add_argument('--family', choices=IMAGES)
     parser.add_argument('--raw-from', type=Path)
     parser.add_argument('--inside', action='store_true')
+    parser.add_argument('--work-variant', action='store_true')
     args = parser.parse_args()
     if args.raw_from:
         raw_build(args.raw_from.resolve())
@@ -297,7 +337,7 @@ def main():
     if not args.family:
         parser.error('--family or --raw-from is required')
     if args.inside:
-        module_inner(args.family)
+        module_inner(args.family, args.work_variant)
         return
     folder = BASE / args.family
     folder.mkdir(parents=True, exist_ok=False)
@@ -323,6 +363,13 @@ def main():
             '-e', 'PYTHONPATH=' + str(deps), '-e', 'PYTHONDONTWRITEBYTECODE=1',
             '-e', 'SOURCE_DATE_EPOCH=1700000000', '--entrypoint', 'python3', record['ddkImage'],
             '-B', Path(__file__).resolve(), '--family', args.family, '--inside']
+        if args.family == 'android14-6.1':
+            (folder / 'work56').mkdir()
+            variant_command = list(command)
+            variant_command[variant_command.index('--user') + 1] = '0:0'
+            position = variant_command.index('--cap-drop') + 2
+            variant_command[position:position] = ['--cap-add', 'DAC_OVERRIDE']
+            run(folder, 'work56-module-run', variant_command + ['--work-variant'])
         run(folder, 'module-run', command)
         record.update(status='COMPILED', bridge=identity(folder / 'module/maplesu_ultra_bridge.ko'),
                       bundle=identity(folder / 'bundle/manifest.json'))

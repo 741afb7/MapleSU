@@ -40,7 +40,7 @@ COMMON_SOURCES = ("runtime/ultra/identity/kernel/manager_management.c",
                   "jailbreak-providers/root-loader/module/maplesu_boot_sdk.c")
 
 
-def module_bytes(*, release=RELEASE, producers=PRODUCERS, marker=True, namespace=True):
+def module_bytes(*, release=RELEASE, producers=PRODUCERS, marker=True, namespace=True, extra=()):
     tags = ["vermagic=" + release + " SMP modversions"]
     if marker:
         tags.append("maplesu_runtime_facts=1")
@@ -54,10 +54,13 @@ def module_bytes(*, release=RELEASE, producers=PRODUCERS, marker=True, namespace
         value = 32 if name == "msu_sdk_call_blr" else 0
         symbols += struct.pack("<IBBHQQ", offset, 0x12, 0, 1, value, 4)
     strings = b"\0.text\0.strtab\0.symtab\0.modinfo\0.shstrtab\0"
+    for name, _, _, _ in extra:
+        strings += name.encode() + b"\0"
     sections = [(".text", bytes(64), 1, 6, 0, 0, 4, 0),
                 (".strtab", names, 3, 0, 0, 0, 1, 0),
                 (".symtab", symbols, 2, 0, 2, 1, 8, 24),
                 (".modinfo", ("\0".join(tags) + "\0").encode(), 1, 2, 0, 0, 1, 0),
+                *[(name, data, kind, flags, 0, 0, 1, 0) for name, data, kind, flags in extra],
                 (".shstrtab", strings, 3, 0, 0, 0, 1, 0)]
     body, headers = bytearray(64), [bytes(64)]
     for name, data, kind, flags, link, info, align, entry in sections:
@@ -70,7 +73,7 @@ def module_bytes(*, release=RELEASE, producers=PRODUCERS, marker=True, namespace
     section_at = len(body)
     body += b"".join(headers)
     body[:64] = struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01" + bytes(9),
-                            1, 183, 1, 0, 0, section_at, 0, 64, 0, 0, 64, len(headers), 5)
+                            1, 183, 1, 0, 0, section_at, 0, 64, 0, 0, 64, len(headers), len(sections))
     return bytes(body)
 
 
@@ -106,12 +109,14 @@ class Inputs:
                         "artifacts": [package.file_identity(self.bridge)]}
         self.strict.write_bytes(catalog.encoded(self.receipt))
 
-    def publish(self, output=None, kmi=KMI, cfi="none"):
+    def publish(self, output=None, kmi=KMI, cfi="none", work_proof=None):
         output = output or self.root / "bundle"
         args = ["package.py", "component", "--kernel-build", str(self.build), "--bridge", str(self.bridge),
                 "--handoff", str(self.handoff), "--handoff-verifier", str(self.verifier),
                 "--source-selection", str(self.selection), "--strict-build", str(self.strict),
                 "--kmi", kmi, "--cfi-mode", cfi, "--output", str(output)]
+        if work_proof is not None:
+            args += ["--work-variant-proof", str(work_proof)]
         with patch.object(sys, "argv", args), redirect_stdout(io.StringIO()):
             package.component_main()
         return output

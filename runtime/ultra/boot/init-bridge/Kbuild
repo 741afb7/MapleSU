@@ -37,6 +37,7 @@ CFLAGS_native_root.o += -DMSU_INIT_BRIDGE_HOST_IMPORTS=1 -include $(src)/native_
 # stage.py retains exact task-state/credential-domain dependency identities.
 # Runtime source selection does not qualify target entrypoints or publication.
 include $(src)/selected-core.mk
+-include $(src)/work-layout-variant.mk
 
 # Same static nolibc/UAPI build model and 64 KiB ELF mapping as pinned KSU.
 MSU_PREINIT_UAPI := $(objtree)/usr/include

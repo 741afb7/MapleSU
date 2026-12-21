@@ -109,6 +109,13 @@ def task_profile_api():
     return module
 
 
+def native_work_layout_api():
+    spec = importlib.util.spec_from_file_location("bridge_native_work_layout", Path(__file__).with_name("native_work_layout.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def config_values(data):
     values = {}
     for line in data.decode().splitlines():
@@ -869,6 +876,26 @@ def inspect_component_module(data, release, config, cfi_mode):
                 targetQualified=False, deviceQualified=False)
 
 
+def inspect_work_variant(data, proof, common, release, config, outer_facts):
+    """Apply normal component validation to the embedded strict-built ELF."""
+    api = native_work_layout_api()
+    embedded = api.inspect_embedded(data)
+    api.require((embedded is not None) == (proof is not None), 'COMPONENT_PROOF_REQUIRED')
+    if embedded is None:
+        return None
+    inner = api.verify_embedded(data, proof)
+    api.require(api.inspect_embedded(inner) is None, 'COMPONENT_NESTED_VARIANT')
+    selected = json.loads(api.checked(proof['sourceSelection']).read_bytes())
+    sources, _ = catalog_api().selection_sources(selected)
+    api.require(sources == common, 'COMPONENT_SOURCE_GENERATION')
+    strict = json.loads(api.checked(proof['strictBuild']).read_bytes())
+    api.require(component_kmi(release, selected, strict) == 'android14-6.1', 'COMPONENT_BUILD_FAMILY')
+    facts = inspect_component_module(inner, release, config, outer_facts['cfiMode'])
+    api.require(all(facts[key] == outer_facts[key] for key in ('cfiMode', 'pageBytes', 'metadataDisplacement')),
+                'COMPONENT_ABI_CFI')
+    return proof
+
+
 def component_main():
     parser = argparse.ArgumentParser(description="Package a strict-built, boot-adapting KMI component")
     for name in ("kernel-build", "bridge", "handoff", "handoff-verifier",
@@ -877,6 +904,7 @@ def component_main():
     parser.add_argument("--kmi", required=True)
     parser.add_argument("--cfi-mode", required=True, choices=("none", "kcfi", "legacy-lto-cfi"))
     parser.add_argument("--ksu-init", type=Path)
+    parser.add_argument("--work-variant-proof", type=Path)
     add_python_dependency_options(parser)
     args = parser.parse_args(sys.argv[2:])
     python_dependency(args)
@@ -889,6 +917,8 @@ def component_main():
                  release=args.kernel_build.resolve() / "include/generated/utsrelease.h")
     if args.ksu_init:
         paths["ksu_init"] = args.ksu_init.resolve()
+    if args.work_variant_proof:
+        paths["work_variant_proof"] = args.work_variant_proof.resolve()
     data = {name: path.read_bytes() for name, path in paths.items()}
     selection = json.loads(data["source_selection"])
     catalog.require(selection.get("runtimeFactsSelected") is True and
@@ -907,6 +937,9 @@ def component_main():
     release = releases[0]
     build_kmi = component_kmi(release, selection, build)
     module = inspect_component_module(data["bridge"], release, config_values(data["config"]), args.cfi_mode)
+    work_variant = inspect_work_variant(data["bridge"],
+        json.loads(data["work_variant_proof"]) if "work_variant_proof" in data else None,
+        sources, release, config_values(data["config"]), module)
     verifier_spec = importlib.util.spec_from_file_location("component_handoff_verifier", paths["handoff_verifier"])
     verifier = importlib.util.module_from_spec(verifier_spec)
     verifier_spec.loader.exec_module(verifier)
@@ -928,6 +961,8 @@ def component_main():
         sourceSelection=file_identity(paths["source_selection"]), strictBuild=file_identity(paths["strict_build"]),
         inputs={name: dict(file_identity(path), bundledAs=files.get(name),
                           bundledBytes=len(data[name]), bundledSha256=digest(data[name])) for name, path in paths.items()})
+    if work_variant is not None:
+        source_proof["workLayoutVariant"] = work_variant
     data["bundleSources"] = catalog.encoded(source_proof)
     files["bundleSources"] = "BUNDLE-SOURCES.json"
     output = args.output.resolve()
