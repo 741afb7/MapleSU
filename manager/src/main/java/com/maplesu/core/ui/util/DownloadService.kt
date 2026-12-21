@@ -311,11 +311,12 @@ class DownloadService : Service() {
                 // deletion instead of dropping it, and the final
                 // claimant's release deletes it -- even if that attempt
                 // failed before publishing anything itself. The unlink
-                // itself runs inside DownloadManager's state lock (see
+                // for shared registry files runs inside DownloadManager's state lock (see
                 // releaseResultClaim), so a retry cannot claim, publish
                 // and complete at the same path between the decision and
                 // the deletion and lose its verified file to this
-                // attempt's inherited cleanup.
+                // attempt's inherited cleanup. Unique MediaStore URI deletion
+                // runs outside that lock, since provider IPC can block.
                 val disownedUri = pendingUri
                 val claimedKey = claimedResultKey
                 if (claimedKey != null) {

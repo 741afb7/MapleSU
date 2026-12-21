@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sys/wait.h>
+#include <atomic>
 #include <cstdint>
 #include <csignal>
 #include <ctime>
@@ -59,32 +60,70 @@ int reap_bounded(pid_t child, int& status, int timeout_ms) {
         poll(nullptr, 0, 10);
     }
 }
-// Owned reaper: a child still running after the grace (kill() refused, or
-// uninterruptible sleep) is handed to a detached thread whose only job is the
-// blocking waitpid for that one pid, so its eventual exit is collected and
-// the pid cannot be reused until it is -- without blocking this caller. A
-// child that never dies costs one parked thread; if the thread cannot be
-// created the child is left as before rather than hanging the caller.
+// Live calls and deferred children share a budget. A stalled child retains
+// its reservation until reaped, even after its caller's timeout has returned.
+constexpr unsigned kCaptureLimit = 4;
+std::atomic<unsigned> captures{0};
+pthread_mutex_t deferred_lock = PTHREAD_MUTEX_INITIALIZER;
+pid_t deferred_children[kCaptureLimit]{};
+void retain_deferred(pid_t child) {
+    pthread_mutex_lock(&deferred_lock);
+    for (auto& pending : deferred_children) {
+        if (!pending) { pending = child; break; }
+    }
+    pthread_mutex_unlock(&deferred_lock);
+}
+void collect_deferred() {
+    pthread_mutex_lock(&deferred_lock);
+    for (auto& pending : deferred_children) {
+        if (!pending) continue;
+        int status = 0;
+        const pid_t waited = waitpid(pending, &status, WNOHANG);
+        if (waited == pending || (waited < 0 && errno == ECHILD)) {
+            pending = 0;
+            captures.fetch_sub(1);
+        }
+    }
+    pthread_mutex_unlock(&deferred_lock);
+}
 void* reaper_main(void* arg) {
     const pid_t child = static_cast<pid_t>(reinterpret_cast<intptr_t>(arg));
     int status = 0;
-    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
-    }
+    pid_t waited;
+    do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+    if (waited == child || (waited < 0 && errno == ECHILD)) captures.fetch_sub(1);
+    else retain_deferred(child);
     return nullptr;
 }
 void hand_to_reaper(pid_t child) {
     pthread_t thread;
     pthread_attr_t attr;
-    if (pthread_attr_init(&attr) != 0) return;
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_create(&thread, &attr, reaper_main,
-                   reinterpret_cast<void*>(static_cast<intptr_t>(child)));
+    if (pthread_attr_init(&attr) != 0) { retain_deferred(child); return; }
+    const int detached = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    const int created = detached ? detached : pthread_create(&thread, &attr, reaper_main,
+        reinterpret_cast<void*>(static_cast<intptr_t>(child)));
     pthread_attr_destroy(&attr);
+    if (created) retain_deferred(child);
 }
+struct CaptureReservation {
+    bool owned = false;
+    bool acquire() {
+        collect_deferred();
+        unsigned live = captures.load();
+        while (live < kCaptureLimit) {
+            if (captures.compare_exchange_weak(live, live + 1)) { owned = true; return true; }
+        }
+        return false;
+    }
+    void defer(pid_t child) { owned = false; hand_to_reaper(child); }
+    ~CaptureReservation() { if (owned) captures.fetch_sub(1); }
+};
 }
 KModErr capture_module_environment(std::vector<std::string>& out) {
     out.clear();
     RETURN_IF_ERROR(kernel_module::maplesu_request_worker_admission());
+    CaptureReservation reservation;
+    if (!reservation.acquire()) return static_cast<KModErr>(-EBUSY);
     const auto selected = kernel_module::maplesu_request_auth_mode(kernel_module::maplesu_request_auth_state());
     int pipe[2];
     if (pipe2(pipe, O_CLOEXEC)) return static_cast<KModErr>(-errno);
@@ -133,13 +172,17 @@ KModErr capture_module_environment(std::vector<std::string>& out) {
         if (second == 0) {
             // Grace expired with the child still alive: the owned reaper
             // keeps cleanup ownership, and ETIMEDOUT is the honest code.
-            hand_to_reaper(child);
+            reservation.defer(child);
             return static_cast<KModErr>(-ETIMEDOUT);
         }
-        // A wait error (second < 0, already -errno) is not a timeout, and
-        // the pid must not be handed to the reaper: it is no longer ours.
-        if (second < 0) return static_cast<KModErr>(second);
+        // Only ECHILD proves that cleanup ownership has ended. Other wait
+        // failures keep the child's budget and cleanup while reporting errno.
+        if (second < 0) {
+            if (second != -ECHILD) reservation.defer(child);
+            return static_cast<KModErr>(second);
+        }
     } else if (first < 0) {
+        if (first != -ECHILD) reservation.defer(child);
         return static_cast<KModErr>(first);
     }
     if (!received) return static_cast<KModErr>(-io_error);

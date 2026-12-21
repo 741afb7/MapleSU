@@ -137,6 +137,13 @@ jobs:
           }
           python tools/publish_nightly.py prepare --identity manager-version.json --github-env $env:GITHUB_ENV
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Regress production download state before signing
+        if: github.event_name == 'workflow_dispatch' && inputs.variant == 'release'
+        run: |
+          python tools/prepare_host_dependencies.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python manager/src/test/resources/download-state-jvm/run.py --out "$env:RUNNER_TEMP/download-state"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Regress the exact release Manager before signing
         if: github.event_name == 'workflow_dispatch' && inputs.variant == 'release'
         env:
@@ -157,6 +164,7 @@ jobs:
             --tests com.maplesu.core.ui.screen.module.ModuleOperationScopeTest `
             --tests com.maplesu.core.ui.screen.module.FlashRecoveryActionContractTest `
             --tests dev.maplesu.manager.runtime.ultra.UltraBugreportDiagnosticsTest `
+            --tests com.maplesu.core.ui.util.BugreportArchiveTest `
             --tests dev.maplesu.manager.workmode.ui.WorkModeSheetModelTest `
             --tests dev.maplesu.manager.workmode.ui.SwitchFlowUltraEnvBlockerTest `
             --tests dev.maplesu.manager.installer.InstallPartitionTest `

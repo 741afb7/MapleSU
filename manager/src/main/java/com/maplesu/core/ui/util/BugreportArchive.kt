@@ -71,7 +71,7 @@ internal object BugreportArchive {
     // degraded report sacrifices hash-shaped diagnostics rather than
     // risk shipping the credential -- or denying the whole report.
     private val unlabelledTokenLike =
-        Regex("(?<![A-Za-z0-9_-])(?:0x)?[0-9a-fA-F]{16,128}(?![A-Za-z0-9_-])")
+        Regex("(?<![A-Za-z0-9_-])(?:0[xX])?[0-9a-fA-F]{16,128}(?![A-Za-z0-9_-])")
     private val unlabelledKeyLike =
         Regex("(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{48}(?![A-Za-z0-9_-])")
 

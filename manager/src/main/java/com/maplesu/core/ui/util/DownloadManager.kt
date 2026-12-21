@@ -102,16 +102,14 @@ object DownloadManager {
      * that record, so any deferred obligation is discarded rather than
      * executed by a later release.
      *
-     * [delete] runs inside [stateLock], atomically with the decision:
+     * For shared registry file paths, [delete] runs inside [stateLock]:
      * claimResult and markCompleted take the same lock, and a registry
      * attempt claims its deterministic path before publishing to it, so
      * no retry can claim, publish and complete at this location between
      * the decision and the unlink and then have its verified file
-     * removed by this attempt's inherited cleanup. Deleting outside the
-     * lock left exactly that window. The deletion is a local unlink or
-     * MediaStore IPC that never re-enters this object, so holding the
-     * lock across it cannot deadlock; it only briefly delays progress
-     * and completion transitions.
+     * removed by this attempt's inherited cleanup. MediaStore creates a
+     * distinct URI for each attempt, so its provider IPC runs after the
+     * lock is released and cannot stall unrelated download transitions.
      */
     internal fun releaseResultClaim(
         id: Int,
@@ -119,6 +117,7 @@ object DownloadManager {
         pendingUri: Uri?,
         delete: (Uri) -> Unit,
     ) {
+        val providerDeletions = mutableSetOf<Uri>()
         synchronized(stateLock) {
             val claimants = resultClaims[key]
             claimants?.remove(id)
@@ -138,25 +137,32 @@ object DownloadManager {
                     val toDelete = deferredResultDeletions.remove(key)
                         ?.toMutableSet() ?: mutableSetOf()
                     if (pendingUri != null) toDelete.add(pendingUri)
-                    toDelete.forEach(delete)
+                    toDelete.forEach { uri ->
+                        if (uri.scheme == "file") delete(uri) else providerDeletions.add(uri)
+                    }
                 }
             }
         }
+        providerDeletions.forEach(delete)
     }
 
     /**
-     * Deletes a disowned file that no claim was ever taken on, under the
-     * same lock and completed-reference check as [releaseResultClaim],
-     * so the check and the unlink cannot be split by a completion
-     * referencing the same location.
+     * Deletes a disowned result using the same reference check as
+     * [releaseResultClaim]. Shared registry file paths keep the check and
+     * unlink atomic; deletion of a per-attempt MediaStore URI runs outside
+     * the lock so provider IPC cannot block unrelated download transitions.
      */
     internal fun deleteDisownedIfUnreferenced(uri: Uri, delete: (Uri) -> Unit) {
+        var deleteProviderUri = false
         synchronized(stateLock) {
             val referenced = _downloads.value.values.any {
                 it.status == Status.COMPLETED && it.resultUri == uri
             } || !resultClaims[uri.toString()].isNullOrEmpty()
-            if (!referenced) delete(uri)
+            if (!referenced) {
+                if (uri.scheme == "file") delete(uri) else deleteProviderUri = true
+            }
         }
+        if (deleteProviderUri) delete(uri)
     }
 
     fun registerLocalSave(

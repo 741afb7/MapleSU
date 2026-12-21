@@ -458,6 +458,18 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
+      - name: Verify bounded native module environment capture
+        if: runner.os == 'Linux'
+        run: sudo -E python3 scripts/tests/test-module-environment-capture.py --out "${{ runner.temp }}/module-environment-capture"
+      - name: Preserve native capture regression receipts
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: module-environment-capture-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/module-environment-capture/RESULT.json
+            ${{ runner.temp }}/module-environment-capture/*.log
+          if-no-files-found: error
       - name: Verify extractor dependency files
         run: python jailbreak-providers/ghostlock/build_extractor.py --verify-only
       - name: Verify Normal patch definitions and exported module sources
@@ -516,6 +528,17 @@ jobs:
         run: |
           python tools/prepare_host_dependencies.py
           printf 'GRADLE_USER_HOME=%s\n' "$GRADLE_USER_HOME" >> "$GITHUB_ENV"
+      - name: Verify download timeout, ownership and blocking provider cleanup
+        run: python manager/src/test/resources/download-state-jvm/run.py --out "${{ runner.temp }}/download-state"
+      - name: Preserve download state regression receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: download-state-${{ runner.os }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/download-state/RESULT.json
+            ${{ runner.temp }}/download-state/*.log
+          if-no-files-found: error
       - name: Verify module boot foreground lifecycle
         run: python manager/src/test/resources/module-foreground-jvm/run.py --out "${{ runner.temp }}/module-foreground"
       - name: Verify patched raw carrier and native SU gate together
@@ -672,6 +695,7 @@ jobs:
         run: |
           bash gradlew :image-core:checkUltraInitBootProducerFixtures :image-core:checkBootRecoveryFixtures :image-core:checkRamdiskRecoveryFileFixtures :manager:testDebugUnitTest --dependency-verification strict \
             --no-build-cache --no-configuration-cache --max-workers=2 --console=plain \
+            --tests com.maplesu.core.ui.util.BugreportArchiveTest \
             --tests dev.maplesu.manager.runtime.ultra.UltraStatelessEnvironmentRecoveryTest \
             --tests dev.maplesu.manager.runtime.ultra.UltraKnownUnsubmittedGuardTest \
             --tests dev.maplesu.manager.runtime.ultra.AutoBootReplayRegressionTest \

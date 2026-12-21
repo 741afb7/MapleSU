@@ -395,6 +395,8 @@ class BugreportArchiveTest {
                 for (index in 0..8192) {
                     zip.write("suToken=%016x\n".format(index).toByteArray())
                 }
+                zip.write("suToken=0X12abcdef34abcdef\n".toByteArray())
+                zip.write("suToken=12abcdef34abcdff\n".toByteArray())
                 zip.closeEntry()
             }
         }
@@ -402,9 +404,10 @@ class BugreportArchiveTest {
         // unlabelled in a trace it must still not ship, and the trace
         // itself must remain exportable instead of the whole pack
         // aborting over the privileged attachment.
-        val undiscovered = "%016x".format(8192)
+        val undiscovered = "0X12abcdef34abcdef"
+        val undiscoveredBare = "12abcdef34abcdff"
         File(directory, "basic.txt").writeText(
-            "MapleSU stage=ATTESTING\napp_process --credential $undiscovered\n")
+            "MapleSU stage=ATTESTING\napp_process --credential $undiscovered $undiscoveredBare\n")
         val entries = unpack(BugreportArchive.pack(
             directory, File(temporary.root, "too-many-secrets.tar.gz")))
         assertTrue(entries.getValue("nested.zip").toString(Charsets.UTF_8)
@@ -412,6 +415,7 @@ class BugreportArchiveTest {
         val basic = entries.getValue("basic.txt").toString(Charsets.UTF_8)
         assertTrue(basic.contains("stage=ATTESTING"))
         assertFalse(basic.contains(undiscovered))
+        assertFalse(basic.contains(undiscoveredBare))
     }
 
     @Test fun duplicateZipEntriesAreRenamedAndPreserved() {
