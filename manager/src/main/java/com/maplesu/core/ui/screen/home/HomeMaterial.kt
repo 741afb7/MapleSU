@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.DeveloperBoard
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.rounded.Block
@@ -47,6 +48,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LargeFlexibleTopAppBar
@@ -115,6 +117,7 @@ fun HomePagerMaterial(
     // Ultra 环境版本与更新提示；非 Ultra / 隐藏时为 null。
     ultraEnvironment: UltraEnvironmentUpdatePanel? = null,
     sdkNotice: HomeSdkNoticeState? = null,
+    onOpenSettings: () -> Unit = {},
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
     // 「旧版 7kimisu」提示卡要用它拉起系统卸载界面(v2.2)
@@ -130,6 +133,7 @@ fun HomePagerMaterial(
         topBar = {
             TopBar(
                 scrollBehavior = scrollBehavior,
+                onOpenSettings = onOpenSettings,
                 ultra = ultra,
                 showReboot = sdkNotice?.rebootPending == true || sdkNotice?.requiresUpgrade != true &&
                     com.maplesu.core.ui.util.RebootDispatcher.showMenu(
@@ -274,10 +278,16 @@ private fun TopBar(
     ultra: UltraWordmarkState? = null,
     showReboot: Boolean = false,
     lateLoad: Boolean = false,
+    onOpenSettings: () -> Unit,
 ) {
     LargeFlexibleTopAppBar(
         title = { ThemeHomeTitle { UltraTitleMaterial(ultra, ThemeHomeTitleText(stringResource(R.string.app_name))) } },
-        actions = { if (showReboot) RebootListPopup(lateLoad = lateLoad) },
+        actions = {
+            IconButton(onClick = onOpenSettings) {
+                Icon(Icons.Filled.Settings, contentDescription = stringResource(R.string.settings))
+            }
+            if (showReboot) RebootListPopup(lateLoad = lateLoad)
+        },
         colors = expressiveTopAppBarColors(),
         windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
         scrollBehavior = scrollBehavior

@@ -195,6 +195,7 @@ fun HomePager(
     ) {
     when (LocalUiMode.current) {
         UiMode.Miuix -> HomePagerMiuix(
+            onOpenSettings = { navigator.push(Route.Settings) },
             state = statusState,
             ultra = ultra,
             aboutShowsModes = aboutShowsModes,
@@ -208,6 +209,7 @@ fun HomePager(
         )
 
         UiMode.Material -> HomePagerMaterial(
+            onOpenSettings = { navigator.push(Route.Settings) },
             state = statusState,
             ultra = ultra,
             aboutShowsModes = aboutShowsModes,
