@@ -144,6 +144,18 @@ int main(void)
     resolver_reject_reference = reference_vmalloc_segmented_range;
     assert(msu_init_bridge_checked_lookup("___vmalloc_node_range") == 0x1000);
     assert(checked_calls == before + 2 && resolver_last_reference == reference_vmalloc_range);
+    before = checked_calls;
+    assert(!msu_init_bridge_checked_lookup("__vmalloc_init_range"));
+    assert(checked_calls == before + 1 && resolver_last_reference == reference_vmalloc_segmented_range);
+    resolver_reject_reference = reference_vmalloc_range;
+    assert(msu_init_bridge_checked_lookup("__vmalloc_init_range") == 0x1000);
+    assert(checked_calls == before + 2 && resolver_last_reference == reference_vmalloc_segmented_range);
+    resolver_error = -ENOENT;
+    assert(!msu_init_bridge_checked_lookup("__vmalloc_init_range"));
+    assert(checked_calls == before + 3);
+    assert(msu_init_bridge_observation_entry("__vmalloc_init_range") == 0x2000);
+    missing_address_symbol = "__vmalloc_init_range";
+    assert(!msu_init_bridge_observation_entry("__vmalloc_init_range"));
     return 0;
 }
 """
@@ -236,6 +248,18 @@ int main(void)
     resolver_reject_reference = reference_vmalloc_segmented_range;
     assert(msu_init_bridge_checked_lookup("___vmalloc_node_range") == 0x1000);
     assert(checked_calls == before + 2 && resolver_last_reference == reference_vmalloc_range);
+    before = checked_calls;
+    assert(!msu_init_bridge_checked_lookup("__vmalloc_init_range"));
+    assert(checked_calls == before + 1 && resolver_last_reference == reference_vmalloc_segmented_range);
+    resolver_reject_reference = reference_vmalloc_range;
+    assert(msu_init_bridge_checked_lookup("__vmalloc_init_range") == 0x1000);
+    assert(checked_calls == before + 2 && resolver_last_reference == reference_vmalloc_segmented_range);
+    resolver_error = -ENOENT;
+    assert(!msu_init_bridge_checked_lookup("__vmalloc_init_range"));
+    assert(checked_calls == before + 3);
+    assert(msu_init_bridge_observation_entry("__vmalloc_init_range") == 0x2000);
+    missing_address_symbol = "__vmalloc_init_range";
+    assert(!msu_init_bridge_observation_entry("__vmalloc_init_range"));
     return 0;
 }
 """

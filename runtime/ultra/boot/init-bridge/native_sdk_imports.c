@@ -270,6 +270,8 @@ unsigned long msu_init_bridge_checked_lookup(const char *name)
     unsigned int i;
 
     if (!name) return 0;
+    if (!strcmp(name, "__vmalloc_init_range"))
+        return msu_init_bridge_resolve_cfi(name, reference_vmalloc_segmented_range, &address) ? 0 : address;
 #if __has_include(<linux/execmem.h>)
     if (!strcmp(name, "execmem_free")) return (unsigned long)reference_environment_release;
 #else
@@ -358,7 +360,8 @@ unsigned long msu_init_bridge_observation_entry(const char *name)
     unsigned long address;
     if (!name || (strcmp(name, "__arm64_sys_execve") &&
         strcmp(name, "__vmalloc_node_range") && strcmp(name, "__vmalloc_node_range_noprof") &&
-        strcmp(name, "___vmalloc_node_range") && strcmp(name, "___vmalloc_node_range_noprof"))) return 0;
+        strcmp(name, "___vmalloc_node_range") && strcmp(name, "___vmalloc_node_range_noprof") &&
+        strcmp(name, "__vmalloc_init_range"))) return 0;
     /* Only kprobe/identity observations consume this raw kernel entry. Callable
      * SDK imports always use the typed module-owned forwarding table above. */
     address = msu_init_bridge_lookup(name);

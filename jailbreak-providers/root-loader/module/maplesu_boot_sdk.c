@@ -140,6 +140,14 @@ __ADDRESSABLE(msu_sdk_legacy_call);
 #endif
 
 static uptr (*lookup_name)(const char *);
+static const char *sdk_allocator_name(unsigned int flags, int observer)
+{
+    if (flags & MSU_BOOT_SDK_ALLOCATOR_INIT_RANGE) return "__vmalloc_init_range";
+    if ((flags & MSU_BOOT_SDK_ALLOCATOR_INNER) ||
+        (observer && (flags & MSU_BOOT_SDK_ALLOCATOR_SEGMENTED)))
+        return flags & MSU_BOOT_SDK_ALLOCATOR_NOPROF ? "___vmalloc_node_range_noprof" : "___vmalloc_node_range";
+    return flags & MSU_BOOT_SDK_ALLOCATOR_NOPROF ? "__vmalloc_node_range_noprof" : "__vmalloc_node_range";
+}
 static MSU_PH_NOCFI uptr sdk_observation_entry(const char *name)
 {
 #if defined(MSU_BOOT_SDK_NATIVE) && MSU_INIT_BRIDGE_CFI_LEGACY
@@ -2154,10 +2162,7 @@ static MSU_PH_NOCFI int sample_allocator(const struct msu_boot_sdk_layout *layou
     zero(observer, sizeof observer);
     zero(sdk_allocator_args, sizeof sdk_allocator_args);
     sdk_allocator_hits = 0;
-    *(const char **)(observer + layout->kp_name) = layout->allocator_noprof &
-        (MSU_BOOT_SDK_ALLOCATOR_INNER | MSU_BOOT_SDK_ALLOCATOR_SEGMENTED) ?
-        (layout->allocator_noprof & MSU_BOOT_SDK_ALLOCATOR_NOPROF ? "___vmalloc_node_range_noprof" : "___vmalloc_node_range") :
-        (layout->allocator_noprof & MSU_BOOT_SDK_ALLOCATOR_NOPROF ? "__vmalloc_node_range_noprof" : "__vmalloc_node_range");
+    *(const char **)(observer + layout->kp_name) = sdk_allocator_name(layout->allocator_noprof, 1);
     *(uptr *)(observer + layout->kp_pre) = (uptr)msu_boot_sdk_allocator_pre;
     sdk_config_stage = MSU_BS_CONFIG_PROBE;
     error = register_kprobe(observer);
@@ -2228,18 +2233,13 @@ static MSU_PH_NOCFI int configure(const struct msu_boot_sdk_layout *layout)
 #endif
     sdk_config_stage = MSU_BS_CONFIG_ALLOCATOR;
     allocator = lookup_name(layout->allocator_noprof & MSU_BOOT_SDK_ALLOCATOR_NOPROF ? "vmalloc_noprof" : "vmalloc");
-    range = lookup_name(layout->allocator_noprof & MSU_BOOT_SDK_ALLOCATOR_INNER ?
-        (layout->allocator_noprof & MSU_BOOT_SDK_ALLOCATOR_NOPROF ? "___vmalloc_node_range_noprof" : "___vmalloc_node_range") :
-        (layout->allocator_noprof & MSU_BOOT_SDK_ALLOCATOR_NOPROF ? "__vmalloc_node_range_noprof" : "__vmalloc_node_range"));
+    range = lookup_name(sdk_allocator_name(layout->allocator_noprof, 0));
     /* vmalloc may return from Android's vendor bypass before either range
      * entry. vmalloc_user needs a real, user-mappable area and enters the range
      * allocator directly. The helper qualifies its ABI before setting this bit. */
     sampler = layout->allocator_noprof & MSU_BOOT_SDK_ALLOCATOR_USER_SAMPLE ?
         lookup_name(layout->allocator_noprof & MSU_BOOT_SDK_ALLOCATOR_NOPROF ? "vmalloc_user_noprof" : "vmalloc_user") : allocator;
-    observe_range = sdk_observation_entry(layout->allocator_noprof &
-        (MSU_BOOT_SDK_ALLOCATOR_INNER | MSU_BOOT_SDK_ALLOCATOR_SEGMENTED) ?
-        (layout->allocator_noprof & MSU_BOOT_SDK_ALLOCATOR_NOPROF ? "___vmalloc_node_range_noprof" : "___vmalloc_node_range") :
-        (layout->allocator_noprof & MSU_BOOT_SDK_ALLOCATOR_NOPROF ? "__vmalloc_node_range_noprof" : "__vmalloc_node_range"));
+    observe_range = sdk_observation_entry(sdk_allocator_name(layout->allocator_noprof, 1));
     if (!allocator || !sampler || !range || !observe_range) return -95;
 #ifdef MSU_BOOT_SDK_NATIVE
     /* The final ARM64 mapping can omit the boot header before _stext. Only

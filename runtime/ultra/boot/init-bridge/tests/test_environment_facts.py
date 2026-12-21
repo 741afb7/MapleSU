@@ -74,7 +74,7 @@ failed: return 4;
         end = source.index('    native_attempted = true;', begin)
         body = source[begin:end]
         declaration_start = source.find('#if __has_include(<linux/execmem.h>)', source.index('static int __init msu_init_bridge_start'))
-        declaration = (source[declaration_start:source.index('    unsigned int n;', declaration_start)]
+        declaration = (source[declaration_start:source.index('    int error,', declaration_start)]
                        if declaration_start >= 0 else '')
         for execmem in (False, True):
             with self.subTest(execmem=execmem):
@@ -102,6 +102,40 @@ clear: return error ? 2 : 3;
 failed: return 4;
 }
 ''', execmem=execmem)
+
+    def test_real_bridge_selects_the_typed_init_range_before_the_unused_wrapper(self):
+        source = (BRIDGE / 'bridge.c').read_text()
+        begin = source.index('    if (!msu_init_bridge_checked_lookup("vmalloc"))')
+        end = source.index('    error = msu_init_bridge_native_layout(', begin)
+        abi = BRIDGE.parents[3] / 'jailbreak-providers/root-loader/boot_sdk_abi.h'
+        self.compile_run(r'''
+#include <assert.h>
+#include <string.h>
+''' + '#include "' + abi.as_posix() + '"\n' + r'''
+static int plain = 1, init_range = 1, wrapper = 1, noprof_wrapper;
+static unsigned long msu_init_bridge_checked_lookup(const char *name) {
+    if (!strcmp(name, "vmalloc")) return plain;
+    if (!strcmp(name, "__vmalloc_init_range")) return init_range;
+    if (!strcmp(name, "__vmalloc_node_range")) return wrapper;
+    if (!strcmp(name, "__vmalloc_node_range_noprof")) return noprof_wrapper;
+    assert(0); return 0;
+}
+static unsigned int select_flags(void) {
+    unsigned int allocator_flags = 0;
+''' + source[begin:end] + r'''
+    return allocator_flags;
+}
+int main(void) {
+    assert(select_flags() == 26);
+    init_range = 0; assert(select_flags() == 0);
+    wrapper = 0; assert(select_flags() == 10);
+    noprof_wrapper = 1; assert(select_flags() == 0);
+    plain = 0; init_range = 1; assert(select_flags() == 1);
+    noprof_wrapper = 0; assert(select_flags() == 11);
+    plain = 1; assert(select_flags() == 26);
+    return 0;
+}
+''')
 
     def test_actual_filename_field_and_failures(self):
         source = (BRIDGE / 'native_sdk_imports.c').read_text()

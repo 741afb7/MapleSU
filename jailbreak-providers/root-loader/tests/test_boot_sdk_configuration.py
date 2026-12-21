@@ -79,7 +79,7 @@ class ConfigurationTest(unittest.TestCase):
         cases = re.findall(r'^\s*\{"([^"\n]+)",', fixture.read_text(), re.MULTILINE)
         self.assertEqual(len(cases), len(set(cases)))
         self.assertGreater(len(cases), 40)
-        names = ('sdk_observation_entry', 'msu_boot_sdk_allocator_pre', 'sample_allocator', 'configure', 'msu_boot_sdk_control')
+        names = ('sdk_allocator_name', 'sdk_observation_entry', 'msu_boot_sdk_allocator_pre', 'sample_allocator', 'configure', 'msu_boot_sdk_control')
         functions = [definition(source, name) for name in names]
         for name, function in zip(names, functions):
             self.assertIsNotNone(function, name)

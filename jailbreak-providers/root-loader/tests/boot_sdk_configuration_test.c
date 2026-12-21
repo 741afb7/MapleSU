@@ -58,9 +58,10 @@ static int (*root_subject)(void)=fixture_root;
 static long copy_in(void *to,const void *from,unsigned long n){memcpy(to,from,n);return 0;}
 static long copy_out(void *to,const void *from,unsigned long n){memcpy(to,from,n);return 0;}
 static uptr sdk_current_task(void){return task;}
-static uptr fixture_range_kind(unsigned kind){return kernel_base+6144+(kind&1)*256+(kind&2)*2048;}
+static uptr fixture_range_kind(unsigned kind){return kernel_base+6144+(kind&1)*256+(kind&2)*2048+(kind&16)*1024;}
 static uptr fixture_range(void){return fixture_range_kind(probe_layout.allocator_noprof | ((probe_layout.allocator_noprof&8)?2:0));}
 static const char *fixture_range_name(unsigned kind){
+    if(kind&16)return "__vmalloc_init_range";
     static const char *names[]={"__vmalloc_node_range","__vmalloc_node_range_noprof",
         "___vmalloc_node_range","___vmalloc_node_range_noprof"};
     return names[(kind | ((kind&8)?2:0))&3];
@@ -70,6 +71,7 @@ static uptr lookup_name(const char *name){
     if(!strcmp(name,"vmalloc_noprof"))return missing_allocator?0:(uptr)fixture_allocate_noprof;
     if(!strcmp(name,"vmalloc_user")||!strcmp(name,"vmalloc_user_noprof"))
         return missing_user_sampler?0:(uptr)fixture_allocate_user;
+    if(!strcmp(name,"__vmalloc_init_range"))return missing_range?0:fixture_range_kind(26);
     for(unsigned kind=0;kind<4;++kind)if(!strcmp(name,fixture_range_name(kind)))return missing_range?0:fixture_range_kind(kind);
     if(!strcmp(name,"kallsyms_lookup_name"))return missing_kallsyms?0:kernel_base+(distant_kallsyms?0x100000000UL:8000);
     return 0;
@@ -178,6 +180,15 @@ static const struct test_case cases[]={
     {"segmented-inner-range",0,MSU_BS_CONFIG_NONE,1,1},
     {"segmented-inner-noprof",0,MSU_BS_CONFIG_NONE,1,1},
     {"segmented-inner-user",0,MSU_BS_CONFIG_NONE,1,1},
+    {"init-range",0,MSU_BS_CONFIG_NONE,1,1},
+    {"init-range-no-capture",-61,MSU_BS_CONFIG_CAPTURE,1,1},
+    {"init-range-duplicate",-95,MSU_BS_CONFIG_CAPTURE,1,1},
+    {"init-range-stack-read",-95,MSU_BS_CONFIG_ARGUMENTS,1,1},
+    {"init-range-missing",-95,MSU_BS_CONFIG_ALLOCATOR,0,0},
+    {"init-range-no-inner",-22,MSU_BS_CONFIG_LAYOUT,0,0},
+    {"init-range-no-segmented",-22,MSU_BS_CONFIG_LAYOUT,0,0},
+    {"init-range-noprof",-22,MSU_BS_CONFIG_LAYOUT,0,0},
+    {"init-range-unknown-bit",-22,MSU_BS_CONFIG_LAYOUT,0,0},
     {"user-zero-align",-95,MSU_BS_CONFIG_ARGUMENTS,1,1},
     {"user-probe-no-capture",-61,MSU_BS_CONFIG_CAPTURE,1,1},
     {"missing-user-sampler",-95,MSU_BS_CONFIG_ALLOCATOR,0,0},
@@ -267,6 +278,15 @@ int main(int argc,char **argv){
     if(!strcmp(name,"segmented-inner-range"))request.layout.allocator_noprof=10;
     if(!strcmp(name,"segmented-inner-noprof"))request.layout.allocator_noprof=11;
     if(!strcmp(name,"segmented-inner-user")){request.layout.allocator_noprof=15;native_args[6]=8;}
+    if(!strncmp(name,"init-range",10))request.layout.allocator_noprof=26;
+    if(!strcmp(name,"init-range-no-capture"))capture_mode=1;
+    if(!strcmp(name,"init-range-duplicate"))capture_mode=2;
+    if(!strcmp(name,"init-range-stack-read"))segmented_fault=1;
+    if(!strcmp(name,"init-range-missing"))missing_range=1;
+    if(!strcmp(name,"init-range-no-inner"))request.layout.allocator_noprof=24;
+    if(!strcmp(name,"init-range-no-segmented"))request.layout.allocator_noprof=18;
+    if(!strcmp(name,"init-range-noprof"))request.layout.allocator_noprof=27;
+    if(!strcmp(name,"init-range-unknown-bit"))request.layout.allocator_noprof=58;
     if(!strcmp(name,"user-zero-align"))native_args[1]=0;
     if(!strcmp(name,"user-probe-no-capture"))capture_mode=1;
     if(!strcmp(name,"missing-user-sampler"))missing_user_sampler=1;
