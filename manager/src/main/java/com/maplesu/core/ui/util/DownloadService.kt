@@ -194,11 +194,18 @@ class DownloadService : Service() {
     ) {
         val job = serviceScope.launch(start = CoroutineStart.LAZY) {
             var pendingUri: Uri? = null
+            // Result location this attempt claims (see DownloadManager
+            // .claimResult): released in finally, where it also decides
+            // whether deleting pendingUri is safe against a retry that
+            // publishes to the same registry path.
+            var claimedResultKey: String? = null
             var displayName = fileName
             try {
                 val uri = if (expected != null) {
                     // Already stored under its final name: delete it if cancelled before completion.
-                    downloadVerified(id, url, fileName, expected).also { pendingUri = it }
+                    downloadVerified(id, url, fileName, expected) { key ->
+                        claimedResultKey = key
+                    }.also { pendingUri = it }
                 } else {
                     val call = ksuApp.okhttpClient.newCall(Request.Builder().url(url).apply {
                         cookie?.takeIf { it.isNotEmpty() }?.let { addHeader("Cookie", it) }
@@ -223,6 +230,8 @@ class DownloadService : Service() {
                             values
                         ) ?: throw IOException("Failed to create download")
                         pendingUri = downloadUri
+                        claimedResultKey = downloadUri.toString()
+                        DownloadManager.claimResult(id, downloadUri.toString())
                         displayName = downloadUri.getFileName(this@DownloadService) ?: fileName
 
                         val output = contentResolver.openOutputStream(downloadUri)
@@ -257,14 +266,24 @@ class DownloadService : Service() {
                     published
                 }
                 ensureActive()
-                pendingUri = null
-                DownloadManager.markCompleted(id, uri)
+                // A caller wait timeout alone does not reject this
+                // completion: markCompleted still accepts it, the published
+                // file is kept and the completion notification below is how
+                // the user opens/installs it. Only a terminal record (real
+                // failure, user cancel) rejects, and then pendingUri stays
+                // set so finally deletes the disowned file -- unless a
+                // retry claims or completed onto the same location, which
+                // releaseResultClaim arbitrates there.
+                val accepted = DownloadManager.markCompleted(id, uri)
+                if (accepted) pendingUri = null
 
                 notificationManager.cancel(id)
-                notificationManager.notify(
-                    COMPLETION_NOTIFICATION_ID_BASE + id,
-                    buildCompletionNotification(id, displayName, uri, mimeType, completionAction)
-                )
+                if (accepted) {
+                    notificationManager.notify(
+                        COMPLETION_NOTIFICATION_ID_BASE + id,
+                        buildCompletionNotification(id, displayName, uri, mimeType, completionAction)
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -281,7 +300,33 @@ class DownloadService : Service() {
                     buildFailureNotification(displayName, verificationFailure)
                 )
             } finally {
-                pendingUri?.let { deleteDownload(it) }
+                // Release this attempt's claim on its result location and
+                // delete disowned files only when no retry still claims
+                // that location and no completed record references it: a
+                // retry publishing to the same registry path must not have
+                // its verified file deleted by this attempt's cleanup,
+                // whether it has completed yet or is still in flight. If
+                // another claim still protects the location, release
+                // retains this attempt's pendingUri as a deferred
+                // deletion instead of dropping it, and the final
+                // claimant's release deletes it -- even if that attempt
+                // failed before publishing anything itself. The unlink
+                // itself runs inside DownloadManager's state lock (see
+                // releaseResultClaim), so a retry cannot claim, publish
+                // and complete at the same path between the decision and
+                // the deletion and lose its verified file to this
+                // attempt's inherited cleanup.
+                val disownedUri = pendingUri
+                val claimedKey = claimedResultKey
+                if (claimedKey != null) {
+                    DownloadManager.releaseResultClaim(id, claimedKey, disownedUri) {
+                        deleteDownload(it)
+                    }
+                } else if (disownedUri != null) {
+                    DownloadManager.deleteDisownedIfUnreferenced(disownedUri) {
+                        deleteDownload(it)
+                    }
+                }
             }
         }
         activeJobs[id] = job
@@ -327,7 +372,13 @@ class DownloadService : Service() {
      * into app-private storage while size + SHA-256 are checked. A mismatching file is deleted
      * and never published; the flash step re-verifies the stored bytes before installing.
      */
-    private fun CoroutineScope.downloadVerified(id: Int, url: String, fileName: String, expected: ExpectedFile): Uri {
+    private fun CoroutineScope.downloadVerified(
+        id: Int,
+        url: String,
+        fileName: String,
+        expected: ExpectedFile,
+        onClaimResult: (String) -> Unit,
+    ): Uri {
         if (!RegistryUrls.isAllowedReleaseDownloadUrl(url)) {
             throw DownloadVerificationException(
                 DownloadVerificationException.Reason.URL_NOT_ALLOWED,
@@ -335,6 +386,15 @@ class DownloadService : Service() {
             )
         }
         val root = registryStoreRoot()
+        // Claim the deterministic store path before publishing anything to
+        // it, so a previous attempt's cleanup cannot delete this attempt's
+        // verified file out from under it (and vice versa).
+        val target = File(
+            File(root, RegistryDownloadStore.dirNameFor(expected)),
+            RegistryDownloadStore.sanitizeFileName(fileName))
+        val claimKey = Uri.fromFile(target).toString()
+        DownloadManager.claimResult(id, claimKey)
+        onClaimResult(claimKey)
         runCatching { RegistryDownloadStore.cleanup(root, REGISTRY_DOWNLOAD_MAX_AGE_MS) }
         val call = registryClient().newCall(Request.Builder().url(url).build())
         activeCalls[id] = call

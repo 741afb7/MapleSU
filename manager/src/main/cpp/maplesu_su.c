@@ -25,7 +25,8 @@
  * The child performs no allocation and no stdio between fork() and execv():
  * everything it needs was built in the parent, and its two error paths write a
  * fixed stack buffer. The parent drains both pipes with a deadline, kills the
- * child on timeout and reaps it; nothing is left running either way.
+ * child on timeout and reaps it (bounded; a child that outlives the grace is
+ * handed to an owned reaper thread, see msu_hand_to_reaper).
  *
  * argv strings are converted with GetStringUTFChars (modified UTF-8). A script
  * containing U+0000 cannot be represented as a C string and is rejected by the
@@ -90,6 +91,117 @@ static int64_t msu_now_ms(void) {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
     return (int64_t)now.tv_sec * 1000 + (int64_t)(now.tv_nsec / 1000000);
+}
+
+/*
+ * Bounded reap: wait at most timeout_ms for child. Returns 1 if reaped, 0 if
+ * the child is still running at the deadline, -1 on a wait error (ECHILD: the
+ * child is no longer ours to wait for, so it must never be signalled again --
+ * its pid may already have been reused).
+ * A SIGKILLed child normally dies at once, but kill() can fail (EPERM when the
+ * child's saved uid is 0) or the child can sit in uninterruptible sleep; an
+ * unbounded waitpid there would hang the JNI caller forever and make the
+ * caller's own timeout meaningless.
+ */
+#define MSU_REAP_GRACE_MS 2000
+static int msu_reap_bounded(pid_t child, int *status, int64_t timeout_ms) {
+    int64_t deadline = msu_now_ms() + timeout_ms;
+    for (;;) {
+        pid_t waited = waitpid(child, status, WNOHANG);
+        if (waited == child) return 1;
+        if (waited < 0 && errno != EINTR) return -1;
+        if (msu_now_ms() >= deadline) return 0;
+        (void)poll(NULL, 0, 10);
+    }
+}
+
+/*
+ * Owned reaper: a child still running after the bounded grace is handed to a
+ * detached thread whose only job is the blocking waitpid for that one pid, so
+ * its eventual exit is always collected (no zombie, and the pid cannot be
+ * reused until it is) without ever blocking the JNI caller. The thread waits
+ * on exactly one pid, so it cannot steal another session's child. A child
+ * that never dies (uninterruptible sleep, or a root child kill() could not
+ * reach) costs one parked thread per incident; the foreground path stays
+ * bounded either way. If the thread cannot be created the child is left as
+ * before -- strictly better than hanging the caller.
+ *
+ * Parked reapers are counted, and the count is admission state, not just
+ * bookkeeping: HookSuEndpoint releases a session's registry slot on logical
+ * close even when termination is unconfirmed, so without this the session
+ * limits would not bound how many deferred waiters (and still-running
+ * privileged children) accumulate across repeated incidents. Only this
+ * layer can count them exactly -- the reaper thread is the sole waitpid
+ * owner of its pid, so it is also the only place that learns the child
+ * exited; the Kotlin side must never waitpid the pid again (reuse hazard)
+ * and therefore cannot decrement a counter of its own. Every child entry
+ * point -- startStreaming, the one-shot run, and the control apply --
+ * refuses to fork while the deferred count is at the cap, each with its
+ * existing failure result (START_LIMIT, exit 127, -EAGAIN), so no new
+ * result semantics reach any caller. Gating only startStreaming left the
+ * other two able to fork, time out and hand off another reaper after the
+ * cap was reached, accumulating parked threads and still-running children
+ * across repeated serial calls. The cap mirrors HookSuEndpoint's
+ * GLOBAL_SESSION_LIMIT: deferred waiters may not exceed the global session
+ * budget itself. Keep the two in sync. Children already in flight when the
+ * cap is reached can still hand off, so the count can overshoot by at most
+ * the number of concurrently admitted children, which the registry, the
+ * stream table and the synchronous one-shot/control callers already bound;
+ * once at the cap, no entry point admits another child until a deferred
+ * child exits and its reaper frees the slot.
+ */
+#define MSU_MAX_DEFERRED_REAPERS 4
+
+static pthread_mutex_t msu_reapers_lock = PTHREAD_MUTEX_INITIALIZER;
+static int msu_deferred_reapers = 0;
+
+static void msu_reaper_count_add(int delta) {
+    pthread_mutex_lock(&msu_reapers_lock);
+    msu_deferred_reapers += delta;
+    pthread_mutex_unlock(&msu_reapers_lock);
+}
+
+static int msu_deferred_reapers_at_cap(void) {
+    int at_cap;
+    pthread_mutex_lock(&msu_reapers_lock);
+    at_cap = msu_deferred_reapers >= MSU_MAX_DEFERRED_REAPERS;
+    pthread_mutex_unlock(&msu_reapers_lock);
+    return at_cap;
+}
+
+static void *msu_reaper_main(void *arg) {
+    pid_t child = (pid_t)(intptr_t)arg;
+    int status;
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+    }
+    /* Exit collected (or no longer ours): the deferred slot is free again. */
+    msu_reaper_count_add(-1);
+    return NULL;
+}
+
+static void msu_hand_to_reaper(pid_t child) {
+    pthread_t thread;
+    pthread_attr_t attr;
+    /* Count before creating so a concurrent admission check never sees a
+     * waiter that exists but is not yet accounted; uncount on failure,
+     * when no waiter is retained. */
+    msu_reaper_count_add(1);
+    if (pthread_attr_init(&attr) != 0) {
+        msu_reaper_count_add(-1);
+        return;
+    }
+    (void)pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&thread, &attr, msu_reaper_main, (void *)(intptr_t)child) != 0) {
+        msu_reaper_count_add(-1);
+    }
+    (void)pthread_attr_destroy(&attr);
+}
+
+/* Bounded reap, then hand a still-running child to the owned reaper. */
+static int msu_reap_or_hand_off(pid_t child, int *status) {
+    int reaped = msu_reap_bounded(child, status, MSU_REAP_GRACE_MS);
+    if (reaped == 0) msu_hand_to_reaper(child);
+    return reaped;
 }
 
 /* --- async-signal-safe formatting for the child's error lines ------------- */
@@ -321,6 +433,15 @@ Java_dev_maplesu_manager_runtime_NativeSu_run(JNIEnv *env, jobject thiz, jlong t
         }
     }
 
+    /* Deferred-reaper budget: refuse before forking while parked waiters
+     * are at the cap (see MSU_MAX_DEFERRED_REAPERS). Exit 127 is the
+     * existing "nothing ran" result, so callers need no new handling. */
+    if (msu_deferred_reapers_at_cap()) {
+        msu_free_argv(argv, (size_t)argc);
+        return msu_bundle_message(env, MSU_EXIT_EXEC_FAILED,
+                                  "maplesu_su: deferred reaper limit");
+    }
+
     /* Concurrent children must not retain another command's output writers. */
     pthread_mutex_lock(&msu_fds_lock);
     if (pipe2(out_pipe, O_CLOEXEC) != 0) {
@@ -485,15 +606,7 @@ Java_dev_maplesu_manager_runtime_NativeSu_run(JNIEnv *env, jobject thiz, jlong t
     if (!reaped) {
         timed_out = 1;
         (void)kill(child, SIGKILL);
-        for (;;) {
-            pid_t waited = waitpid(child, &status, 0);
-            if (waited == child) {
-                has_status = 1;
-                break;
-            }
-            if (waited < 0 && errno == EINTR) continue;
-            break;
-        }
+        if (msu_reap_or_hand_off(child, &status) == 1) has_status = 1;
         reaped = 1;
     }
 
@@ -736,7 +849,9 @@ static void msu_stream_child(jlong token, char **argv, int in_fd, int out_fd, in
  * startStreaming: fork a child that is blocked on the control pipe and return its pid.
  *
  * Returns the pid (>0) or a negative transport error: -1 argv/JVM, -2 zero token,
- * -3 fork/pipe, -4 too many live children. Nothing is executed on any error path.
+ * -3 fork/pipe, -4 too many live children (stream table full, or the deferred
+ * reaper count at its cap -- see MSU_MAX_DEFERRED_REAPERS). Nothing is executed
+ * on any error path.
  */
 JNIEXPORT jlong JNICALL
 Java_dev_maplesu_manager_runtime_NativeSu_startStreaming(JNIEnv *env, jobject thiz, jlong token,
@@ -757,6 +872,10 @@ Java_dev_maplesu_manager_runtime_NativeSu_startStreaming(JNIEnv *env, jobject th
 
     if (token == 0) return -2;
     if (argv_array == NULL) return -1;
+    /* Deferred waiters count against admission: while the cap is reached,
+     * refuse before forking anything. The Kotlin side already maps -4 to
+     * SU_SESSION_LIMIT, so no new result semantics reach the client. */
+    if (msu_deferred_reapers_at_cap()) return -4;
     argc = (*env)->GetArrayLength(env, argv_array);
     if (argc <= 0) return -1;
     argv = (char **)calloc((size_t)argc + 1, sizeof(char *));
@@ -796,7 +915,11 @@ Java_dev_maplesu_manager_runtime_NativeSu_startStreaming(JNIEnv *env, jobject th
         /* Refuse before anything can be armed: closing the pipe makes the child exit 126. */
         close(control[1]);
         pthread_mutex_unlock(&msu_fds_lock);
-        (void)waitpid(child, NULL, 0);
+        if (msu_reap_bounded(child, NULL, MSU_REAP_GRACE_MS) == 0) {
+            /* Still running (not ECHILD): only then may the pid be signalled. */
+            (void)kill(child, SIGKILL);
+            (void)msu_reap_or_hand_off(child, NULL);
+        }
         msu_free_argv(argv, (size_t)argc);
         return -4;
     }
@@ -885,7 +1008,9 @@ Java_dev_maplesu_manager_runtime_NativeSu_reapStreaming(JNIEnv *env, jobject thi
     return -1;
 }
 
-/* killStreaming: sends one signal; SIGKILL also reaps so no zombie survives the session. */
+/* killStreaming: sends one signal; SIGKILL also reaps (bounded, then the owned
+ * reaper) so no zombie survives the session and cleanup always has an owner
+ * before this returns, even when the child outlives the grace. */
 JNIEXPORT jint JNICALL
 Java_dev_maplesu_manager_runtime_NativeSu_killStreaming(JNIEnv *env, jobject thiz, jlong pid,
                                                         jint signal_number) {
@@ -904,12 +1029,7 @@ Java_dev_maplesu_manager_runtime_NativeSu_killStreaming(JNIEnv *env, jobject thi
     pthread_mutex_unlock(&msu_fds_lock);
     result = kill((pid_t)pid, signal_number);
     if (signal_number == SIGKILL) {
-        for (;;) {
-            pid_t waited = waitpid((pid_t)pid, NULL, 0);
-            if (waited == (pid_t)pid) break;
-            if (waited < 0 && errno == EINTR) continue;
-            break;
-        }
+        (void)msu_reap_or_hand_off((pid_t)pid, NULL);
     }
     return result == 0 ? 0 : -1;
 }
@@ -970,6 +1090,12 @@ Java_dev_maplesu_manager_runtime_NativeSuControl_apply(JNIEnv *env, jobject thiz
     (*env)->GetByteArrayRegion(env, request, 0, length, (jbyte *)buffer);
     if ((*env)->ExceptionCheck(env)) return -14; /* EFAULT */
 
+    /* Deferred-reaper budget, as in the other entry points: -EAGAIN is a
+     * plain negative errno, never success, and tells the caller the
+     * request was not applied and may be retried once a deferred child
+     * exits. */
+    if (msu_deferred_reapers_at_cap()) return -EAGAIN;
+
     child = fork();
     if (child < 0) return MSU_CONTROL_LOCAL_FAILURE;
     if (child == 0) {
@@ -985,7 +1111,11 @@ Java_dev_maplesu_manager_runtime_NativeSuControl_apply(JNIEnv *env, jobject thiz
                         (unsigned long)MSU_CONTROL_TAG_LO,
                         (unsigned long)MSU_CONTROL_TAG_HI, (unsigned long)buffer);
         if (applied == 0) _exit(0);
-        _exit(applied < 0 && applied > -120 ? (int)-applied : 201);
+        /* libc prctl returns -1 and sets errno; it never returns -errno. */
+        {
+            int error = errno;
+            _exit(applied < 0 && error > 0 && error <= 120 ? error : 201);
+        }
     }
 
     deadline = msu_now_ms() + MSU_CONTROL_TIMEOUT_MS;
@@ -996,7 +1126,7 @@ Java_dev_maplesu_manager_runtime_NativeSuControl_apply(JNIEnv *env, jobject thiz
         if (waited < 0) return MSU_CONTROL_LOCAL_FAILURE;
         if (msu_now_ms() >= deadline) {
             (void)kill(child, SIGKILL);
-            (void)waitpid(child, &status, 0);
+            (void)msu_reap_or_hand_off(child, &status);
             return -ETIMEDOUT;
         }
         (void)poll(NULL, 0, 10);

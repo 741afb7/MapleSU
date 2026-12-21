@@ -310,6 +310,14 @@ internal class HookSuEndpoint(
         private val closed = AtomicBoolean(false)
         private val exited = CountDownLatch(1)
         @Volatile private var exit: Int? = null
+        // True only when stopChild observed the native SIGKILL path burn
+        // its whole reap grace, i.e. the child was still alive when the
+        // native owned reaper took over: the session is logically closed
+        // (registry slot released, result published) but termination was
+        // not observed. Absence of the flag is not a confirmation claim --
+        // the native kill path reaps internally and does not report its
+        // outcome here.
+        @Volatile private var terminationUnconfirmed = false
         @Volatile private var registryId: String? = null
         @Volatile private var linked = false
         private val startedAt = clock()
@@ -341,8 +349,11 @@ internal class HookSuEndpoint(
                                 stopChild(NativeSu.EXIT_TIMEOUT)
                                 true
                             } else {
-                                // kill(SIGKILL) also waitpids. Keep every pid operation
-                                // and exit publication under this lock to prevent reuse.
+                                // kill(SIGKILL) also waitpids (and may hand the
+                                // pid to the native reaper). Keep every pid
+                                // operation and exit publication under this
+                                // lock, and never waitpid after that hand-off,
+                                // so the pid cannot be reused under a waiter.
                                 val wait = TimeUnit.NANOSECONDS.toMillis(remaining)
                                     .coerceIn(1, REAP_POLL_MILLIS.toLong()).toInt()
                                 val observed = runner.reap(pid, wait)
@@ -365,20 +376,58 @@ internal class HookSuEndpoint(
         private fun stopChild(failureCode: Int) {
             if (exit != null) return
             val observed = runCatching { runner.reap(pid, 0) }.getOrDefault(NativeSu.REAP_ERROR)
+            var unconfirmed = false
             val code = when {
                 observed >= 0 -> observed
                 observed == NativeSu.REAP_RUNNING -> {
-                    runCatching { runner.kill(pid, SIGKILL) }
+                    // kill(SIGKILL) reaps with a bounded grace and hands a
+                    // still-running child to the native owned reaper, so
+                    // from here that reaper is the sole waitpid owner of
+                    // this pid. This side must never waitpid it again: a
+                    // consuming probe could reap the child first, after
+                    // which the pid can be reused -- and the reaper's
+                    // pending waitpid (or a later probe) would then wait
+                    // on, and steal the exit of, an unrelated new child
+                    // that happens to reuse the number. The reap above is
+                    // safe only because no reaper exists yet and the
+                    // monitor holds this same lock.
+                    // Termination is therefore judged without probing:
+                    // the native call returns early only when the child
+                    // was reaped (or already gone) inside the grace, so
+                    // a call that burns (nearly) the whole grace means
+                    // the child outlived it and was handed to the reaper.
+                    // Scheduling delay can only inflate the measurement,
+                    // i.e. err towards "unconfirmed", never towards a
+                    // false confirmation.
+                    val killStartedAt = elapsedNanos()
+                    val killFailed = runCatching { runner.kill(pid, SIGKILL) }.isFailure
+                    unconfirmed = killFailed || elapsedNanos() - killStartedAt >=
+                        TimeUnit.MILLISECONDS.toNanos(NATIVE_REAP_GRACE_MILLIS)
                     failureCode
                 }
                 else -> NativeSu.EXIT_EXEC_FAILED
             }
-            publishExit(code)
+            publishExit(code, unconfirmed)
         }
 
-        @Synchronized private fun publishExit(code: Int) {
+        @Synchronized private fun publishExit(code: Int, unconfirmed: Boolean = false) {
             if (exit != null) return
             exit = code
+            terminationUnconfirmed = unconfirmed
+            // The registry slot is released even when termination is
+            // unconfirmed: holding one of the few session slots for a child
+            // stuck in uninterruptible sleep would block new sessions
+            // indefinitely, while the native owned reaper already retains
+            // cleanup ownership of the pid. The audit/result marking below
+            // is what distinguishes this logical close from an observed exit.
+            // Releasing the slot does not make the deferred waiter free:
+            // the native layer counts parked reapers (it is the sole
+            // waitpid owner, so only it learns when the child exits) and
+            // startStreaming refuses new sessions with SU_SESSION_LIMIT
+            // while that count is at its cap, so repeated unconfirmed
+            // closes cannot accumulate native work outside the session
+            // limits. This side cannot keep that count itself: it must
+            // never waitpid the pid again once the reaper owns it.
             registryId?.let { registry.release(it) }
             exited.countDown()
             audit(
@@ -387,6 +436,7 @@ internal class HookSuEndpoint(
                     bootId = status.bootId, callerUid = callerUid, sessionId = id,
                     argv0 = argv0, exitCode = code, durationMs = clock() - startedAt,
                     gate = SuGate.ARMED, rev = rev,
+                    reason = if (unconfirmed) TERMINATION_UNCONFIRMED else null,
                 ),
             )
         }
@@ -406,6 +456,10 @@ internal class HookSuEndpoint(
             return Bundle().apply {
                 putBoolean("finished", finished && code != null)
                 putInt("exitCode", code ?: -1)
+                // Additive: true only for a logical close whose child was
+                // proven still alive after SIGKILL + reap grace (see
+                // stopChild); older clients simply ignore the key.
+                putBoolean("terminationUnconfirmed", finished && terminationUnconfirmed)
             }
         }
 
@@ -472,10 +526,22 @@ internal class HookSuEndpoint(
 
     companion object {
         const val BACKEND_HOOK = "hook"
+
+        /** Audit reason for a logical close with unobserved termination. */
+        const val TERMINATION_UNCONFIRMED = "TERMINATION_UNCONFIRMED"
         private const val MAX_FRAME = 140_000
+        // Mirrored by MSU_MAX_DEFERRED_REAPERS in maplesu_su.c, which caps
+        // parked native reapers at this same budget. Keep the two in sync.
         private const val GLOBAL_SESSION_LIMIT = 4
         private const val PER_UID_SESSION_LIMIT = 2
         private const val REAP_POLL_MILLIS = 100
+
+        /**
+         * Threshold just under the native SIGKILL reap grace
+         * (MSU_REAP_GRACE_MS in maplesu_su.c): a kill call lasting this
+         * long means the child outlived the grace. Keep the two in sync.
+         */
+        private const val NATIVE_REAP_GRACE_MILLIS = 1_500L
 
         /** Signals the restricted ABI allows (same set as `NativeSuBinder`). */
         private val ALLOWED_SIGNALS = setOf(

@@ -11,5 +11,6 @@ object R {
         const val module = 3
         const val module_install_prompt_with_name = 4
         const val module_webui_open_failed = 5
+        const val module_install_busy = 6
     }
 }

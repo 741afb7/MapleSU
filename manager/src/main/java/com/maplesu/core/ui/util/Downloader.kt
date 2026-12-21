@@ -56,19 +56,26 @@ suspend fun download(
                     status == DownloadManager.Status.FAILED
             }
     }
+    var timeoutFailure: DownloadManager.DownloadState? = null
     if (finished == null) {
-        // 🔴（v2.19）超时**按失败处理**，并且走管理器已有的那个失败出口
-        // `DownloadManager.markFailed` —— DownloadService 的"下载出错"和"用户取消"
-        // 两条路调的都是它（见 DownloadService.kt:164 / :88），所以超时后的状态与真失败
-        // **完全一致**，没有新造第三套。
-        // 为什么必须补这一句：不落 FAILED 的话这条记录会永久停在 DOWNLOADING/PENDING，
-        // 而 `DownloadManager.enqueue` 的同 URL 去重判据正是 `PENDING || DOWNLOADING`
-        // ⇒ 用户点重试会拿回同一个死 id，同一个文件永远下载不了。
-        // 与真失败一样，这里**不回调 onDownloaded**（完成回调已被 markFailed 摘掉）。
-        DownloadManager.markFailed(downloadId, "timeout")
-        android.util.Log.w(TAG, "download timeout(${DOWNLOAD_TIMEOUT_MS}ms), 按失败处理: $url")
+        // 🔴（v2.19）超时**按失败处理**：不落 FAILED 的话这条记录会永久停在
+        // DOWNLOADING/PENDING，而 `DownloadManager.enqueue` 的同 URL 去重判据正是
+        // `PENDING || DOWNLOADING` ⇒ 用户点重试会拿回同一个死 id，同一个文件永远
+        // 下载不了。这里**不回调 onDownloaded**。
+        // 但超时只是"等的人不等了"，服务可能还在下：markTimedOut 落的 FAILED
+        // 带 timedOut 标记、不是终态 —— 服务后续的进度会让记录复活，晚到的成功
+        // 仍被接受、文件保留并照常发完成通知，而不是把下好的文件删掉。真失败/
+        // 用户取消走 markFailed，那才是终态。
+        // 结果必须用 markTimedOut 在锁内捕获的返回值，不能事后重读记录：
+        // 进度可能已经把记录复活成 DOWNLOADING，重读会既不是 FAILED 也不是
+        // COMPLETED，这次等待就既不回调 onDownloaded（已被超时移除）也不回调
+        // onFailed。反之完成若抢在超时转换之前，返回 null，不误报失败。
+        timeoutFailure = DownloadManager.markTimedOut(downloadId)
+        if (timeoutFailure != null) {
+            android.util.Log.w(TAG, "download timeout(${DOWNLOAD_TIMEOUT_MS}ms), 按失败处理: $url")
+        }
     }
-    val finalState = finished?.get(downloadId) ?: DownloadManager.downloads.value[downloadId]
+    val finalState = finished?.get(downloadId) ?: timeoutFailure
     if (finalState?.status == DownloadManager.Status.FAILED) {
         withContext(Dispatchers.Main) { onFailed(finalState) }
     }

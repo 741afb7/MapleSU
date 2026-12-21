@@ -2,6 +2,7 @@ package dev.maplesu.manager.workmode.snapshot
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.util.Log
 import dev.maplesu.manager.workmode.Hashes
 import dev.maplesu.manager.workmode.WorkMode
 import dev.maplesu.manager.workmode.control.ControlPaths
@@ -50,6 +51,75 @@ interface ControlPlaneSnapshotBridge {
 }
 
 /**
+ * 快照 root 脚本回执失败：[message] 有界（进 UI 状态），[receipt] 保留完整
+ * 原生错误码/detail/输出供 `snapshotError` 写脱敏有界摘要（长度/摘要哈希/
+ * 脱敏首尾摘录）；完整原文不进 logcat，避免路径等内容随 bugreport 外泄。
+ */
+private class SnapshotReceiptException(
+    message: String,
+    val phase: String,
+    val receipt: dev.maplesu.manager.workmode.superuser.RootScriptResult,
+) : IOException(message)
+
+/** 有界保留首尾：开头是错误名/早期字段，结尾是最后的失败行，中间省略。 */
+private fun boundedReceiptText(value: String): String =
+    if (value.length <= 200) value else value.take(97) + "..." + value.takeLast(100)
+
+private val receiptSecretAssignment =
+    Regex("""(?i)\b(token|password|passwd|secret|authorization|cookie)\b\s*[:=]\s*\S+""")
+private val receiptAbsolutePath = Regex("""/[^\s:'"()\[\]]+""")
+private val receiptLongHex = Regex("""\b[0-9a-fA-F]{16,}\b""")
+
+/**
+ * 回执进日志前的脱敏：root 脚本输出含快照/应用绝对路径、manifest 哈希，
+ * 理论上还可能回显凭据类赋值。保留错误名与失败行结构（可诊断），去掉
+ * 路径、长十六进制串与凭据值。先脱敏再截断，避免截断把路径切成漏网片段。
+ */
+private fun redactedReceiptText(value: String): String = value
+    .replace(receiptSecretAssignment) { match -> "${match.groupValues[1]}=<redacted>" }
+    .replace(receiptAbsolutePath, "<path>")
+    .replace(receiptLongHex, "<hex>")
+
+/** 脱敏后的有界首尾摘录：比 UI 消息长一截，仍不写完整回执。 */
+private fun receiptLogExcerpt(value: String): String {
+    val redacted = redactedReceiptText(value)
+    return if (redacted.length <= 1200) redacted
+    else redacted.take(597) + "..." + redacted.takeLast(600)
+}
+
+/**
+ * 按 UTF-8 编码字节分块（logcat 单条 payload 上限约 4068 字节，3000 字节
+ * 给 tag/前缀留足余量）：`chunked(3000)` 按字符切时 3000 个 CJK 字符是
+ * 9000 字节，会被截断。按码点推进，不切开代理对。
+ */
+private fun byteBoundedChunks(value: String, maxBytes: Int = 3000): List<String> {
+    if (value.isEmpty()) return emptyList()
+    val chunks = mutableListOf<String>()
+    var start = 0
+    var bytes = 0
+    var index = 0
+    while (index < value.length) {
+        val codePoint = Character.codePointAt(value, index)
+        val charCount = Character.charCount(codePoint)
+        val byteCount = when {
+            codePoint < 0x80 -> 1
+            codePoint < 0x800 -> 2
+            codePoint < 0x10000 -> 3
+            else -> 4
+        }
+        if (bytes + byteCount > maxBytes && index > start) {
+            chunks += value.substring(start, index)
+            start = index
+            bytes = 0
+        }
+        bytes += byteCount
+        index += charCount
+    }
+    if (start < value.length) chunks += value.substring(start)
+    return chunks
+}
+
+/**
  * 真机实现（root 脚本）：发布走 tmp → chown/chmod → sha 读回 → mv（原子替换）；
  * 读取先 `test -f manifest.json` 再复制，失败返回 false（不静默回落到 filesDir）。
  */
@@ -88,7 +158,18 @@ class RootScriptSnapshotBridge(
     private fun requireReceipt(result: dev.maplesu.manager.workmode.superuser.RootScriptResult,
                                phase: String, expected: String) {
         if (result.code != 0 || expected !in result.out.lineSequence().map(String::trim)) {
-            throw IOException("SNAPSHOT_$phase:exit=${result.code};${result.detail};output=${result.out}")
+            // The message stays bounded (the UI maps the SNAPSHOT_ prefix and the
+            // rest lands in UI state; full root output can reach tens of KB), but
+            // keep the head as well as the tail so the native error name / early
+            // fields survive. The complete receipt rides on the exception so
+            // snapshotError can log a redacted, bounded summary of it; the raw
+            // receipt itself is never copied into the message or the log.
+            throw SnapshotReceiptException(
+                "SNAPSHOT_$phase:exit=${result.code};" +
+                    "${boundedReceiptText(result.detail)};output=${boundedReceiptText(result.out)}",
+                phase,
+                result,
+            )
         }
     }
 
@@ -247,7 +328,36 @@ class ControlPlaneModeSwitchSnapshots(
             Thread.currentThread().interrupt()
             throw CancellationException("SNAPSHOT_INTERRUPTED").also { it.initCause(error) }
         }
+        if (error is SnapshotReceiptException) logReceiptSummary(error)
         return error.message.orEmpty().ifEmpty { error.javaClass.simpleName }
+    }
+
+    /**
+     * 回执只以脱敏有界摘要进日志：阶段/退出码/长度/内容哈希前缀（可与同一次
+     * 失败的其它记录关联）加脱敏首尾摘录，完整原文不写 logcat（bugreport
+     * 会带走它）。摘录按 UTF-8 字节分块，避开单条 logcat 截断。同样不进
+     * GatewayOutcome.detail / blockers —— 那条路通向 UI 状态，必须保持有界。
+     * runCatching 挡主机 JVM 测试里的 android.util.Log stub。
+     */
+    private fun logReceiptSummary(error: SnapshotReceiptException) {
+        val receipt = error.receipt
+        runCatching {
+            fun digestPrefix(value: String): String =
+                Hashes.sha256(value.toByteArray(Charsets.UTF_8)).take(12)
+            Log.w(
+                "MapleSuSnapshot",
+                "SNAPSHOT_${error.phase} receipt exit=${receipt.code} " +
+                    "detailChars=${receipt.detail.length} outputChars=${receipt.out.length} " +
+                    "detailSha256=${digestPrefix(receipt.detail)} " +
+                    "outputSha256=${digestPrefix(receipt.out)}",
+            )
+            byteBoundedChunks(receiptLogExcerpt(receipt.detail)).forEachIndexed { index, chunk ->
+                Log.w("MapleSuSnapshot", "SNAPSHOT_${error.phase} detail[$index]=$chunk")
+            }
+            byteBoundedChunks(receiptLogExcerpt(receipt.out)).forEachIndexed { index, chunk ->
+                Log.w("MapleSuSnapshot", "SNAPSHOT_${error.phase} output[$index]=$chunk")
+            }
+        }
     }
 
     private fun failed(code: String, detail: String): GatewayOutcome =

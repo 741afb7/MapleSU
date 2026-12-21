@@ -36,6 +36,13 @@ object DownloadManager {
         val mimeType: String? = null,
         val targetPath: String? = null,
         val completionAction: DownloadCompletionAction = DownloadCompletionAction.INSTALL_MODULE,
+        /**
+         * True while FAILED only because the caller's wait timed out. The
+         * service may still be running, so this is not terminal: progress
+         * revives the record and a late completion is still accepted and
+         * delivered. A real failure or a user cancel clears it.
+         */
+        val timedOut: Boolean = false,
     )
 
     private val idCounter = AtomicInteger(0)
@@ -44,6 +51,113 @@ object DownloadManager {
 
     private val completionCallbacks = ConcurrentHashMap<Int, (Uri) -> Unit>()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * Serializes terminal-state transitions against result-claim release
+     * (below), so a finishing attempt can never decide to delete a file in
+     * the gap between a retry publishing it and recording its completion.
+     */
+    private val stateLock = Any()
+
+    /**
+     * Attempts currently owning each result location (registry file path or
+     * MediaStore Uri string). Registry downloads for the same expected file
+     * share one deterministic path, so an old attempt's cleanup must not
+     * delete the file while a retry that will publish to the same path is
+     * still in flight.
+     */
+    private val resultClaims = ConcurrentHashMap<String, MutableSet<Int>>()
+
+    /**
+     * Disowned result files whose deletion was deferred because another
+     * attempt still claimed the same location, keyed by that location.
+     * Only accessed under [stateLock]. An entry is created only while at
+     * least one claim on its key remains, so the final claimant's
+     * release always gets to execute the obligation -- or discard it if
+     * a completion has since referenced the location -- even when that
+     * final attempt failed before publishing anything itself and has no
+     * pending file of its own to delete.
+     */
+    private val deferredResultDeletions = mutableMapOf<String, MutableSet<Uri>>()
+
+    internal fun claimResult(id: Int, key: String) {
+        synchronized(stateLock) {
+            resultClaims.getOrPut(key) { mutableSetOf() }.add(id)
+        }
+    }
+
+    /**
+     * Releases [id]'s claim on [key] and deletes the disowned files:
+     * [pendingUri] (this attempt's own file, if it published one it does
+     * not own) plus any deletion deferred by an earlier attempt on the
+     * same location. Files are deleted only when no other attempt still
+     * claims the location and no completed record references it.
+     *
+     * If another claim still protects the location, [pendingUri] is
+     * retained in [deferredResultDeletions] instead of being dropped:
+     * the remaining claimant may fail before publishing anything, and
+     * its release -- as the final claimant -- then deletes the deferred
+     * file even though it has no pending file of its own. If a
+     * completed record references the location, the file belongs to
+     * that record, so any deferred obligation is discarded rather than
+     * executed by a later release.
+     *
+     * [delete] runs inside [stateLock], atomically with the decision:
+     * claimResult and markCompleted take the same lock, and a registry
+     * attempt claims its deterministic path before publishing to it, so
+     * no retry can claim, publish and complete at this location between
+     * the decision and the unlink and then have its verified file
+     * removed by this attempt's inherited cleanup. Deleting outside the
+     * lock left exactly that window. The deletion is a local unlink or
+     * MediaStore IPC that never re-enters this object, so holding the
+     * lock across it cannot deadlock; it only briefly delays progress
+     * and completion transitions.
+     */
+    internal fun releaseResultClaim(
+        id: Int,
+        key: String,
+        pendingUri: Uri?,
+        delete: (Uri) -> Unit,
+    ) {
+        synchronized(stateLock) {
+            val claimants = resultClaims[key]
+            claimants?.remove(id)
+            if (claimants.isNullOrEmpty()) resultClaims.remove(key)
+            val referencedByCompleted = _downloads.value.values.any {
+                it.status == Status.COMPLETED && it.resultUri?.toString() == key
+            }
+            when {
+                referencedByCompleted -> deferredResultDeletions.remove(key)
+                !claimants.isNullOrEmpty() -> {
+                    if (pendingUri != null) {
+                        deferredResultDeletions.getOrPut(key) { mutableSetOf() }
+                            .add(pendingUri)
+                    }
+                }
+                else -> {
+                    val toDelete = deferredResultDeletions.remove(key)
+                        ?.toMutableSet() ?: mutableSetOf()
+                    if (pendingUri != null) toDelete.add(pendingUri)
+                    toDelete.forEach(delete)
+                }
+            }
+        }
+    }
+
+    /**
+     * Deletes a disowned file that no claim was ever taken on, under the
+     * same lock and completed-reference check as [releaseResultClaim],
+     * so the check and the unlink cannot be split by a completion
+     * referencing the same location.
+     */
+    internal fun deleteDisownedIfUnreferenced(uri: Uri, delete: (Uri) -> Unit) {
+        synchronized(stateLock) {
+            val referenced = _downloads.value.values.any {
+                it.status == Status.COMPLETED && it.resultUri == uri
+            } || !resultClaims[uri.toString()].isNullOrEmpty()
+            if (!referenced) delete(uri)
+        }
+    }
 
     fun registerLocalSave(
         fileName: String,
@@ -142,23 +256,54 @@ object DownloadManager {
     }
 
     internal fun updateProgress(id: Int, progress: Int) {
-        _downloads.update { map ->
-            val state = map[id] ?: return@update map
-            if (state.progress == progress && state.status == Status.DOWNLOADING) return@update map
-            map + (id to state.copy(progress = progress, status = Status.DOWNLOADING))
+        synchronized(stateLock) {
+            _downloads.update { map ->
+                val state = map[id] ?: return@update map
+                // Terminal states are final, with one exception: a record
+                // FAILED only by the caller's wait timeout whose service is
+                // demonstrably still running (this progress report) revives,
+                // so a retry shares this attempt instead of racing it and
+                // its eventual completion is delivered normally.
+                if (state.status == Status.COMPLETED) return@update map
+                if (state.status == Status.FAILED && !state.timedOut) return@update map
+                if (state.progress == progress && state.status == Status.DOWNLOADING) {
+                    return@update map
+                }
+                map + (id to state.copy(
+                    progress = progress, status = Status.DOWNLOADING,
+                    error = null, timedOut = false))
+            }
         }
     }
 
-    internal fun markCompleted(id: Int, uri: Uri) {
-        _downloads.update { map ->
-            val state = map[id] ?: return@update map
-            map + (id to state.copy(status = Status.COMPLETED, progress = 100, resultUri = uri))
+    /**
+     * Returns whether the completion was accepted. A terminal record rejects
+     * a late completion and the caller must not publish that attempt's
+     * result as a success -- except a record FAILED only by the caller's
+     * wait timeout: the download itself succeeded, so the late completion
+     * is accepted, the file is kept and the caller notifies as usual
+     * instead of deleting a finished download nobody can open.
+     */
+    internal fun markCompleted(id: Int, uri: Uri): Boolean {
+        var transitioned = false
+        synchronized(stateLock) {
+            _downloads.update { map ->
+                transitioned = false
+                val state = map[id] ?: return@update map
+                transitioned = state.status != Status.COMPLETED &&
+                    (state.status != Status.FAILED || state.timedOut)
+                if (!transitioned) return@update map
+                map + (id to state.copy(
+                    status = Status.COMPLETED, progress = 100, resultUri = uri,
+                    error = null, timedOut = false))
+            }
         }
 
-        val callback = completionCallbacks.remove(id)
+        val callback = if (transitioned) completionCallbacks.remove(id) else null
         if (callback != null) {
             mainHandler.post { callback(uri) }
         }
+        return transitioned
     }
 
     internal fun markFailed(
@@ -166,10 +311,76 @@ object DownloadManager {
         error: String,
         verificationFailure: DownloadVerificationException.Reason? = null,
     ) {
-        _downloads.update { map ->
-            val state = map[id] ?: return@update map
-            map + (id to state.copy(status = Status.FAILED, error = error, verificationFailure = verificationFailure))
+        var transitioned = false
+        synchronized(stateLock) {
+            _downloads.update { map ->
+                val state = map[id] ?: return@update map
+                // A real failure/cancel also supersedes a timeout-only
+                // FAILED: from here the record is terminal and a late
+                // completion is rejected again.
+                transitioned = state.status != Status.COMPLETED &&
+                    (state.status != Status.FAILED || state.timedOut)
+                if (!transitioned) return@update map
+                map + (id to state.copy(
+                    status = Status.FAILED, error = error,
+                    verificationFailure = verificationFailure, timedOut = false))
+            }
         }
-        completionCallbacks.remove(id)
+        if (transitioned) completionCallbacks.remove(id)
+    }
+
+    /**
+     * The caller's wait timed out, not necessarily the download: record
+     * FAILED so the caller and the enqueue dedup move on, but keep the
+     * recovery path open (see [DownloadState.timedOut]). The completion
+     * callback is dropped -- the caller has already been told it failed;
+     * a late success is delivered through the completion notification and
+     * this record instead.
+     *
+     * Returns the FAILED state this waiter must report, captured under
+     * [stateLock] at the transition: the new timeout state, or the
+     * pre-existing FAILED state if the download had already failed (or
+     * an earlier waiter on the same record had already timed out).
+     * Returns null only when completion beat the timeout (or the record
+     * is gone), so the caller does not report a failure for a download
+     * that finished. Capturing the result here matters because the
+     * record is not terminal: progress may revive it to DOWNLOADING
+     * immediately after this returns, and a caller re-reading the
+     * mutable record would then see neither FAILED nor COMPLETED and
+     * report no result at all, its completion callback already dropped.
+     *
+     * The callback is removed inside [stateLock], atomically with the
+     * transition: revival (updateProgress) also takes the lock, so the
+     * removal always precedes any revival, and a callback a new enqueue
+     * merges after revival can never be deleted by this timeout.
+     */
+    internal fun markTimedOut(id: Int): DownloadState? {
+        var transitioned = false
+        var failure: DownloadState? = null
+        synchronized(stateLock) {
+            _downloads.update { map ->
+                // update may re-invoke this lambda on CAS contention;
+                // reset the captures so they describe the committed map.
+                transitioned = false
+                failure = null
+                val state = map[id] ?: return@update map
+                when (state.status) {
+                    Status.COMPLETED -> map
+                    Status.FAILED -> {
+                        failure = state
+                        map
+                    }
+                    Status.PENDING, Status.DOWNLOADING -> {
+                        val timedOut = state.copy(
+                            status = Status.FAILED, error = "timeout", timedOut = true)
+                        transitioned = true
+                        failure = timedOut
+                        map + (id to timedOut)
+                    }
+                }
+            }
+            if (transitioned) completionCallbacks.remove(id)
+        }
+        return failure
     }
 }

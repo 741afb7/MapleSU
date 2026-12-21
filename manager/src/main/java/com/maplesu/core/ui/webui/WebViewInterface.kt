@@ -117,7 +117,9 @@ class WebViewInterface private constructor(
         } ?: return
         target.post {
             synchronized(lifecycleLock) {
-                if (pageOpen() && webView === target) target.loadUrl(code)
+                // evaluateJavascript, not loadUrl("javascript:..."): a URL would
+                // truncate the script at '#' and %-decode inside quoted stdout.
+                if (pageOpen() && webView === target) target.evaluateJavascript(code, null)
             }
         }
     }
