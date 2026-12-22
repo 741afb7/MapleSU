@@ -924,6 +924,72 @@ public final class UltraInitBootProducerTest {
                 ", recoveryRecord=" + recordBytes + ", container=8388608; rejected with complete recovery retained");
     }
 
+    private static Path recoveryFixture(Path work, Path source, byte[] installed, byte[] record) throws Exception {
+        Path payload = work.resolve("ramdisk.bin"), saved = work.resolve("record.bin"), output = work.resolve("invalid.img");
+        System.arraycopy(java.util.HexFormat.of().parseHex(KernelIdentity.sha256(Arrays.copyOf(record, record.length - 32))),
+                0, record, record.length - 32, 32);
+        Files.write(payload, installed); Files.write(saved, record);
+        BootImageRebuilder.rebuildRamdiskWithRecoveryFile(source.toFile(), payload.toFile(), output.toFile(), saved.toFile(),
+                BootImageRebuilder.OutputPolicy.STRICT);
+        return output;
+    }
+
+    private static void compressedDelta(Path work) throws Exception {
+        var files = kmiBundle();
+        byte[] bridge = new byte[128 * 1024], originalInit = new byte[64 * 1024], tail = new byte[64 * 1024];
+        new java.util.Random(6401).nextBytes(bridge); new java.util.Random(6402).nextBytes(originalInit);
+        System.arraycopy(files.get("bridge.ko"), 0, bridge, 0, files.get("bridge.ko").length);
+        String json = new String(files.get("manifest.json"), StandardCharsets.US_ASCII)
+                .replace(KernelIdentity.sha256(files.get("bridge.ko")), KernelIdentity.sha256(bridge));
+        Files.write(work.resolve("bridge.ko"), bridge); Files.write(work.resolve("handoff.bin"), files.get("handoff.bin"));
+        Files.writeString(work.resolve("manifest.json"), json);
+        byte[] cpio = join(entry("init", 0100755, originalInit, false), entry("TRAILER!!!", 0, new byte[0], false));
+        byte[] original = join(KernelCompression.encode(cpio, "GZIP"), tail);
+        check(Arrays.equals(cpio, KernelCompression.decode(original, "GZIP", cpio.length)), "opaque compressed-component tail remains part of exact recovery");
+        byte[] installed = KernelCompression.encode(UltraInitRamdisk.install(cpio, handoff(), bridge, null, null,
+                namespaceRecord("DeploySpace123ab")), "GZIP");
+        byte[] delta = InitBootRecoveryDelta.encode(original, installed);
+        check(delta != null, "compressed recovery fixture has a real installed-byte delta");
+        byte[] compressed = KernelCompression.encode(delta, "GZIP");
+        check(compressed.length + 32768 < delta.length, "compressed delta leaves a strict capacity gap");
+        byte[] body = image(new byte[0], original);
+        byte[] baseline = Arrays.copyOf(body, align(4096 + align(installed.length) + compressed.length + 32768));
+        check(baseline.length > body.length, "original component fits the bounded source partition");
+        ByteBuffer.wrap(baseline).put(body.length, ascii("AVB0"));
+        int footerAt = baseline.length - 64;
+        ByteBuffer.wrap(baseline).order(ByteOrder.BIG_ENDIAN).put(footerAt, ascii("AVBf"))
+                .putInt(footerAt + 4, 1).putLong(footerAt + 12, body.length)
+                .putLong(footerAt + 20, body.length).putLong(footerAt + 28, 256);
+        Path source = work.resolve("init_boot.img"), output = work.resolve("patched.img"), record = work.resolve("saved.bin");
+        Files.write(source, baseline);
+        var artifact = UltraInitBootProducer.readArtifact(work.resolve("manifest.json").toFile())
+                .withDeploymentNamespace(namespaceRecord("DeploySpace123ab"));
+        UltraInitBootProducer.produce(source.toFile(), output.toFile(), artifact);
+        check(Files.size(output) == baseline.length, "compressed recovery keeps the exact partition size");
+        check(BootImageRebuilder.extractRecoveryRecord(output.toFile(), record.toFile(), BootImageRebuilder.OutputPolicy.STRICT),
+                "compressed recovery is extracted from the real published image");
+        byte[] envelope = Files.readAllBytes(record);
+        check(ByteBuffer.wrap(envelope).order(ByteOrder.LITTLE_ENDIAN).getInt(8) == 3, "real capacity fallback publishes version three");
+        Path restored = work.resolve("restored.img"), repeated = work.resolve("repeated.img");
+        UltraInitBootProducer.restore(output.toFile(), restored.toFile());
+        UltraInitBootProducer.produce(output.toFile(), repeated.toFile(), artifact);
+        check(Arrays.equals(baseline, Files.readAllBytes(restored)), "compressed recovery restores opaque bytes, AVB and padding exactly");
+        check(Arrays.equals(Files.readAllBytes(output), Files.readAllBytes(repeated)), "compressed recovery repatch is byte idempotent");
+        int dataAt = 64 + Math.toIntExact(ByteBuffer.wrap(envelope).order(ByteOrder.LITTLE_ENDIAN).getLong(16));
+        byte[] damaged = envelope.clone(); damaged[dataAt] ^= 1;
+        Path invalid = recoveryFixture(Files.createDirectory(work.resolve("damaged-gzip")), source, installed, damaged);
+        fails("Not in GZIP format", () -> UltraInitBootProducer.restore(invalid.toFile(), work.resolve("bad-gzip.img").toFile()));
+        byte[] excessive = KernelCompression.encode(new byte[original.length + 1], "GZIP");
+        byte[] oversized = Arrays.copyOf(envelope, dataAt + excessive.length + 32);
+        System.arraycopy(excessive, 0, oversized, dataAt, excessive.length);
+        Path bomb = recoveryFixture(Files.createDirectory(work.resolve("bounded-gzip")), source, installed, oversized);
+        fails("DECOMPRESSION_LIMIT", () -> UltraInitBootProducer.restore(bomb.toFile(), work.resolve("oversized.img").toFile()));
+        byte[] unknown = envelope.clone(); ByteBuffer.wrap(unknown).order(ByteOrder.LITTLE_ENDIAN).putInt(8, 4);
+        Path future = recoveryFixture(Files.createDirectory(work.resolve("unknown-version")), source, installed, unknown);
+        fails("ULTRA_INIT_BOOT_RECOVERY_VERSION", () -> UltraInitBootProducer.restore(future.toFile(), work.resolve("future.img").toFile()));
+        check(Arrays.equals(baseline, Files.readAllBytes(source)), "all recovery cases preserve their source image");
+    }
+
     private static void ksuCapacity(Path work) throws Exception {
         var files = kmiBundle();
         for (var file : files.entrySet()) Files.write(work.resolve(file.getKey()), file.getValue());
@@ -1108,6 +1174,11 @@ public final class UltraInitBootProducerTest {
     public static void main(String[] args) throws Exception {
         Path work = Files.createTempDirectory("maplesu-init-producer-fixture-");
         try {
+            if (args.length == 1 && args[0].equals("compressed-delta")) {
+                compressedDelta(work);
+                System.out.println("PASS " + checks + " compressed recovery checks; real producer/recovery, no device execution");
+                return;
+            }
             if (args.length == 1 && args[0].equals("ksu-capacity")) {
                 ksuCapacity(work);
                 kmiCapacity(Files.createDirectory(work.resolve("true-capacity-limit")), kmiBundle());
@@ -1159,6 +1230,7 @@ public final class UltraInitBootProducerTest {
                 System.out.println("PASS " + checks + " historic decoder and keyless upgrade checks; no boot/bridge/SDK execution");
                 return;
             }
+            compressedDelta(Files.createDirectory(work.resolve("compressed-delta")));
             ksuCapacity(Files.createDirectory(work.resolve("ksu-capacity")));
             kmiComponent(Files.createDirectory(work.resolve("kmi-component")));
             artifactSidecars(Files.createDirectory(work.resolve("artifact-sidecars")));

@@ -1,12 +1,12 @@
 {
   "schema": "maplesu-release-input-lock/2",
-  "tag": "manager-inputs-5.2.1-r49",
-  "asset": "MapleSU-5.2.1-manager-inputs-r49.zip",
-  "bytes": 44236981,
-  "sha256": "f27930961d6d15cd9e58dd479eecdde96529a7aaa198868ab6bd00b338452e84",
+  "tag": "manager-inputs-5.2.1-r50",
+  "asset": "MapleSU-5.2.1-manager-inputs-r50.zip",
+  "bytes": 45252000,
+  "sha256": "dae48f9f587711f60def4c508e67e71b912b4c67d097dc84cc87eaaee033583a",
   "acceptance": {
-    "asset": "MapleSU-5.2.1-manager-inputs-r49-ACCEPTED.json",
-    "bytes": 33150,
-    "sha256": "c7f0a91934a73eb3b7285d592c6a1454455e2313b5659279e5cb9b0a106cc620"
+    "asset": "MapleSU-5.2.1-manager-inputs-r50-ACCEPTED.json",
+    "bytes": 33411,
+    "sha256": "fef2aaa38d24615fd637addb88cde099090bb73834ee68fe09845308714b1565"
   }
 }
